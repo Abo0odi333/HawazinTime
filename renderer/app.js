@@ -8,7 +8,7 @@ const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربع�
 const STATUS = { present: 'حاضر', late: 'متأخر', absent: 'غائب', pending: 'لم يبدأ الدوام' };
 
 let db = null, keys = new Set(), saveT = null, syncing = false;
-const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 200, sel: new Set(), filt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, locked: false, liveMode: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
+const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 200, sel: new Set(), filt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, admsSt: null, locked: false, liveMode: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
 
 const DEFAULT_TG = {
   enabled: true,
@@ -368,11 +368,37 @@ PAGES.dashboard = () => {
     editHint + presetsBar + restoreBar + `<div class="dash-canvas ${ui.editDash ? 'editing' : ''}" style="min-height:${canvasH}px">${cardsHtml}</div>`;
 };
 
-PAGES.devices = () => head('الأجهزة', 'أضف الجهاز بعنوان IP ثم اضغط سحب البيانات', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn ghost" data-act="syncAll" id="syncBtn" ${syncing ? 'disabled' : ''}>${syncing ? 'جاري المزامنة...' : 'مزامنة الأجهزة'}</button><button class="btn ghost" data-act="cloneFingerprints">نسخ البصمات بين الأجهزة</button><button class="btn ghost" data-act="syncDevicesTime">ضبط وقت الأجهزة</button>`) +
-  `<div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:14px"><div><b>الاستماع الفوري للبصمات (Real-Time)</b><div class="note" style="margin:2px 0 0">عند التفعيل تظهر بصمة الطالب في التطبيق في نفس اللحظة بدون انتظار المزامنة الدورية.</div></div><label class="switch"><input type="checkbox" data-act="toggleRealtime" ${db.settings.realtimeEnabled ? 'checked' : ''}><span></span></label></div>` +
+PAGES.devices = () => {
+  const admsCfg = Object.assign({ enabled: true, port: 8081 }, db.settings.adms);
+  const ast = ui.admsSt;
+  const ipStr = ast && ast.ips && ast.ips[0] ? ast.ips[0] : '127.0.0.1';
+  const admsBadge = admsCfg.enabled === false ? `<span class="badge b-pending">متوقف</span>`
+    : ast && ast.error ? `<span class="badge b-offline">${esc(ast.error)}</span>`
+    : ast && ast.running ? `<span class="badge b-online">يعمل — ${ipStr}:${ast.port}</span>`
+    : `<span class="badge b-pending">جاري التشغيل...</span>`;
+  return head('الأجهزة', 'أضف الجهاز بعنوان IP أو اربطه مباشرة عبر سيرفر ADMS المدمج', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn ghost" data-act="syncAll" id="syncBtn" ${syncing ? 'disabled' : ''}>${syncing ? 'جاري المزامنة...' : 'مزامنة الأجهزة'}</button><button class="btn ghost" data-act="cloneFingerprints">نسخ البصمات بين الأجهزة</button><button class="btn ghost" data-act="syncDevicesTime">ضبط وقت الأجهزة</button>`) +
+  `<div class="card pad" style="display:grid;gap:12px;margin-bottom:14px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
+      <div>
+        <div style="font-weight:700;display:flex;align-items:center;gap:10px;flex-wrap:wrap">سيرفر ADMS المدمج (مزامنة تلقائية شاملة) ${admsBadge}</div>
+        <div class="note" style="margin:3px 0 0">في جهاز البصمة: الاتصالات ← إعدادات السيرفر السحابي (ADMS) ← أدخل العنوان <b dir="ltr">${ipStr}</b> والمنفذ <b dir="ltr">${admsCfg.port}</b> لتزامن البصمات والصور والأسماء تلقائياً بين كل الأجهزة.</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <input type="number" data-adms="port" value="${admsCfg.port}" style="width:92px;text-align:center" dir="ltr" title="منفذ ADMS">
+        <button class="btn sm ghost" data-act="saveAdms">حفظ المنفذ</button>
+        <button class="btn sm" data-act="admsSyncAll">مزامنة شاملة الآن</button>
+        <label class="switch"><input type="checkbox" data-act="toggleAdms" ${admsCfg.enabled !== false ? 'checked' : ''}><span></span></label>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;padding-top:10px;border-top:1px solid var(--line)">
+      <div><b>الاستماع الفوري للبصمات (Real-Time)</b><div class="note" style="margin:2px 0 0">عند التفعيل تظهر بصمة الطالب في التطبيق في نفس اللحظة بدون انتظار المزامنة الدورية.</div></div>
+      <label class="switch"><input type="checkbox" data-act="toggleRealtime" ${db.settings.realtimeEnabled ? 'checked' : ''}><span></span></label>
+    </div>
+  </div>` +
   `<div class="card">${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'المنطقة' }, { h: 'عنوان IP' }, { h: 'المنفذ', n: 1 }, { h: 'الحالة' }, { h: 'آخر مزامنة' }, { h: 'الطلاب', n: 1 }, { h: 'البصمات', n: 1 }, { h: '' }],
     db.devices.map(d => `<tr><td><b>${esc(d.name)}</b></td><td>${esc(d.sn || '-')}</td><td>${esc(d.area || '-')}</td><td dir="ltr" style="text-align:right">${esc(d.ip)}</td><td class="num">${d.port}</td><td><span class="badge b-${d.status === 'online' ? 'online' : d.status === 'offline' ? 'offline' : 'pending'}" title="${esc(d.error || '')}">${d.status === 'online' ? 'متصل' : d.status === 'offline' ? 'غير متصل' : 'لم يتم الاتصال'}</span></td><td>${d.lastSync ? L.dayKey(d.lastSync) + ' ' + L.hm(d.lastSync) : '-'}</td><td class="num">${d.userCount || 0}</td><td class="num">${d.logCount || 0}</td><td><button class="btn sm ghost" data-act="testDevice" data-id="${d.id}">اختبار</button> <button class="btn sm" data-act="pullDevice" data-id="${d.id}">سحب البيانات</button> <button class="btn sm ghost" data-act="restartDevice" data-id="${d.id}">إعادة تشغيل</button> <button class="btn sm ghost" data-act="editDevice" data-id="${d.id}" title="تعديل">تعديل</button><button class="btn sm danger" data-act="delDevice" data-id="${d.id}" title="حذف">حذف</button></td></tr>`), 'لا توجد أجهزة')}</div>
-  <p class="note">يتصل البرنامج بالجهاز مباشرة عبر الشبكة (المنفذ الافتراضي 4370). تأكد أن الجهاز والكمبيوتر على نفس الشبكة.</p>`;
+  <p class="note">يتصل البرنامج بالجهاز مباشرة عبر الشبكة (المنفذ الافتراضي 4370) أو عبر سيرفر ADMS المدمج.</p>`;
+};
 
 PAGES.punches = () => {
   const f = ui.f; const day = f.pday || '', q = f.pq || '';
@@ -674,6 +700,9 @@ function render() {
   if (ui.page === 'telegram') {
     window.api.tgStatus().then(st => { if (JSON.stringify(ui.tgSt) !== JSON.stringify(st)) { ui.tgSt = st; render(); } });
   }
+  if (ui.page === 'devices' && window.api.admsStatus) {
+    window.api.admsStatus().then(st => { if (JSON.stringify(ui.admsSt) !== JSON.stringify(st)) { ui.admsSt = st; render(); } });
+  }
   const topEnd = $('.top-end');
   if (topEnd) {
     const lkOn = db.settings.appLock && db.settings.appLock.enabled && db.settings.appLock.password;
@@ -777,6 +806,27 @@ const A = {
     db.settings.realtimeEnabled = !!el.checked; save();
     const r = await window.api.setRealtime({ enabled: db.settings.realtimeEnabled, devices: db.devices.map(d => ({ id: d.id, ip: d.ip, port: d.port })) });
     toast(db.settings.realtimeEnabled ? `تم تفعيل الاستماع الفوري (${r.active} جهاز متصل)` : 'تم إيقاف الاستماع الفوري', 'ok');
+  },
+  toggleAdms: async el => {
+    db.settings.adms = Object.assign({ enabled: true, port: 8081 }, db.settings.adms, { enabled: !!el.checked });
+    await window.api.save(db);
+    ui.admsSt = await window.api.admsRestart();
+    toast(db.settings.adms.enabled ? 'تم تشغيل سيرفر ADMS' : 'تم إيقاف سيرفر ADMS', 'ok');
+    render();
+  },
+  saveAdms: async () => {
+    const port = Math.max(1024, Math.min(65535, +($('[data-adms=port]').value) || 8081));
+    db.settings.adms = Object.assign({ enabled: true, port: 8081 }, db.settings.adms, { port });
+    await window.api.save(db);
+    ui.admsSt = await window.api.admsRestart();
+    toast(`تم حفظ منفذ ADMS (${port})`, 'ok');
+    render();
+  },
+  admsSyncAll: async () => {
+    const r = await window.api.admsSyncAll();
+    toast(`تمت جدولة المزامنة الشاملة (الطلاب والصور والبصمات) على ${r.count} جهاز ADMS`, 'ok');
+    addLog('sync', `ADMS: جدولة مزامنة شاملة على ${r.count} جهاز`);
+    save();
   },
   pullUsers: () => syncAll(true),
   toggleAbsence: () => { db.settings.absenceEnabled = db.settings.absenceEnabled === false; save(); render(); toast(db.settings.absenceEnabled ? 'تم تفعيل احتساب الغياب' : 'تم تعطيل الغياب بالكامل', 'ok'); },

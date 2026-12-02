@@ -139,10 +139,10 @@ td:last-child:has(.btn),th:last-child:empty{text-align:end;width:1%;white-space:
 /* Freeform Desktop-Style Dashboard Canvas */
 .dash-canvas{position:relative;width:100%;min-height:600px;transition:min-height .2s ease}
 .dash-canvas.editing{background-image:radial-gradient(rgba(var(--g-rgb),.22) 1.2px,transparent 1.2px);background-size:20px 20px;border-radius:16px}
-.dw{position:absolute;display:flex;flex-direction:column;min-width:0;z-index:1;transition:box-shadow .18s ease}
+.dw{position:absolute;display:flex;flex-direction:column;min-width:0;z-index:1;transition:left .18s cubic-bezier(.22,1,.36,1),top .18s cubic-bezier(.22,1,.36,1),box-shadow .18s ease}
 .dw>.card{flex:1;display:flex;flex-direction:column;height:100%;overflow:hidden}
 .dw.editing>.card{border:2px dashed rgba(var(--g-rgb),.55);box-shadow:0 4px 18px rgba(var(--g-rgb),.1)}
-.dw.moving,.dw.resizing{z-index:20!important;user-select:none}
+.dw.moving,.dw.resizing{z-index:20!important;user-select:none;transition:none}
 .dw.moving>.card{border:2px solid var(--g);box-shadow:0 16px 38px rgba(var(--g-rgb),.28);transform:scale(1.015)}
 .dw.resizing>.card{border:2px solid var(--g);box-shadow:0 10px 28px rgba(var(--g-rgb),.24)}
 .dw-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 10px;background:var(--gs);border-bottom:1px solid rgba(var(--g-rgb),.25);font-size:12px;cursor:grab;user-select:none;flex:none}

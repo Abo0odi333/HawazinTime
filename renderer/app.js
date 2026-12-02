@@ -22,6 +22,57 @@ const DEFAULT_DASH = [
   { id: 'lateList', title: 'المتأخرون اليوم', x: 33.8, y: 438, w: 32.4, h: 310, visible: true },
   { id: 'absentList', title: 'الغائبون اليوم', x: 0, y: 438, w: 32.4, h: 310, visible: true }
 ];
+const DASH_PRESETS = {
+  default: {
+    label: 'افتراضي',
+    items: DEFAULT_DASH
+  },
+  stats: {
+    label: 'تركيز على الإحصائيات',
+    items: [
+      { id: 'kpiTotal', title: 'إجمالي الطلاب', x: 76, y: 0, w: 24, h: 96, visible: true },
+      { id: 'kpiPresent', title: 'حضروا اليوم', x: 50.7, y: 0, w: 24, h: 96, visible: true },
+      { id: 'kpiLate', title: 'متأخرون', x: 25.3, y: 0, w: 24, h: 96, visible: true },
+      { id: 'kpiAbsent', title: 'غائبون', x: 0, y: 0, w: 24, h: 96, visible: true },
+      { id: 'today', title: 'حضور اليوم', x: 51, y: 112, w: 49, h: 330, visible: true },
+      { id: 'devices', title: 'حالة الأجهزة', x: 0, y: 112, w: 49, h: 330, visible: true },
+      { id: 'dept', title: 'نسبة الحضور حسب القسم', x: 0, y: 458, w: 100, h: 280, visible: true },
+      { id: 'feed', title: 'آخر البصمات', x: 67.6, y: 754, w: 32.4, h: 300, visible: true },
+      { id: 'lateList', title: 'المتأخرون اليوم', x: 33.8, y: 754, w: 32.4, h: 300, visible: true },
+      { id: 'absentList', title: 'الغائبون اليوم', x: 0, y: 754, w: 32.4, h: 300, visible: true }
+    ]
+  },
+  live: {
+    label: 'المتابعة السريعة',
+    items: [
+      { id: 'kpiTotal', title: 'إجمالي الطلاب', x: 76, y: 0, w: 24, h: 96, visible: true },
+      { id: 'kpiPresent', title: 'حضروا اليوم', x: 50.7, y: 0, w: 24, h: 96, visible: true },
+      { id: 'kpiLate', title: 'متأخرون', x: 25.3, y: 0, w: 24, h: 96, visible: true },
+      { id: 'kpiAbsent', title: 'غائبون', x: 0, y: 0, w: 24, h: 96, visible: true },
+      { id: 'feed', title: 'آخر البصمات', x: 64, y: 112, w: 36, h: 636, visible: true },
+      { id: 'today', title: 'حضور اليوم', x: 32, y: 112, w: 30.5, h: 310, visible: true },
+      { id: 'devices', title: 'حالة الأجهزة', x: 0, y: 112, w: 30.5, h: 310, visible: true },
+      { id: 'lateList', title: 'المتأخرون اليوم', x: 32, y: 438, w: 30.5, h: 310, visible: true },
+      { id: 'absentList', title: 'الغائبون اليوم', x: 0, y: 438, w: 30.5, h: 310, visible: true },
+      { id: 'dept', title: 'نسبة الحضور حسب القسم', x: 0, y: 764, w: 100, h: 250, visible: true }
+    ]
+  },
+  compact: {
+    label: 'مضغوط (إحصائيات فقط)',
+    items: [
+      { id: 'kpiTotal', title: 'إجمالي الطلاب', x: 76, y: 0, w: 24, h: 110, visible: true },
+      { id: 'kpiPresent', title: 'حضروا اليوم', x: 50.7, y: 0, w: 24, h: 110, visible: true },
+      { id: 'kpiLate', title: 'متأخرون', x: 25.3, y: 0, w: 24, h: 110, visible: true },
+      { id: 'kpiAbsent', title: 'غائبون', x: 0, y: 0, w: 24, h: 110, visible: true },
+      { id: 'today', title: 'حضور اليوم', x: 51, y: 126, w: 49, h: 340, visible: true },
+      { id: 'dept', title: 'نسبة الحضور حسب القسم', x: 0, y: 126, w: 49, h: 340, visible: true },
+      { id: 'devices', title: 'حالة الأجهزة', x: 0, y: 482, w: 100, h: 240, visible: true },
+      { id: 'feed', title: 'آخر البصمات', x: 67.6, y: 738, w: 32.4, h: 300, visible: false },
+      { id: 'lateList', title: 'المتأخرون اليوم', x: 33.8, y: 738, w: 32.4, h: 300, visible: false },
+      { id: 'absentList', title: 'الغائبون اليوم', x: 0, y: 738, w: 32.4, h: 300, visible: false }
+    ]
+  }
+};
 function getDashLayout() {
   if (!Array.isArray(db.settings.dashLayout) || !db.settings.dashLayout.length || db.settings.dashLayout.some(x => x.x === undefined || x.w === undefined)) {
     db.settings.dashLayout = DEFAULT_DASH.map(x => ({ ...x }));
@@ -189,7 +240,11 @@ PAGES.dashboard = () => {
     ? `<div class="dash-restore"><span>عناصر مخفية (اضغط لإرجاعها):</span>${hiddenItems.map(w => `<button class="btn sm ghost" data-act="showWidget" data-wid="${w.id}">+ ${esc(w.title)}</button>`).join('')}</div>`
     : '';
 
-  const editHint = ui.editDash ? `<p class="note" style="margin:0 0 12px">حرّك أي بطاقة بحرية لأي مكان على اللوحة من شريطها العلوي، واسحب أي حد أو زاوية لتغيير عرضها وطولها بشكل مستقل.</p>` : '';
+  const presetsBar = ui.editDash
+    ? `<div class="dash-restore" style="margin-bottom:12px"><span>تراتيب جاهزة:</span>${Object.entries(DASH_PRESETS).map(([k, p]) => `<button class="btn sm ghost" data-act="applyDashPreset" data-preset="${k}">${esc(p.label)}</button>`).join('')}</div>`
+    : '';
+
+  const editHint = ui.editDash ? `<p class="note" style="margin:0 0 10px">حرّك أي بطاقة بحرية لأي مكان على اللوحة من شريطها العلوي، واسحب أي حد أو زاوية لتغيير عرضها وطولها بشكل مستقل.</p>` : '';
 
   const cardsHtml = visItems.map(w => {
     const inner = widgets[w.id] ? widgets[w.id]() : '';
@@ -204,7 +259,7 @@ PAGES.dashboard = () => {
   }).join('');
 
   return head('لوحة المعلومات', 'اليوم — ' + DAYS[new Date().getDay()] + ' ' + t, headerActs) +
-    editHint + restoreBar + `<div class="dash-canvas ${ui.editDash ? 'editing' : ''}" style="min-height:${canvasH}px">${cardsHtml}</div>`;
+    editHint + presetsBar + restoreBar + `<div class="dash-canvas ${ui.editDash ? 'editing' : ''}" style="min-height:${canvasH}px">${cardsHtml}</div>`;
 };
 
 PAGES.devices = () => head('الأجهزة', 'أضف الجهاز بعنوان IP ثم اضغط سحب البيانات', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn ghost" data-act="syncAll">مزامنة الكل</button>`) +
@@ -216,7 +271,7 @@ PAGES.punches = () => {
   const f = ui.f; const day = f.pday || '', q = f.pq || '';
   let list = db.punches; if (day) list = list.filter(p => L.dayKey(p[1]) === day);
   const names = new Map(db.students.map(s => [String(s.id), s.name]));
-  if (q) list = list.filter(p => p[0].includes(q) || (names.get(p[0]) || '').includes(q));
+  if (q) list = list.filter(p => L.matchQuery((names.get(p[0]) || '') + ' ' + p[0], q));
   const total = list.length; list = list.slice().sort((a, b) => b[1] - a[1]).slice(0, ui.limit);
   const dv = new Map(db.devices.map(d => [d.id, d.name]));
   return head('سجلات البصمات', `إجمالي ${total} بصمة`, `<button class="btn ghost" data-act="expPunches">تصدير Excel</button>`) +
@@ -226,7 +281,7 @@ PAGES.punches = () => {
 
 PAGES.students = () => {
   const f = ui.f; const q = f.sq || '', dp = f.sd || '';
-  let list = db.students.filter(s => (!dp || s.dept === dp) && (!q || (s.name + ' ' + s.id).includes(q)));
+  let list = db.students.filter(s => (!dp || s.dept === dp) && (!q || L.matchQuery(s.name + ' ' + s.id, q)));
   ui.filt = list.map(s => String(s.id)); const allSel = ui.filt.length > 0 && ui.filt.every(i => ui.sel.has(i));
   const total = list.length; list = list.slice(0, ui.limit);
   return head('الطلاب', `المسجلون في البصمة: ${db.students.length}`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="pullUsers">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
@@ -242,7 +297,7 @@ PAGES.shifts = () => {
   const ab = db.settings.absenceEnabled !== false;
   return head('الورديات ووقت التأخير', 'حدد وقت بدء التحضير، ووقت بداية التأخير، ووقت انتهائه', `<button class="btn" data-act="addShift">+ إضافة وردية</button>`) +
   `<div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px"><div><b>احتساب الغياب</b><div class="note" style="margin:2px 0 0">${ab ? 'مفعّل: من لم يبصم قبل انتهاء وقت التأخير يُحسب غائباً.' : 'معطّل بالكامل: لا يظهر الغياب في أي شاشة أو تقرير أو ملف Excel، ومن بصم بعد انتهاء التأخير يُحسب متأخراً.'}</div></div><label class="switch"><input type="checkbox" data-act="toggleAbsence" ${ab ? 'checked' : ''}><span></span></label></div>
-  <div class="card">${table([{ h: 'اسم الوردية' }, { h: 'بدء التحضير', n: 1 }, { h: 'بداية التأخير', n: 1 }, { h: 'انتهاء التأخير', n: 1 }, { h: 'نهاية الدوام', n: 1 }, { h: '' }], db.shifts.map(s => `<tr><td><b>${esc(s.name)}</b>${s.id === db.settings.defaultShift ? '<span class="tag">الافتراضية</span>' : ''}</td><td class="num">${s.prep}</td><td class="num">${s.lateFrom}</td><td class="num">${s.lateTo}</td><td class="num">${s.end}</td><td>${s.id !== db.settings.defaultShift ? `<button class="btn sm ghost" data-act="defShift" data-id="${s.id}">جعلها افتراضية</button> ` : ''}<button class="btn sm ghost" data-act="editShift" data-id="${s.id}">تعديل</button>${db.shifts.length > 1 ? `<button class="btn sm danger" data-act="delShift" data-id="${s.id}">حذف</button>` : ''}</td></tr>`))}</div>
+  <div class="card">${table([{ h: 'اسم الوردية' }, { h: 'بدء التحضير', n: 1 }, { h: 'بداية التأخير', n: 1 }, { h: 'انتهاء التأخير', n: 1 }, { h: '' }], db.shifts.map(s => `<tr><td><b>${esc(s.name)}</b>${s.id === db.settings.defaultShift ? '<span class="tag">الافتراضية</span>' : ''}</td><td class="num">${s.prep}</td><td class="num">${s.lateFrom}</td><td class="num">${s.lateTo}</td><td>${s.id !== db.settings.defaultShift ? `<button class="btn sm ghost" data-act="defShift" data-id="${s.id}">جعلها افتراضية</button> ` : ''}<button class="btn sm ghost" data-act="editShift" data-id="${s.id}">تعديل</button>${db.shifts.length > 1 ? `<button class="btn sm danger" data-act="delShift" data-id="${s.id}">حذف</button>` : ''}</td></tr>`))}</div>
   <div class="card pad" style="margin-top:16px;line-height:2"><b>كيف تُحسب البصمة؟</b><br>قبل «بدء التحضير»: لا تُعتبر دخولاً.<br>من «بدء التحضير» إلى «بداية التأخير»: حضور في الوقت.<br>من «بداية التأخير» إلى «انتهاء التأخير»: متأخر، وتُحسب المدة من بداية التأخير.<br>${ab ? 'بعد «انتهاء التأخير»: غائب.' : 'بعد «انتهاء التأخير»: متأخر (الغياب معطّل).'}</div>`;
 };
 
@@ -263,9 +318,9 @@ function reportPage(kind) {
     `<div class="bar">${kind === 'daily' ? `<input type="date" data-f="rfrom" value="${from}">` : `<label>من</label><input type="date" data-f="rfrom" value="${from}"><label>إلى</label><input type="date" data-f="rto" value="${to}">`}
       ${kind === 'daily' ? `<select data-f="rst"><option value="">كل الحالات</option>${['present', 'late', ...(ab ? ['absent'] : [])].map(k => `<option value="${k}" ${st === k ? 'selected' : ''}>${STATUS[k]}</option>`).join('')}</select>` : ''}
       <select data-f="rd">${deptOptions(dp, true)}</select><input data-f="rq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"></div>
-    <div class="grid g4" style="margin-bottom:14px;grid-template-columns:repeat(${ab ? 4 : 3},1fr)"><div class="card stat green"><div><b>${sm.present}</b><span>حضور في الوقت</span></div></div><div class="card stat amb"><div><b>${sm.late}</b><span>تأخير</span></div></div>${ab ? `<div class="card stat red"><div><b>${sm.absent}</b><span>غياب</span></div></div>` : ''}<div class="card stat blue"><div><b>${sm.early}</b><span>خروج مبكر</span></div></div></div>
-    <div class="card">${table([{ h: 'التاريخ' }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الدخول', n: 1 }, { h: 'الخروج', n: 1 }, { h: 'التأخير', n: 1 }, { h: 'الخروج المبكر', n: 1 }, { h: 'الحالة' }],
-      shown.map(r => `<tr><td>${r.date} <small style="color:#6b7280">${DAYS[L.parseDay(r.date).getDay()]}</small></td><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td class="num" dir="ltr">${r.first ? L.hm(r.first) : '-'}</td><td class="num" dir="ltr">${r.last ? L.hm(r.last) : '-'}</td><td class="num">${r.lateMin ? L.fmtMin(r.lateMin) : '-'}</td><td class="num">${r.earlyMin ? L.fmtMin(r.earlyMin) : '-'}</td><td>${statusBadge(r.status)}</td></tr>`), 'لا توجد نتائج')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
+    <div class="grid g4" style="margin-bottom:14px;grid-template-columns:repeat(${ab ? 3 : 2},1fr)"><div class="card stat green"><div><b>${sm.present}</b><span>حضور في الوقت</span></div></div><div class="card stat amb"><div><b>${sm.late}</b><span>تأخير</span></div></div>${ab ? `<div class="card stat red"><div><b>${sm.absent}</b><span>غياب</span></div></div>` : ''}</div>
+    <div class="card">${table([{ h: 'التاريخ' }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الدخول', n: 1 }, { h: 'التأخير', n: 1 }, { h: 'الحالة' }],
+      shown.map(r => `<tr><td>${r.date} <small style="color:#6b7280">${DAYS[L.parseDay(r.date).getDay()]}</small></td><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td class="num" dir="ltr">${r.first ? L.hm(r.first) : '-'}</td><td class="num">${r.lateMin ? L.fmtMin(r.lateMin) : '-'}</td><td>${statusBadge(r.status)}</td></tr>`), 'لا توجد نتائج')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
 }
 PAGES.daily = () => reportPage('daily'); PAGES.absent = () => reportPage('absent'); PAGES.late = () => reportPage('late');
 
@@ -277,15 +332,14 @@ PAGES.monthly = () => {
   ui.rep = { kind: 'monthly', rows };
   return head('التقرير الشهري', 'ملخص الحضور والتأخير والغياب لكل طالب', `<button class="btn ghost" data-act="expReport">تصدير Excel</button><button class="btn ghost" data-act="print">طباعة</button>`) +
     `<div class="bar"><input type="month" data-f="rm" value="${month}"><select data-f="rd">${deptOptions(dp, true)}</select><input data-f="rq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"></div>
-    <div class="card">${table([{ h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'أيام الحضور', n: 1 }, { h: 'أيام التأخير', n: 1 }, { h: 'مجموع التأخير', n: 1 }, ...(ab ? [{ h: 'أيام الغياب', n: 1 }] : []), { h: 'الخروج المبكر', n: 1 }],
-      rows.slice(0, ui.limit).map(r => `<tr><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td class="num">${r.present}</td><td class="num">${r.late}</td><td class="num">${r.lateMin ? L.fmtMin(r.lateMin) : '-'}</td>${ab ? `<td class="num">${r.absent ? `<span class="badge b-absent">${r.absent}</span>` : 0}</td>` : ''}<td class="num">${r.earlyMin ? L.fmtMin(r.earlyMin) : '-'}</td></tr>`), 'لا توجد بيانات')}</div>${rows.length > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button></p>` : ''}`;
+    <div class="card">${table([{ h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'أيام الحضور', n: 1 }, { h: 'أيام التأخير', n: 1 }, { h: 'مجموع التأخير', n: 1 }, ...(ab ? [{ h: 'أيام الغياب', n: 1 }] : [])],
+      rows.slice(0, ui.limit).map(r => `<tr><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td class="num">${r.present}</td><td class="num">${r.late}</td><td class="num">${r.lateMin ? L.fmtMin(r.lateMin) : '-'}</td>${ab ? `<td class="num">${r.absent ? `<span class="badge b-absent">${r.absent}</span>` : 0}</td>` : ''}</tr>`), 'لا توجد بيانات')}</div>${rows.length > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button></p>` : ''}`;
 };
 
 PAGES.settings = () => { const s = db.settings; return head('الإعدادات') + `<div class="card pad" style="max-width:720px;display:grid;gap:18px">
   <div class="fld"><label>أيام الإجازة الأسبوعية</label><div class="chk">${DAYS.map((d, i) => `<label><input type="checkbox" data-set="wk" value="${i}" ${s.weekend.includes(i) ? 'checked' : ''}>${d}</label>`).join('')}</div></div>
   <div class="fld"><label>الإجازات الرسمية (تاريخ في كل سطر بصيغة 2026-12-25)</label><textarea data-set="hol" rows="3">${esc(s.holidays.join('\n'))}</textarea></div>
   <div class="fld"><label>المزامنة التلقائية مع الأجهزة</label><select data-set="auto">${[[0, 'متوقفة'], [30, 'كل 30 ثانية'], [60, 'كل دقيقة'], [300, 'كل 5 دقائق']].map(([v, l]) => `<option value="${v}" ${s.autoSyncSec === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-  <div class="fld"><label>أقل فرق بين الدخول والخروج لاعتبار البصمة الأخيرة خروجاً (دقيقة)</label><input type="number" min="1" data-set="gap" value="${s.minGap}"></div>
   <div class="fld"><label>ترميز أسماء الطلاب القادمة من الجهاز (غيّره إذا ظهرت الأسماء مشوهة ثم اضغط «سحب الطلاب»)</label><select data-set="enc">${[['auto','تلقائي'],['windows-1256','Windows-1256 (عربي)'],['utf-8','UTF-8'],['utf-16le','UTF-16'],['iso-8859-6','ISO-8859-6']].map(([v,l])=>`<option value="${v}" ${(s.nameEnc||'auto')===v?'selected':''}>${l}</option>`).join('')}</select></div>
   <div><button class="btn" data-act="saveSettings">حفظ الإعدادات</button></div>
   <div class="note">مجلد البيانات: <span id="ddir" dir="ltr"></span></div></div>`; };
@@ -424,7 +478,7 @@ const A = {
   editShift: el => shiftForm(db.shifts.find(s => s.id === el.dataset.id)),
   delShift: el => { const id = el.dataset.id; db.shifts = db.shifts.filter(s => s.id !== id); if (db.settings.defaultShift === id) db.settings.defaultShift = db.shifts[0].id; db.students.forEach(s => { if (s.shift === id) s.shift = ''; }); save(); render(); },
   defShift: el => { db.settings.defaultShift = el.dataset.id; save(); render(); },
-  saveSettings: () => { const s = db.settings; s.weekend = [...document.querySelectorAll('[data-set=wk]:checked')].map(e => +e.value); s.holidays = $('[data-set=hol]').value.split('\n').map(x => x.trim()).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x)); s.autoSyncSec = +$('[data-set=auto]').value; s.nameEnc = $('[data-set=enc]').value; s.minGap = Math.max(1, +$('[data-set=gap]').value || 20); save(); setupAuto(); toast('تم حفظ الإعدادات', 'ok'); },
+  saveSettings: () => { const s = db.settings; s.weekend = [...document.querySelectorAll('[data-set=wk]:checked')].map(e => +e.value); s.holidays = $('[data-set=hol]').value.split('\n').map(x => x.trim()).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x)); s.autoSyncSec = +$('[data-set=auto]').value; s.nameEnc = $('[data-set=enc]').value; save(); setupAuto(); toast('تم حفظ الإعدادات', 'ok'); },
   expPunches: () => { const names = new Map(db.students.map(s => [String(s.id), s.name])); const dv = new Map(db.devices.map(d => [d.id, d.name])); xlsx('البصمات.xlsx', [{ name: 'البصمات', headers: ['رقم الطالب', 'الاسم', 'التاريخ', 'الوقت', 'الجهاز'], widths: [18, 34, 14, 12, 12], rows: db.punches.slice().sort((a, b) => b[1] - a[1]).map(p => [p[0], names.get(p[0]) || '', L.dayKey(p[1]), L.hm(p[1]), dv.get(p[2]) || '']) }]); },
   expStudents: () => xlsx('الطلاب.xlsx', [{ name: 'الطلاب', headers: ['الهوية', 'الاسم', 'القسم', 'الوردية'], widths: [18, 34, 16, 20], rows: db.students.map(s => [s.id, s.name, deptName(s.dept), shiftOf(s).name]) }]),
   expReport: () => {
@@ -460,6 +514,7 @@ const A = {
   },
   toggleEditDash: () => { ui.editDash = !ui.editDash; render(); },
   resetDash: () => { db.settings.dashLayout = DEFAULT_DASH.map(x => ({ ...x })); save(); toast('تمت استعادة الترتيب الافتراضي', 'ok'); render(); },
+  applyDashPreset: el => { const p = DASH_PRESETS[el.dataset.preset]; if (!p) return; db.settings.dashLayout = p.items.map(x => ({ ...x })); save(); toast(`تم تطبيق ترتيب: ${p.label}`, 'ok'); render(); },
   hideWidget: el => { const w = getDashLayout().find(x => x.id === el.dataset.wid); if (w) { w.visible = false; save(); render(); } },
   showWidget: el => { const w = getDashLayout().find(x => x.id === el.dataset.wid); if (w) { w.visible = true; save(); render(); } },
   toggleEditSide: () => { ui.editSide = !ui.editSide; render(); },
@@ -498,10 +553,10 @@ function studentForm(s) {
 }
 function nameForm(title, val, apply) { modal(title, fld('الاسم', 'name', val), v => { if (!v.name.trim()) return false; apply(v.name.trim()); save(); render(); }); }
 function shiftForm(s) {
-  modal(s ? 'تعديل الوردية' : 'إضافة وردية', fld('اسم الوردية', 'name', s && s.name) + fld('وقت بدء التحضير', 'prep', s ? s.prep : '05:00', 'type="time"') + fld('وقت بداية احتساب التأخير', 'lateFrom', s ? s.lateFrom : '07:00', 'type="time"') + fld('وقت انتهاء التأخير', 'lateTo', s ? s.lateTo : '09:00', 'type="time"') + fld('نهاية الدوام (لحساب الخروج المبكر)', 'end', s ? s.end : '13:00', 'type="time"'), v => {
-    if (!v.name.trim() || !v.prep || !v.lateFrom || !v.lateTo || !v.end) { toast('أكمل كل الحقول', 'err'); return false; }
+  modal(s ? 'تعديل الوردية' : 'إضافة وردية', fld('اسم الوردية', 'name', s && s.name) + fld('وقت بدء التحضير', 'prep', s ? s.prep : '05:00', 'type="time"') + fld('وقت بداية احتساب التأخير', 'lateFrom', s ? s.lateFrom : '07:00', 'type="time"') + fld('وقت انتهاء التأخير', 'lateTo', s ? s.lateTo : '09:00', 'type="time"'), v => {
+    if (!v.name.trim() || !v.prep || !v.lateFrom || !v.lateTo) { toast('أكمل كل الحقول', 'err'); return false; }
     if (!(v.prep < v.lateFrom && v.lateFrom < v.lateTo)) { toast('الترتيب الصحيح: بدء التحضير ثم بداية التأخير ثم انتهاء التأخير', 'err'); return false; }
-    const o = s || { id: uid() }; Object.assign(o, { name: v.name.trim(), prep: v.prep, lateFrom: v.lateFrom, lateTo: v.lateTo, start: v.lateFrom, end: v.end, grace: 0, earlyLeave: 0 });
+    const o = s || { id: uid() }; Object.assign(o, { name: v.name.trim(), prep: v.prep, lateFrom: v.lateFrom, lateTo: v.lateTo, start: v.lateFrom, end: (s && s.end) || '13:00', grace: 0, earlyLeave: 0 });
     if (!s) db.shifts.push(o); save(); render();
   });
 }

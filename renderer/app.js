@@ -369,7 +369,7 @@ PAGES.dashboard = () => {
 };
 
 PAGES.devices = () => {
-  const admsCfg = Object.assign({ enabled: true, port: 8081 }, db.settings.adms);
+  const admsCfg = Object.assign({ enabled: true, port: 80 }, db.settings.adms);
   const ast = ui.admsSt;
   const ipStr = ast && ast.ips && ast.ips[0] ? ast.ips[0] : '127.0.0.1';
   const admsBadge = admsCfg.enabled === false ? `<span class="badge b-pending">متوقف</span>`
@@ -377,22 +377,16 @@ PAGES.devices = () => {
     : ast && ast.running ? `<span class="badge b-online">يعمل — ${ipStr}:${ast.port}</span>`
     : `<span class="badge b-pending">جاري التشغيل...</span>`;
   return head('الأجهزة', 'أضف الجهاز بعنوان IP أو اربطه مباشرة عبر سيرفر ADMS المدمج', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn ghost" data-act="syncAll" id="syncBtn" ${syncing ? 'disabled' : ''}>${syncing ? 'جاري المزامنة...' : 'مزامنة الأجهزة'}</button><button class="btn ghost" data-act="cloneFingerprints">نسخ البصمات بين الأجهزة</button><button class="btn ghost" data-act="syncDevicesTime">ضبط وقت الأجهزة</button>`) +
-  `<div class="card pad" style="display:grid;gap:12px;margin-bottom:14px">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
-      <div>
-        <div style="font-weight:700;display:flex;align-items:center;gap:10px;flex-wrap:wrap">سيرفر ADMS المدمج (مزامنة تلقائية شاملة) ${admsBadge}</div>
-        <div class="note" style="margin:3px 0 0">في جهاز البصمة: الاتصالات ← إعدادات السيرفر السحابي (ADMS) ← أدخل العنوان <b dir="ltr">${ipStr}</b> والمنفذ <b dir="ltr">${admsCfg.port}</b> لتزامن البصمات والصور والأسماء تلقائياً بين كل الأجهزة.</div>
-      </div>
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-        <input type="number" data-adms="port" value="${admsCfg.port}" style="width:92px;text-align:center" dir="ltr" title="منفذ ADMS">
-        <button class="btn sm ghost" data-act="saveAdms">حفظ المنفذ</button>
-        <button class="btn sm" data-act="admsSyncAll">مزامنة شاملة الآن</button>
-        <label class="switch"><input type="checkbox" data-act="toggleAdms" ${admsCfg.enabled !== false ? 'checked' : ''}><span></span></label>
-      </div>
+  `<div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:14px">
+    <div>
+      <div style="font-weight:700;display:flex;align-items:center;gap:10px;flex-wrap:wrap">سيرفر ADMS المدمج (مزامنة تلقائية شاملة) ${admsBadge}</div>
+      <div class="note" style="margin:3px 0 0">في جهاز البصمة: الاتصالات ← إعدادات السيرفر السحابي (ADMS) ← أدخل العنوان <b dir="ltr">${ipStr}</b> والمنفذ <b dir="ltr">${admsCfg.port}</b> لتزامن البصمات والصور والأسماء تلقائياً بين كل الأجهزة.</div>
     </div>
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;padding-top:10px;border-top:1px solid var(--line)">
-      <div><b>الاستماع الفوري للبصمات (Real-Time)</b><div class="note" style="margin:2px 0 0">عند التفعيل تظهر بصمة الطالب في التطبيق في نفس اللحظة بدون انتظار المزامنة الدورية.</div></div>
-      <label class="switch"><input type="checkbox" data-act="toggleRealtime" ${db.settings.realtimeEnabled ? 'checked' : ''}><span></span></label>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <input type="number" data-adms="port" value="${admsCfg.port}" style="width:92px;text-align:center" dir="ltr" title="منفذ ADMS">
+      <button class="btn sm ghost" data-act="saveAdms">حفظ المنفذ</button>
+      <button class="btn sm" data-act="admsSyncAll">مزامنة شاملة الآن</button>
+      <label class="switch"><input type="checkbox" data-act="toggleAdms" ${admsCfg.enabled !== false ? 'checked' : ''}><span></span></label>
     </div>
   </div>` +
   `<div class="card">${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'المنطقة' }, { h: 'عنوان IP' }, { h: 'المنفذ', n: 1 }, { h: 'الحالة' }, { h: 'آخر مزامنة' }, { h: 'الطلاب', n: 1 }, { h: 'البصمات', n: 1 }, { h: '' }],
@@ -808,15 +802,15 @@ const A = {
     toast(db.settings.realtimeEnabled ? `تم تفعيل الاستماع الفوري (${r.active} جهاز متصل)` : 'تم إيقاف الاستماع الفوري', 'ok');
   },
   toggleAdms: async el => {
-    db.settings.adms = Object.assign({ enabled: true, port: 8081 }, db.settings.adms, { enabled: !!el.checked });
+    db.settings.adms = Object.assign({ enabled: true, port: 80 }, db.settings.adms, { enabled: !!el.checked });
     await window.api.save(db);
     ui.admsSt = await window.api.admsRestart();
     toast(db.settings.adms.enabled ? 'تم تشغيل سيرفر ADMS' : 'تم إيقاف سيرفر ADMS', 'ok');
     render();
   },
   saveAdms: async () => {
-    const port = Math.max(1024, Math.min(65535, +($('[data-adms=port]').value) || 8081));
-    db.settings.adms = Object.assign({ enabled: true, port: 8081 }, db.settings.adms, { port });
+    const port = Math.max(1, Math.min(65535, +($('[data-adms=port]').value) || 80));
+    db.settings.adms = Object.assign({ enabled: true, port: 80 }, db.settings.adms, { port });
     await window.api.save(db);
     ui.admsSt = await window.api.admsRestart();
     toast(`تم حفظ منفذ ADMS (${port})`, 'ok');
@@ -1340,7 +1334,7 @@ document.addEventListener('dragend', () => {
   db = await window.api.load();
   if (!db) { db = seed(); save(); }
   db.settings = Object.assign({ weekend: [5, 6], holidays: [], defaultShift: db.shifts[0].id, minGap: 20, autoSyncSec: 60, absenceEnabled: true }, db.settings);
-  if (db.settings.realtimeEnabled && window.api.setRealtime) {
+  if (window.api.setRealtime) {
     setTimeout(() => window.api.setRealtime({ enabled: true, devices: db.devices.map(d => ({ id: d.id, ip: d.ip, port: d.port })) }), 4500);
   }
   if (db.settings.appLock && db.settings.appLock.enabled && db.settings.appLock.password) ui.locked = true;

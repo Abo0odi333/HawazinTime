@@ -227,24 +227,64 @@ ipcMain.handle('device:pushUserPhoto', async (_e, { devices, userId, dataUrl }) 
   return { ok: true, okCount };
 });
 
+function parseCsvRows(text) {
+  const s = String(text || '').replace(/^\uFEFF/, '');
+  const rows = [];
+  let row = [], cur = '', inQ = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inQ) {
+      if (ch === '"' && s[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') inQ = false;
+      else cur += ch;
+    } else {
+      if (ch === '"') inQ = true;
+      else if (ch === ',') { row.push(cur.trim()); cur = ''; }
+      else if (ch === '\r' || ch === '\n') {
+        if (ch === '\r' && s[i + 1] === '\n') i++;
+        row.push(cur.trim()); cur = '';
+        if (row.some(Boolean)) rows.push(row);
+        row = [];
+      } else cur += ch;
+    }
+  }
+  row.push(cur.trim());
+  if (row.some(Boolean)) rows.push(row);
+  return rows;
+}
+
 ipcMain.handle('file:openXlsx', async () => {
-  const r = await dialog.showOpenDialog({ filters: [{ name: 'Excel', extensions: ['xlsx', 'xls'] }], properties: ['openFile'] });
+  const r = await dialog.showOpenDialog({
+    filters: [{ name: 'Excel / CSV', extensions: ['xlsx', 'xls', 'csv'] }],
+    properties: ['openFile']
+  });
   if (r.canceled || !r.filePaths[0]) return null;
+  const fp = r.filePaths[0];
+  if (/\.csv$/i.test(fp)) {
+    const buf = fs.readFileSync(fp);
+    let txt = buf.toString('utf8');
+    if (txt.includes('\uFFFD')) {
+      try { txt = new TextDecoder('windows-1256').decode(buf); } catch {}
+    }
+    return parseCsvRows(txt);
+  }
   const ExcelJS = require('exceljs');
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.readFile(r.filePaths[0]);
-  const ws = wb.worksheets[0];
-  if (!ws) return [];
+  await wb.xlsx.readFile(fp);
   const rows = [];
-  ws.eachRow(row => {
-    const vals = [];
-    for (let c = 1; c <= 5; c++) {
-      let v = row.getCell(c).value;
-      if (v && typeof v === 'object') v = v.result !== undefined ? v.result : (v.text || (v.richText ? v.richText.map(x => x.text).join('') : ''));
-      vals.push(v == null ? '' : String(v).trim());
-    }
-    if (vals.some(Boolean)) rows.push(vals);
-  });
+  for (const ws of wb.worksheets) {
+    const maxCols = Math.max(ws.columnCount || 0, 5);
+    ws.eachRow(row => {
+      const len = Math.max(row.cellCount || 0, maxCols);
+      const vals = [];
+      for (let c = 1; c <= len; c++) {
+        let v = row.getCell(c).value;
+        if (v && typeof v === 'object') v = v.result !== undefined ? v.result : (v.text || (v.richText ? v.richText.map(x => x.text).join('') : ''));
+        vals.push(v == null ? '' : String(v).trim());
+      }
+      if (vals.some(Boolean)) rows.push(vals);
+    });
+  }
   return rows;
 });
 

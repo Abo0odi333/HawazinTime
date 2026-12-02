@@ -323,7 +323,8 @@ const PATTERNS = [
   [/^مزامنة الأجهزة: (\d+) بصمة جديدة، (\d+) طالب جديد(.*)$/, (_, l, s, r) => `Device sync: ${l} new punches, ${s} new students${r ? ' (some devices offline)' : ''}`],
   [/^تيليجرام: انضمام (.+) إلى القائمة البيضاء$/, (_, n) => `Telegram: ${n} joined whitelist`],
   [/^تيليجرام: طلب (.+) (.+)$/, (_, n, f) => `Telegram: ${n} requested ${EXACT[f] || f}`],
-  [/^تم استيراد Excel: إضافة (\d+) طالب، تحديث (\d+) طالب$/, (_, a, u) => `Excel import: ${a} added, ${u} updated`]
+  [/^تم استيراد Excel: إضافة (\d+) طالب، تحديث (\d+) طالب$/, (_, a, u) => `Excel import: ${a} added, ${u} updated`],
+  [/^مسجلة \((\d+)\)$/, (_, n) => `Registered (${n})`]
 ];
 
 function tr(str) {

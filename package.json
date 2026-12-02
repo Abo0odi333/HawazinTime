@@ -1,7 +1,7 @@
 {
   "name": "hawazintime",
   "productName": "HawazinTime",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "description": "نظام الحضور والانصراف - HawazinTime",
   "main": "main.js",
   "author": "HawazinTime",
@@ -45,7 +45,8 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "HawazinTime",
-      "runAfterFinish": true
+      "runAfterFinish": true,
+      "include": "build/installer.nsh"
     }
   }
 }

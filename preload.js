@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('api', {
   saveXlsx: (name, sheets) => ipcRenderer.invoke('file:xlsx', { name, sheets }),
   openFile: () => ipcRenderer.invoke('file:open'),
   dataDir: () => ipcRenderer.invoke('app:dataDir'),
+  openBackupsDir: () => ipcRenderer.invoke('app:openBackupsDir'),
   getAutoLaunch: () => ipcRenderer.invoke('app:getAutoLaunch'),
   setAutoLaunch: enabled => ipcRenderer.invoke('app:setAutoLaunch', enabled),
   tgRestart: () => ipcRenderer.invoke('tg:restart'),

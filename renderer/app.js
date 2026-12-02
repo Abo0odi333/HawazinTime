@@ -980,6 +980,16 @@ const A = {
       <div>• العمود الثاني (B): اسم الطالب.</div>
       <div>• العمود الثالث (C): اسم القسم (اختياري — يُنشأ القسم تلقائياً إذا لم يكن موجوداً).</div>
     </div>
+    <div class="card pad" style="background:var(--ghost);display:grid;gap:8px">
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700">
+        <input type="checkbox" id="impPrefOn" onchange="const b=document.getElementById('impPrefBox');if(b)b.style.display=this.checked?'grid':'none'">
+        <span>إضافة بادئة يسار اسم القسم</span>
+      </label>
+      <div id="impPrefBox" style="display:none;gap:6px">
+        <input id="impPrefVal" placeholder="مثال: 10 (فيتحول 1 إلى 101 و 2 إلى 102)" oninput="const p=document.getElementById('impPrefPrev');if(p)p.textContent=this.value?('معاينة: 1 ← '+this.value+'1  |  2 ← '+this.value+'2  |  3 ← '+this.value+'3'):''">
+        <div id="impPrefPrev" class="note" style="margin:0;color:var(--g);font-weight:600"></div>
+      </div>
+    </div>
     <div class="note" style="margin:0">ملاحظة: إذا كان رقم الطالب مسجلاً مسبقاً، سيتم تحديث اسمه وقسمه تلقائياً من ملف الإكسل.</div>
     <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:4px">
       <button class="btn" data-act="doImportStudents">اختيار ملف Excel والاستيراد</button>
@@ -988,6 +998,9 @@ const A = {
   </div>`, null),
   dlStudentsTemplate: () => xlsx('نموذج-استيراد-الطلاب.xlsx', [{ name: 'الطلاب', headers: ['رقم الطالب', 'الاسم', 'القسم'], widths: [20, 34, 20], rows: [['1150000001', 'صالح أحمد الزهراني', (db.departments[0] && db.departments[0].name) || 'الصف الأول'], ['1150000002', 'محمد عبدالله العتيبي', (db.departments[0] && db.departments[0].name) || 'الصف الأول']] }]),
   doImportStudents: async () => {
+    const prefOn = $('#impPrefOn');
+    const prefVal = $('#impPrefVal');
+    const deptPrefix = (prefOn && prefOn.checked && prefVal) ? String(prefVal.value || '').trim() : '';
     const rows = await window.api.openXlsx();
     if (!rows) return;
     let added = 0, updated = 0;
@@ -996,7 +1009,11 @@ const A = {
     for (const r of rows) {
       const rawId = normDigits(r[0]);
       const name = String(r[1] || '').trim();
-      const deptStr = String(r[2] || '').trim();
+      let deptStr = String(r[2] || '').trim();
+      if (deptStr && deptPrefix) {
+        const cleanDept = /^\s*[\d٠-٩]+\s*$/.test(deptStr) ? normDigits(deptStr) : deptStr;
+        deptStr = deptPrefix + cleanDept;
+      }
       if (!rawId || !/^\d+$/.test(rawId) || !name) continue;
       let deptId = defDept;
       if (deptStr) {
@@ -1495,10 +1512,23 @@ document.addEventListener('dragend', () => {
     const lc = $('#liveClock'); if (lc) lc.textContent = txt;
   };
   tick(); setInterval(tick, 1000);
-  setTimeout(() => {
-    const sp = $('#splash');
-    if (sp) { sp.classList.add('out'); setTimeout(() => sp.remove(), 600); }
-  }, 3650);
+  const splashHtml = $('#splash') ? $('#splash').outerHTML : '';
+  let splashT1 = null, splashT2 = null;
+  function playSplash(ms = 3650, fresh = true) {
+    if (!splashHtml) return;
+    clearTimeout(splashT1); clearTimeout(splashT2);
+    if (fresh) {
+      const old = $('#splash');
+      if (old) old.remove();
+      document.body.insertAdjacentHTML('beforeend', splashHtml);
+    }
+    splashT1 = setTimeout(() => {
+      const sp = $('#splash');
+      if (sp) { sp.classList.add('out'); splashT2 = setTimeout(() => sp.remove(), 600); }
+    }, ms);
+  }
+  playSplash(3650, false);
+  if (window.api.onReplaySplash) window.api.onReplaySplash(() => playSplash(3650, true));
   setTimeout(() => syncAll(false), 3900);
   setTimeout(async () => {
     try {

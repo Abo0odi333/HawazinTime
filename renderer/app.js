@@ -11,19 +11,19 @@ let db = null, keys = new Set(), saveT = null, syncing = false;
 const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 200, sel: new Set(), filt: [], editDash: false, editSide: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
 
 const DEFAULT_DASH = [
-  { id: 'kpiTotal', title: 'إجمالي الطلاب', span: 3, visible: true },
-  { id: 'kpiPresent', title: 'حضروا اليوم', span: 3, visible: true },
-  { id: 'kpiLate', title: 'متأخرون', span: 3, visible: true },
-  { id: 'kpiAbsent', title: 'غائبون', span: 3, visible: true },
-  { id: 'feed', title: 'آخر البصمات', span: 4, visible: true },
-  { id: 'devices', title: 'حالة الأجهزة', span: 4, visible: true },
-  { id: 'today', title: 'حضور اليوم', span: 4, visible: true },
-  { id: 'dept', title: 'نسبة الحضور حسب القسم', span: 4, visible: true },
-  { id: 'lateList', title: 'المتأخرون اليوم', span: 4, visible: true },
-  { id: 'absentList', title: 'الغائبون اليوم', span: 4, visible: true }
+  { id: 'kpiTotal', title: 'إجمالي الطلاب', x: 76, y: 0, w: 24, h: 96, visible: true },
+  { id: 'kpiPresent', title: 'حضروا اليوم', x: 50.7, y: 0, w: 24, h: 96, visible: true },
+  { id: 'kpiLate', title: 'متأخرون', x: 25.3, y: 0, w: 24, h: 96, visible: true },
+  { id: 'kpiAbsent', title: 'غائبون', x: 0, y: 0, w: 24, h: 96, visible: true },
+  { id: 'feed', title: 'آخر البصمات', x: 67.6, y: 112, w: 32.4, h: 310, visible: true },
+  { id: 'devices', title: 'حالة الأجهزة', x: 33.8, y: 112, w: 32.4, h: 310, visible: true },
+  { id: 'today', title: 'حضور اليوم', x: 0, y: 112, w: 32.4, h: 310, visible: true },
+  { id: 'dept', title: 'نسبة الحضور حسب القسم', x: 67.6, y: 438, w: 32.4, h: 310, visible: true },
+  { id: 'lateList', title: 'المتأخرون اليوم', x: 33.8, y: 438, w: 32.4, h: 310, visible: true },
+  { id: 'absentList', title: 'الغائبون اليوم', x: 0, y: 438, w: 32.4, h: 310, visible: true }
 ];
 function getDashLayout() {
-  if (!Array.isArray(db.settings.dashLayout) || !db.settings.dashLayout.length || db.settings.dashLayout.some(x => x.id === 'kpis')) {
+  if (!Array.isArray(db.settings.dashLayout) || !db.settings.dashLayout.length || db.settings.dashLayout.some(x => x.x === undefined || x.w === undefined)) {
     db.settings.dashLayout = DEFAULT_DASH.map(x => ({ ...x }));
   }
   const map = new Map(db.settings.dashLayout.map(x => [x.id, x]));
@@ -159,7 +159,7 @@ PAGES.dashboard = () => {
   const dept = db.departments.map(d => { const r = rows.filter(x => x.dept === d.name); const cnt = r.filter(x => x.status === 'present' || x.status === 'late').length; const p = r.length ? Math.round((cnt / r.length) * 1000) / 10 : 0; return { n: d.name, p, cnt, tot: r.length }; });
   const mx = Math.max(1, ...dept.map(d => d.p));
   const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => { const s = db.students.find(x => String(x.id) === p[0]); const dv = db.devices.find(d => d.id === p[2]); return `<div class="fi"><div class="av">${esc((s ? s.name : p[0]).trim().charAt(0))}</div><div>${esc(s ? s.name : p[0])}<small>${p[0]} — جهاز ${esc(dv ? dv.name : '-')}</small></div><div class="t">${L.hm(p[1])}<small>${L.dayKey(p[1])}</small></div></div>`; }).join('');
-  const lst = (st, title) => { const r = rows.filter(x => x.status === st).slice(0, 8); return `<div class="card pad"><h3>${title} <span class="tag">${rows.filter(x => x.status === st).length}</span></h3><div style="flex:1">${r.length ? r.map(x => `<div class="fi"><div class="av">${esc(x.name.charAt(0))}</div><div>${esc(x.name)}<small>${x.id}</small></div><div class="t">${st === 'late' ? L.fmtMin(x.lateMin) : ''}</div></div>`).join('') : '<div class="empty">لا يوجد</div>'}</div><div class="note"><button class="link" data-go="${st === 'late' ? 'late' : 'absent'}">عرض التقرير الكامل</button></div></div>`; };
+  const lst = (st, title) => { const r = rows.filter(x => x.status === st).slice(0, 8); return `<div class="card pad"><h3>${title} <span class="tag">${rows.filter(x => x.status === st).length}</span></h3><div class="lst-body">${r.length ? r.map(x => `<div class="fi"><div class="av">${esc(x.name.charAt(0))}</div><div>${esc(x.name)}<small>${x.id}</small></div><div class="t">${st === 'late' ? L.fmtMin(x.lateMin) : ''}</div></div>`).join('') : '<div class="empty">لا يوجد</div>'}</div><div class="note"><button class="link" data-go="${st === 'late' ? 'late' : 'absent'}">عرض التقرير الكامل</button></div></div>`; };
 
   const widgets = {
     kpiTotal: () => `<div class="card stat"><div><b>${db.students.length}</b><span>إجمالي الطلاب</span></div></div>`,
@@ -176,7 +176,9 @@ PAGES.dashboard = () => {
 
   const layout = getDashLayout();
   const isAvail = w => (w.id !== 'absentList' && w.id !== 'kpiAbsent') || ab;
+  const visItems = layout.filter(w => w.visible && isAvail(w));
   const hiddenItems = layout.filter(w => !w.visible && isAvail(w));
+  const canvasH = Math.max(620, ...visItems.map(w => (w.y || 0) + (w.h || 200) + 60));
 
   const headerActs = ui.editDash
     ? `<button class="btn" data-act="toggleEditDash">حفظ وإغلاق</button><button class="btn ghost" data-act="resetDash">استعادة الافتراضي</button>`
@@ -186,22 +188,22 @@ PAGES.dashboard = () => {
     ? `<div class="dash-restore"><span>عناصر مخفية (اضغط لإرجاعها):</span>${hiddenItems.map(w => `<button class="btn sm ghost" data-act="showWidget" data-wid="${w.id}">+ ${esc(w.title)}</button>`).join('')}</div>`
     : '';
 
-  const editHint = ui.editDash ? `<p class="note" style="margin:0 0 12px">اسحب أي بطاقة من الشريط العلوي لتغيير مكانها، أو اسحب الحدود والزوايا لتكبيرها وتصغيرها مثل نوافذ ويندوز.</p>` : '';
+  const editHint = ui.editDash ? `<p class="note" style="margin:0 0 12px">حرّك أي بطاقة بحرية لأي مكان على اللوحة من شريطها العلوي، واسحب أي حد أو زاوية لتغيير عرضها وطولها بشكل مستقل.</p>` : '';
 
-  const cardsHtml = layout.filter(w => w.visible && isAvail(w)).map(w => {
+  const cardsHtml = visItems.map(w => {
     const inner = widgets[w.id] ? widgets[w.id]() : '';
     if (!inner) return '';
-    const bar = ui.editDash ? `<div class="dw-bar">
-      <span class="dw-drag" title="اسحب لتغيير المكان">⋮⋮ ${esc(w.title)}</span>
+    const bar = ui.editDash ? `<div class="dw-bar" data-move="${w.id}">
+      <span class="dw-drag">⋮⋮ ${esc(w.title)}</span>
       <button class="dw-del" data-act="hideWidget" data-wid="${w.id}" title="إخفاء من الواجهة">✕</button>
     </div>` : '';
-    const handles = ui.editDash ? `<div class="rz rz-l" data-rz="l"></div><div class="rz rz-r" data-rz="r"></div><div class="rz rz-b" data-rz="b"></div><div class="rz rz-bl" data-rz="bl"></div><div class="rz rz-br" data-rz="br"></div>` : '';
-    const hStyle = w.minH ? `;min-height:${w.minH}px` : '';
-    return `<div class="dw ${ui.editDash ? 'editing' : ''}" data-wid="${w.id}" style="--sp:${w.span}${hStyle}" ${ui.editDash ? 'draggable="true"' : ''}>${bar}${inner}${handles}</div>`;
+    const handles = ui.editDash ? `<div class="rz rz-l" data-rz="l"></div><div class="rz rz-r" data-rz="r"></div><div class="rz rz-t" data-rz="t"></div><div class="rz rz-b" data-rz="b"></div><div class="rz rz-tl" data-rz="tl"></div><div class="rz rz-tr" data-rz="tr"></div><div class="rz rz-bl" data-rz="bl"></div><div class="rz rz-br" data-rz="br"></div>` : '';
+    const wrapped = ui.editDash ? inner.replace('<div class="card', `<div class="card`).replace('>', `>${bar}`) : inner;
+    return `<div class="dw ${ui.editDash ? 'editing' : ''}" data-wid="${w.id}" style="left:${w.x}%;top:${w.y}px;width:${w.w}%;height:${w.h}px">${wrapped}${handles}</div>`;
   }).join('');
 
   return head('لوحة المعلومات', 'اليوم — ' + DAYS[new Date().getDay()] + ' ' + t, headerActs) +
-    editHint + restoreBar + `<div class="dash-grid">${cardsHtml}</div>`;
+    editHint + restoreBar + `<div class="dash-canvas ${ui.editDash ? 'editing' : ''}" style="min-height:${canvasH}px">${cardsHtml}</div>`;
 };
 
 PAGES.devices = () => head('الأجهزة', 'أضف الجهاز بعنوان IP ثم اضغط سحب البيانات', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn ghost" data-act="syncAll">مزامنة الكل</button>`) +
@@ -570,151 +572,121 @@ document.addEventListener('mouseout', e => {
   }
 });
 
-// ---------- سحب وترتيب بطاقات الواجهة + تغيير الحجم من الحواف والزوايا (مثل ويندوز) + ترتيب القائمة الجانبية ----------
-let dragWid = null, dragSid = null, rzState = null;
+// ---------- تحريك حر وتغيير حجم البطاقات (مثل سطح مكتب ويندوز) + ترتيب القائمة الجانبية ----------
+let dragSid = null, dashAct = null;
 
 document.addEventListener('mousedown', e => {
+  if (!ui.editDash || ui.page !== 'dashboard') return;
+  if (e.target.closest('button')) return;
   const h = e.target.closest('.rz');
-  if (!h || !ui.editDash) return;
-  const dw = h.closest('.dw');
-  const grid = dw && dw.closest('.dash-grid');
-  if (!dw || !grid) return;
+  const mv = e.target.closest('[data-move]');
+  if (!h && !mv) return;
+  const dw = (h || mv).closest('.dw');
+  const canvas = dw && dw.closest('.dash-canvas');
+  if (!dw || !canvas) return;
   e.preventDefault();
   e.stopPropagation();
-  const layout = getDashLayout();
-  const ab = db.settings.absenceEnabled !== false;
-  const vis = layout.filter(w => w.visible && ((w.id !== 'absentList' && w.id !== 'kpiAbsent') || ab));
-  const idx = vis.findIndex(w => w.id === dw.dataset.wid);
-  if (idx < 0) return;
-  const wObj = vis[idx];
-  const dir = h.dataset.rz;
-  // In RTL: left edge ('l'/'bl') borders next widget (idx+1); right edge ('r'/'br') borders prev widget (idx-1)
-  const nbIdx = (dir === 'l' || dir === 'bl') ? idx + 1 : (dir === 'r' || dir === 'br') ? idx - 1 : -1;
-  const nbObj = (nbIdx >= 0 && nbIdx < vis.length) ? vis[nbIdx] : null;
-  const nbEl = nbObj ? grid.querySelector(`.dw[data-wid="${nbObj.id}"]`) : null;
-  const sameRow = nbEl && Math.abs(nbEl.getBoundingClientRect().top - dw.getBoundingClientRect().top) < 30;
-  rzState = {
-    dw, grid, wObj, dir,
+  hideTip();
+  const wObj = getDashLayout().find(x => x.id === dw.dataset.wid);
+  if (!wObj) return;
+  const cw = canvas.getBoundingClientRect().width || 1;
+  const mode = h ? 'resize' : 'move';
+  const dir = h ? h.dataset.rz : '';
+  dashAct = {
+    mode, dir, dw, canvas, wObj, cw,
     startX: e.clientX, startY: e.clientY,
-    startSpan: wObj.span,
-    startH: dw.getBoundingClientRect().height,
-    colW: grid.getBoundingClientRect().width / 12,
-    nbObj: sameRow ? nbObj : null,
-    nbEl: sameRow ? nbEl : null,
-    nbStartSpan: sameRow ? nbObj.span : 0
+    ox: wObj.x, oy: wObj.y, ow: wObj.w, oh: wObj.h
   };
-  dw.classList.add('resizing');
-  dw.setAttribute('draggable', 'false');
+  dw.classList.add(mode === 'move' ? 'moving' : 'resizing');
 });
 
 document.addEventListener('mousemove', e => {
-  if (!rzState) return;
-  const s = rzState;
-  const dx = e.clientX - s.startX;
+  if (!dashAct) return;
+  const s = dashAct;
+  const dxPct = ((e.clientX - s.startX) / s.cw) * 100;
   const dy = e.clientY - s.startY;
-  if (s.dir.includes('l') || s.dir.includes('r')) {
-    const growPx = s.dir.includes('l') ? -dx : dx;
-    let deltaCols = Math.round(growPx / s.colW);
-    let newSpan = Math.max(2, Math.min(12, s.startSpan + deltaCols));
-    deltaCols = newSpan - s.startSpan;
-    if (s.nbObj && s.nbEl) {
-      const nbNew = Math.max(2, Math.min(12, s.nbStartSpan - deltaCols));
-      const actualDelta = s.nbStartSpan - nbNew;
-      if (s.startSpan + actualDelta >= 2 && s.startSpan + actualDelta <= 12) {
-        newSpan = s.startSpan + actualDelta;
-        s.nbObj.span = nbNew;
-        s.nbEl.style.setProperty('--sp', nbNew);
-      }
+  const snapP = v => Math.round(v * 2) / 2; // 0.5% smooth snap
+  const snapY = v => Math.round(v / 8) * 8; // 8px vertical snap
+
+  if (s.mode === 'move') {
+    const nx = Math.max(0, Math.min(100 - s.ow, snapP(s.ox + dxPct)));
+    const ny = Math.max(0, snapY(s.oy + dy));
+    s.wObj.x = nx; s.wObj.y = ny;
+    s.dw.style.left = nx + '%';
+    s.dw.style.top = ny + 'px';
+  } else {
+    let { ox: nx, oy: ny, ow: nw, oh: nh } = s;
+    const minW = 14, minH = 84;
+    if (s.dir.includes('r')) {
+      nw = Math.max(minW, Math.min(100 - nx, snapP(s.ow + dxPct)));
     }
-    s.wObj.span = newSpan;
-    s.dw.style.setProperty('--sp', newSpan);
+    if (s.dir.includes('l')) {
+      const maxX = s.ox + s.ow - minW;
+      nx = Math.max(0, Math.min(maxX, snapP(s.ox + dxPct)));
+      nw = snapP(s.ox + s.ow - nx);
+    }
+    if (s.dir.includes('b')) {
+      nh = Math.max(minH, snapY(s.oh + dy));
+    }
+    if (s.dir.includes('t')) {
+      const maxY = s.oy + s.oh - minH;
+      ny = Math.max(0, Math.min(maxY, snapY(s.oy + dy)));
+      nh = s.oy + s.oh - ny;
+    }
+    s.wObj.x = nx; s.wObj.y = ny; s.wObj.w = nw; s.wObj.h = nh;
+    s.dw.style.left = nx + '%';
+    s.dw.style.top = ny + 'px';
+    s.dw.style.width = nw + '%';
+    s.dw.style.height = nh + 'px';
   }
-  if (s.dir.includes('b')) {
-    const newH = Math.max(90, Math.min(640, Math.round(s.startH + dy)));
-    s.wObj.minH = newH;
-    s.dw.style.minHeight = newH + 'px';
+  const bottom = s.wObj.y + s.wObj.h + 80;
+  if (bottom > parseFloat(s.canvas.style.minHeight || '620')) {
+    s.canvas.style.minHeight = bottom + 'px';
   }
 });
 
 document.addEventListener('mouseup', () => {
-  if (!rzState) return;
-  rzState.dw.classList.remove('resizing');
-  if (ui.editDash) rzState.dw.setAttribute('draggable', 'true');
-  rzState = null;
+  if (!dashAct) return;
+  dashAct.dw.classList.remove('moving', 'resizing');
+  dashAct = null;
   save();
 });
 
 document.addEventListener('dragstart', e => {
-  if (rzState) { e.preventDefault(); return; }
   const nr = e.target.closest('.nav-row[draggable="true"]');
-  if (nr) {
-    dragSid = nr.dataset.sid;
-    nr.classList.add('dragging');
-    e.dataTransfer.effectAllowed = 'move';
-    try { e.dataTransfer.setData('text/plain', dragSid); } catch {}
-    return;
-  }
-  const dw = e.target.closest('.dw[draggable="true"]');
-  if (!dw) return;
-  hideTip();
-  dragWid = dw.dataset.wid;
-  dw.classList.add('dragging');
+  if (!nr) return;
+  dragSid = nr.dataset.sid;
+  nr.classList.add('dragging');
   e.dataTransfer.effectAllowed = 'move';
-  try { e.dataTransfer.setData('text/plain', dragWid); } catch {}
+  try { e.dataTransfer.setData('text/plain', dragSid); } catch {}
 });
 document.addEventListener('dragover', e => {
-  if (dragSid) {
-    const nr = e.target.closest('.nav-row');
-    if (!nr || nr.dataset.sid === dragSid) return;
-    e.preventDefault();
-    document.querySelectorAll('.nav-row.drag-over').forEach(x => { if (x !== nr) x.classList.remove('drag-over'); });
-    nr.classList.add('drag-over');
-    return;
-  }
-  if (!dragWid) return;
-  const dw = e.target.closest('.dw');
-  if (!dw || dw.dataset.wid === dragWid) return;
+  if (!dragSid) return;
+  const nr = e.target.closest('.nav-row');
+  if (!nr || nr.dataset.sid === dragSid) return;
   e.preventDefault();
-  e.dataTransfer.dropEffect = 'move';
-  document.querySelectorAll('.dw.drag-over').forEach(x => { if (x !== dw) x.classList.remove('drag-over'); });
-  dw.classList.add('drag-over');
+  document.querySelectorAll('.nav-row.drag-over').forEach(x => { if (x !== nr) x.classList.remove('drag-over'); });
+  nr.classList.add('drag-over');
 });
 document.addEventListener('dragleave', e => {
   const nr = e.target.closest('.nav-row');
   if (nr && (!e.relatedTarget || !nr.contains(e.relatedTarget))) nr.classList.remove('drag-over');
-  const dw = e.target.closest('.dw');
-  if (dw && (!e.relatedTarget || !dw.contains(e.relatedTarget))) dw.classList.remove('drag-over');
 });
 document.addEventListener('drop', e => {
-  if (dragSid) {
-    const target = e.target.closest('.nav-row');
-    if (!target || target.dataset.sid === dragSid) return;
-    e.preventDefault();
-    const hs = getHomeSide();
-    const fromIdx = hs.indexOf(dragSid), toIdx = hs.indexOf(target.dataset.sid);
-    if (fromIdx >= 0 && toIdx >= 0) {
-      const [item] = hs.splice(fromIdx, 1);
-      hs.splice(toIdx, 0, item);
-      save(); render();
-    }
-    return;
-  }
-  if (!dragWid) return;
-  const target = e.target.closest('.dw');
-  if (!target || target.dataset.wid === dragWid) return;
+  if (!dragSid) return;
+  const target = e.target.closest('.nav-row');
+  if (!target || target.dataset.sid === dragSid) return;
   e.preventDefault();
-  const layout = getDashLayout();
-  const fromIdx = layout.findIndex(x => x.id === dragWid);
-  const toIdx = layout.findIndex(x => x.id === target.dataset.wid);
+  const hs = getHomeSide();
+  const fromIdx = hs.indexOf(dragSid), toIdx = hs.indexOf(target.dataset.sid);
   if (fromIdx >= 0 && toIdx >= 0) {
-    const [item] = layout.splice(fromIdx, 1);
-    layout.splice(toIdx, 0, item);
-    save();
-    render();
+    const [item] = hs.splice(fromIdx, 1);
+    hs.splice(toIdx, 0, item);
+    save(); render();
   }
 });
 document.addEventListener('dragend', () => {
-  dragWid = null; dragSid = null;
+  dragSid = null;
   document.querySelectorAll('.dragging,.drag-over').forEach(x => x.classList.remove('dragging', 'drag-over'));
 });
 

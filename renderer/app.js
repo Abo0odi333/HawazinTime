@@ -368,9 +368,10 @@ PAGES.dashboard = () => {
     editHint + presetsBar + restoreBar + `<div class="dash-canvas ${ui.editDash ? 'editing' : ''}" style="min-height:${canvasH}px">${cardsHtml}</div>`;
 };
 
-PAGES.devices = () => head('الأجهزة', 'أضف الجهاز بعنوان IP ثم اضغط سحب البيانات', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn ghost" data-act="syncAll" id="syncBtn" ${syncing ? 'disabled' : ''}>${syncing ? 'جاري المزامنة...' : 'مزامنة الأجهزة'}</button>`) +
+PAGES.devices = () => head('الأجهزة', 'أضف الجهاز بعنوان IP ثم اضغط سحب البيانات', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn ghost" data-act="syncAll" id="syncBtn" ${syncing ? 'disabled' : ''}>${syncing ? 'جاري المزامنة...' : 'مزامنة الأجهزة'}</button><button class="btn ghost" data-act="cloneFingerprints">نسخ البصمات بين الأجهزة</button><button class="btn ghost" data-act="syncDevicesTime">ضبط وقت الأجهزة</button>`) +
+  `<div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:14px"><div><b>الاستماع الفوري للبصمات (Real-Time)</b><div class="note" style="margin:2px 0 0">عند التفعيل تظهر بصمة الطالب في التطبيق في نفس اللحظة بدون انتظار المزامنة الدورية.</div></div><label class="switch"><input type="checkbox" data-act="toggleRealtime" ${db.settings.realtimeEnabled ? 'checked' : ''}><span></span></label></div>` +
   `<div class="card">${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'المنطقة' }, { h: 'عنوان IP' }, { h: 'المنفذ', n: 1 }, { h: 'الحالة' }, { h: 'آخر مزامنة' }, { h: 'الطلاب', n: 1 }, { h: 'البصمات', n: 1 }, { h: '' }],
-    db.devices.map(d => `<tr><td><b>${esc(d.name)}</b></td><td>${esc(d.sn || '-')}</td><td>${esc(d.area || '-')}</td><td dir="ltr" style="text-align:right">${esc(d.ip)}</td><td class="num">${d.port}</td><td><span class="badge b-${d.status === 'online' ? 'online' : d.status === 'offline' ? 'offline' : 'pending'}" title="${esc(d.error || '')}">${d.status === 'online' ? 'متصل' : d.status === 'offline' ? 'غير متصل' : 'لم يتم الاتصال'}</span></td><td>${d.lastSync ? L.dayKey(d.lastSync) + ' ' + L.hm(d.lastSync) : '-'}</td><td class="num">${d.userCount || 0}</td><td class="num">${d.logCount || 0}</td><td><button class="btn sm ghost" data-act="testDevice" data-id="${d.id}">اختبار</button> <button class="btn sm" data-act="pullDevice" data-id="${d.id}">سحب البيانات</button> <button class="btn sm ghost" data-act="editDevice" data-id="${d.id}" title="تعديل">تعديل</button><button class="btn sm danger" data-act="delDevice" data-id="${d.id}" title="حذف">حذف</button></td></tr>`), 'لا توجد أجهزة')}</div>
+    db.devices.map(d => `<tr><td><b>${esc(d.name)}</b></td><td>${esc(d.sn || '-')}</td><td>${esc(d.area || '-')}</td><td dir="ltr" style="text-align:right">${esc(d.ip)}</td><td class="num">${d.port}</td><td><span class="badge b-${d.status === 'online' ? 'online' : d.status === 'offline' ? 'offline' : 'pending'}" title="${esc(d.error || '')}">${d.status === 'online' ? 'متصل' : d.status === 'offline' ? 'غير متصل' : 'لم يتم الاتصال'}</span></td><td>${d.lastSync ? L.dayKey(d.lastSync) + ' ' + L.hm(d.lastSync) : '-'}</td><td class="num">${d.userCount || 0}</td><td class="num">${d.logCount || 0}</td><td><button class="btn sm ghost" data-act="testDevice" data-id="${d.id}">اختبار</button> <button class="btn sm" data-act="pullDevice" data-id="${d.id}">سحب البيانات</button> <button class="btn sm ghost" data-act="restartDevice" data-id="${d.id}">إعادة تشغيل</button> <button class="btn sm ghost" data-act="editDevice" data-id="${d.id}" title="تعديل">تعديل</button><button class="btn sm danger" data-act="delDevice" data-id="${d.id}" title="حذف">حذف</button></td></tr>`), 'لا توجد أجهزة')}</div>
   <p class="note">يتصل البرنامج بالجهاز مباشرة عبر الشبكة (المنفذ الافتراضي 4370). تأكد أن الجهاز والكمبيوتر على نفس الشبكة.</p>`;
 
 PAGES.punches = () => {
@@ -757,6 +758,26 @@ const A = {
   delDevice: el => modal('حذف الجهاز', 'هل تريد حذف هذا الجهاز من البرنامج؟ (لن تُحذف البصمات المحفوظة)', () => { db.devices = db.devices.filter(d => d.id !== el.dataset.id); save(); render(); }, 'حذف'),
   testDevice: async el => { const d = db.devices.find(x => x.id === el.dataset.id); el.disabled = true; el.textContent = '...'; const r = await window.api.testDevice({ ip: d.ip, port: d.port }); d.status = r.ok ? 'online' : 'offline'; d.error = r.error || ''; if (r.ok && r.info) { d.userCount = r.info.userCounts ?? d.userCount; d.logCount = r.info.logCounts ?? d.logCount; } save(); toast(r.ok ? `تم الاتصال بالجهاز ${d.name} بنجاح` : `تعذر الاتصال بـ ${d.ip}: ${r.error}`, r.ok ? 'ok' : 'err'); render(); },
   pullDevice: async el => { const d = db.devices.find(x => x.id === el.dataset.id); el.disabled = true; el.textContent = 'جاري السحب...'; const r = await syncDevice(d, true); if (r.ok) d.lastUsersTs = Date.now(); toast(r.ok ? `جهاز ${d.name}: ${r.addedStudents} طالب جديد، ${r.addedLogs} بصمة جديدة` : `تعذر الاتصال بـ ${d.ip}: ${r.error}`, r.ok ? 'ok' : 'err'); render(); },
+  restartDevice: el => { const d = db.devices.find(x => x.id === el.dataset.id); if (!d) return; modal('إعادة تشغيل الجهاز', `هل تريد إعادة تشغيل جهاز البصمة ${esc(d.name)} (${esc(d.ip)}) عن بُعد؟`, async () => { const r = await window.api.restartDevice({ ip: d.ip, port: d.port }); toast(r.ok ? `تم إرسال أمر إعادة التشغيل للجهاز ${d.name}` : `تعذر الاتصال بـ ${d.ip}`, r.ok ? 'ok' : 'err'); if (r.ok) { addLog('sync', `إعادة تشغيل جهاز البصمة ${d.name}`); save(); } }, 'إعادة تشغيل'); },
+  syncDevicesTime: async el => {
+    el.disabled = true; toast('جاري ضبط وقت أجهزة البصمة...', 'ok');
+    const r = await window.api.syncDevicesTime({ devices: db.devices.map(d => ({ ip: d.ip, port: d.port })) });
+    el.disabled = false;
+    toast(r.okCount ? `تم ضبط الوقت على ${r.okCount} جهاز` + (r.failCount ? ` (تعذر ${r.failCount})` : '') : 'تعذر الاتصال بأجهزة البصمة', r.okCount ? 'ok' : 'err');
+    if (r.okCount) { addLog('sync', `تم ضبط وقت ${r.okCount} جهاز بصمة مع وقت الكمبيوتر`); save(); }
+  },
+  cloneFingerprints: async el => {
+    el.disabled = true; toast('جاري قراءة ونسخ البصمات بين الأجهزة...', 'ok');
+    const r = await window.api.cloneFingerprints({ devices: db.devices.map(d => ({ ip: d.ip, port: d.port })) });
+    el.disabled = false;
+    toast(r.ok ? `تمت المزامنة على ${r.okDevices} جهاز: نسخ ${r.pushedUsers} طالب و ${r.pushedTpls} بصمة إصبع` : 'تعذر الاتصال بأجهزة البصمة', r.ok ? 'ok' : 'err');
+    if (r.ok) { addLog('sync', `نسخ البصمات بين ${r.okDevices} جهاز (${r.pushedTpls} بصمة)`); save(); }
+  },
+  toggleRealtime: async el => {
+    db.settings.realtimeEnabled = !!el.checked; save();
+    const r = await window.api.setRealtime({ enabled: db.settings.realtimeEnabled, devices: db.devices.map(d => ({ id: d.id, ip: d.ip, port: d.port })) });
+    toast(db.settings.realtimeEnabled ? `تم تفعيل الاستماع الفوري (${r.active} جهاز متصل)` : 'تم إيقاف الاستماع الفوري', 'ok');
+  },
   pullUsers: () => syncAll(true),
   toggleAbsence: () => { db.settings.absenceEnabled = db.settings.absenceEnabled === false; save(); render(); toast(db.settings.absenceEnabled ? 'تم تفعيل احتساب الغياب' : 'تم تعطيل الغياب بالكامل', 'ok'); },
   clearSel: () => { ui.sel.clear(); render(); },
@@ -989,13 +1010,14 @@ function hideTip() {
   tipEl.hidden = true;
   document.querySelectorAll('.donut.dim').forEach(resetDonut);
 }
+function trUi(s) { return (db && db.settings && db.settings.lang === 'en' && window.I18N) ? window.I18N.tr(s) : s; }
 function resetDonut(d) {
   if (!d) return;
   d.classList.remove('dim');
   d.querySelectorAll('.hi').forEach(x => x.classList.remove('hi'));
   const num = d.querySelector('.d-num'), sub = d.querySelector('.d-sub');
   if (num) { num.textContent = d.dataset.total || '0'; num.setAttribute('fill', 'var(--ink)'); }
-  if (sub) sub.textContent = 'الإجمالي';
+  if (sub) sub.textContent = trUi('الإجمالي');
 }
 window.addEventListener('blur', hideTip);
 document.addEventListener('scroll', hideTip, true);
@@ -1003,7 +1025,7 @@ document.addEventListener('mouseover', e => {
   const el = e.target.closest('[data-tip]');
   if (!el) return;
   const col = el.dataset.col || '#7600C9';
-  tipEl.innerHTML = `<i style="background:${col}"></i><span>${esc(el.dataset.tip)}</span>`;
+  tipEl.innerHTML = `<i style="background:${col}"></i><span>${esc(trUi(el.dataset.tip))}</span>`;
   tipEl.hidden = false;
   const d = el.closest('.donut');
   if (d && el.dataset.idx !== undefined) {
@@ -1012,7 +1034,7 @@ document.addEventListener('mouseover', e => {
     d.querySelectorAll(`[data-idx="${el.dataset.idx}"]`).forEach(x => x.classList.add('hi'));
     const num = d.querySelector('.d-num'), sub = d.querySelector('.d-sub');
     if (num) { num.textContent = el.dataset.val; num.setAttribute('fill', col); }
-    if (sub) sub.textContent = el.dataset.lbl;
+    if (sub) sub.textContent = trUi(el.dataset.lbl);
   }
 });
 document.addEventListener('mousemove', e => {
@@ -1228,9 +1250,24 @@ document.addEventListener('dragend', () => {
   try { ui.autoLaunch = await window.api.getAutoLaunch(); } catch {}
   if (window.api.onUpdateProgress) window.api.onUpdateProgress(d => { ui.upd.pct = d.pct || 0; if (ui.page === 'updates') render(); });
   if (window.api.onDbReload) window.api.onDbReload(async () => { const fresh = await window.api.load(); if (fresh) { db = fresh; indexKeys(); render(); } });
+  if (window.api.onRtPunch) window.api.onRtPunch(({ deviceId, userId, timeMs }) => {
+    if (!db) return;
+    const k = userId + '|' + timeMs;
+    if (keys.has(k)) return;
+    keys.add(k);
+    db.punches.push([userId, timeMs, deviceId]);
+    const st = db.students.find(s => String(s.id) === String(userId));
+    const nm = st ? st.name : userId;
+    save(); render();
+    toast(`بصمة فورية: ${nm}`, 'ok');
+    if (window.api.notify) window.api.notify('بصمة فورية — HawazinTime', `${nm} — ${fmt12(timeMs)}`);
+  });
   db = await window.api.load();
   if (!db) { db = seed(); save(); }
   db.settings = Object.assign({ weekend: [5, 6], holidays: [], defaultShift: db.shifts[0].id, minGap: 20, autoSyncSec: 60, absenceEnabled: true }, db.settings);
+  if (db.settings.realtimeEnabled && window.api.setRealtime) {
+    setTimeout(() => window.api.setRealtime({ enabled: true, devices: db.devices.map(d => ({ id: d.id, ip: d.ip, port: d.port })) }), 4500);
+  }
   if (db.settings.appLock && db.settings.appLock.enabled && db.settings.appLock.password) ui.locked = true;
   getTg();
   db.shifts.forEach(x => { if (!x.lateFrom) { const m = L.toMin(x.start) + (x.grace || 0); x.lateFrom = L.pad(Math.floor(m / 60)) + ':' + L.pad(m % 60); x.prep = '05:00'; x.lateTo = '09:00'; } });

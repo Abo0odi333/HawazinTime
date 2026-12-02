@@ -170,6 +170,47 @@ ipcMain.handle('file:open', async () => {
   if (r.canceled || !r.filePaths[0]) return null;
   return fs.readFileSync(r.filePaths[0], 'utf8');
 });
+ipcMain.handle('file:openPhoto', async () => {
+  const r = await dialog.showOpenDialog({ filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp'] }], properties: ['openFile'] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  try {
+    let img = nativeImage.createFromPath(r.filePaths[0]);
+    if (img.isEmpty()) return null;
+    const sz = img.getSize();
+    const side = Math.min(sz.width, sz.height);
+    if (side > 0) {
+      img = img.crop({ x: Math.floor((sz.width - side) / 2), y: Math.floor((sz.height - side) / 2), width: side, height: side });
+    }
+    img = img.resize({ width: 200, height: 200, quality: 'good' });
+    const jpg = img.toJPEG(82);
+    return 'data:image/jpeg;base64,' + jpg.toString('base64');
+  } catch { return null; }
+});
+
+// محاولة رفع صورة الطالب لأجهزة البصمة (للأجهزة الداعمة لرفع الصور عبر المنفذ 4370)
+ipcMain.handle('device:pushUserPhoto', async (_e, { devices, userId, dataUrl }) => {
+  if (!userId || !dataUrl || !dataUrl.includes(',')) return { ok: false, okCount: 0 };
+  const jpg = Buffer.from(dataUrl.split(',')[1], 'base64');
+  const fname = Buffer.from(`${userId}.jpg\0`, 'ascii');
+  const payload = Buffer.concat([fname, jpg]);
+  const CMD_PREPARE_DATA = 1500, CMD_DATA = 1501, CMD_REFRESHDATA = 1013;
+  let okCount = 0;
+  for (const dev of (devices || [])) {
+    let zk;
+    try {
+      zk = await connect(dev.ip, dev.port);
+      const szBuf = Buffer.alloc(4);
+      szBuf.writeUInt32LE(payload.length, 0);
+      await withTimeout(zk.executeCmd(CMD_PREPARE_DATA, szBuf), 8000, 'prep');
+      await withTimeout(zk.executeCmd(CMD_DATA, payload), 12000, 'data');
+      try { await withTimeout(zk.executeCmd(CMD_REFRESHDATA, ''), 6000, 'refresh'); } catch {}
+      okCount++;
+    } catch {}
+    finally { try { if (zk) await zk.disconnect(); } catch {} }
+  }
+  return { ok: okCount > 0, okCount };
+});
+
 ipcMain.handle('file:openXlsx', async () => {
   const r = await dialog.showOpenDialog({ filters: [{ name: 'Excel', extensions: ['xlsx', 'xls'] }], properties: ['openFile'] });
   if (r.canceled || !r.filePaths[0]) return null;

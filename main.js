@@ -265,47 +265,10 @@ ipcMain.handle('update:install', async (e, { downloadUrl }) => {
     }
     await new Promise((resolve, reject) => { out.end(); out.on('finish', resolve); out.on('error', reject); });
     if (isSetup) {
-      const psScriptPath = path.join(os.tmpdir(), 'hawazintime-update-ui-' + Date.now() + '.ps1');
-      const psScript = [
-        'Add-Type -AssemblyName System.Windows.Forms',
-        'Add-Type -AssemblyName System.Drawing',
-        '$f = New-Object System.Windows.Forms.Form',
-        '$f.Text = "HawazinTime"',
-        '$f.Size = New-Object System.Drawing.Size(420, 155)',
-        '$f.StartPosition = "CenterScreen"',
-        '$f.FormBorderStyle = "None"',
-        '$f.BackColor = [System.Drawing.Color]::FromArgb(246, 242, 250)',
-        '$f.TopMost = $true',
-        '$top = New-Object System.Windows.Forms.Panel',
-        '$top.Dock = "Top"; $top.Height = 8; $top.BackColor = [System.Drawing.Color]::FromArgb(118, 0, 201)',
-        '$f.Controls.Add($top)',
-        '$lbl1 = New-Object System.Windows.Forms.Label',
-        '$lbl1.Text = "جاري تثبيت التحديث الجديد لـ HawazinTime..."',
-        '$lbl1.Font = New-Object System.Drawing.Font("Segoe UI", 12, [System.Drawing.FontStyle]::Bold)',
-        '$lbl1.ForeColor = [System.Drawing.Color]::FromArgb(90, 0, 155)',
-        '$lbl1.AutoSize = $false; $lbl1.TextAlign = "MiddleCenter"; $lbl1.Bounds = New-Object System.Drawing.Rectangle(15, 28, 390, 32)',
-        '$f.Controls.Add($lbl1)',
-        '$lbl2 = New-Object System.Windows.Forms.Label',
-        '$lbl2.Text = "الرجاء الانتظار، سيفتح التطبيق تلقائياً بعد الانتهاء"',
-        '$lbl2.Font = New-Object System.Drawing.Font("Segoe UI", 9.5)',
-        '$lbl2.ForeColor = [System.Drawing.Color]::FromArgb(110, 95, 130)',
-        '$lbl2.AutoSize = $false; $lbl2.TextAlign = "MiddleCenter"; $lbl2.Bounds = New-Object System.Drawing.Rectangle(15, 62, 390, 24)',
-        '$f.Controls.Add($lbl2)',
-        '$pb = New-Object System.Windows.Forms.ProgressBar',
-        '$pb.Style = "Marquee"; $pb.MarqueeAnimationSpeed = 28; $pb.Bounds = New-Object System.Drawing.Rectangle(36, 100, 348, 18)',
-        '$f.Controls.Add($pb)',
-        '$f.Show(); [System.Windows.Forms.Application]::DoEvents()',
-        '$t = New-Object System.Windows.Forms.Timer; $t.Interval = 50; $t.Add_Tick({ [System.Windows.Forms.Application]::DoEvents() }); $t.Start()',
-        'try { $p = Start-Process -FilePath "' + tmpExe.replace(/"/g, '`"') + '" -ArgumentList "/S" -Verb RunAs -PassThru; while ($p -and -not $p.HasExited) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 80 } } catch {}',
-        '$t.Stop(); $f.Close(); Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue'
-      ].join('\r\n');
-      fs.writeFileSync(psScriptPath, '\uFEFF' + psScript, 'utf8');
-      const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psScriptPath], {
-        detached: true, stdio: 'ignore', windowsHide: true
-      });
-      child.unref();
+      const openErr = await shell.openPath(tmpExe);
+      if (openErr) return { ok: false, error: openErr };
       isQuitting = true;
-      setTimeout(() => app.quit(), 400);
+      setTimeout(() => app.quit(), 500);
       return { ok: true, restarting: true };
     }
     const targetExe = process.env.PORTABLE_EXECUTABLE_FILE;

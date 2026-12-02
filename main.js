@@ -4,8 +4,16 @@ const fs = require('fs');
 const os = require('os');
 const { spawn } = require('child_process');
 const ZKLib = require('node-zklib');
+const Logic = require('./renderer/logic.js');
 
 const GITHUB_REPO = 'Abo0odi333/HawazinTime';
+const DEFAULT_TG = {
+  enabled: true,
+  password: 'HA20ZN30',
+  token: '9054534536:AAG0HQ0gqwVaEZukWPDlQqoNOIneJxSUzYs',
+  whitelist: []
+};
+let mainWin = null;
 
 const dataDir = path.join(app.getPath('documents'), 'HawazinTime');
 const dbFile = path.join(dataDir, 'db.json');
@@ -18,27 +26,38 @@ try {
 
 function createWindow() {
   Menu.setApplicationMenu(null);
-  const win = new BrowserWindow({
+  mainWin = new BrowserWindow({
     width: 1400, height: 860, minWidth: 760, minHeight: 540,
     title: 'HawazinTime', backgroundColor: '#F6F2FA', autoHideMenuBar: true,
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false }
   });
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  mainWin.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
-ipcMain.handle('db:load', () => {
+function readDbFile() {
   try { return fs.existsSync(dbFile) ? JSON.parse(fs.readFileSync(dbFile, 'utf8')) : null; }
   catch (e) { try { return JSON.parse(fs.readFileSync(dbFile + '.bak', 'utf8')); } catch { return null; } }
-});
-ipcMain.handle('db:save', (_e, db) => {
+}
+function writeDbFile(db) {
   const tmp = dbFile + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(db));
   if (fs.existsSync(dbFile)) fs.copyFileSync(dbFile, dbFile + '.bak');
   fs.renameSync(tmp, dbFile);
-  return true;
-});
+}
+
+ipcMain.handle('db:load', () => readDbFile());
+ipcMain.handle('db:save', (_e, db) => { writeDbFile(db); return true; });
 ipcMain.handle('app:dataDir', () => dataDir);
+ipcMain.handle('app:getAutoLaunch', () => {
+  try { return !!app.getLoginItemSettings().openAtLogin; } catch { return false; }
+});
+ipcMain.handle('app:setAutoLaunch', (_e, enabled) => {
+  try {
+    app.setLoginItemSettings({ openAtLogin: !!enabled, path: process.execPath });
+    return !!app.getLoginItemSettings().openAtLogin;
+  } catch { return false; }
+});
 
 ipcMain.handle('file:save', async (_e, { name, content, bom }) => {
   const r = await dialog.showSaveDialog({ defaultPath: name });
@@ -228,5 +247,214 @@ ipcMain.handle('update:install', async (e, { downloadUrl }) => {
   }
 });
 
-app.whenReady().then(createWindow);
+// ---------- بوت التيليجرام ----------
+const tgState = { running: false, token: '', offset: 0, abort: null, botUsername: '', error: '', awaitingPass: new Set() };
+
+function getTgConfig(db) {
+  const cur = (db && db.settings && db.settings.telegram) || {};
+  return {
+    enabled: cur.enabled !== false,
+    password: cur.password !== undefined ? String(cur.password) : DEFAULT_TG.password,
+    token: cur.token !== undefined ? String(cur.token).trim() : DEFAULT_TG.token,
+    whitelist: Array.isArray(cur.whitelist) ? cur.whitelist : []
+  };
+}
+async function tgCall(token, method, body, signal) {
+  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+    signal
+  });
+  return res.json();
+}
+async function tgSendDoc(token, chatId, filename, buffer, caption) {
+  const fd = new FormData();
+  fd.append('chat_id', String(chatId));
+  if (caption) fd.append('caption', caption);
+  fd.append('document', new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), filename);
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, { method: 'POST', body: fd });
+  return res.json();
+}
+async function buildReportXlsxBuffer(kind, db) {
+  const ExcelJS = require('exceljs');
+  const today = Logic.dayKey(Date.now());
+  const ab = db.settings.absenceEnabled !== false;
+  let rows = Logic.buildReport(db, today, today, {});
+  const meta = {
+    all: { title: 'ملف التحضير', file: `التحضير-${today}.xlsx` },
+    present: { title: 'ملف الحضور', file: `الحضور-${today}.xlsx` },
+    late: { title: 'ملف التأخير', file: `التأخير-${today}.xlsx` },
+    absent: { title: 'ملف الغياب', file: `الغياب-${today}.xlsx` }
+  }[kind] || { title: 'ملف التحضير', file: `التحضير-${today}.xlsx` };
+
+  if (kind === 'present') rows = rows.filter(r => r.status === 'present');
+  else if (kind === 'late') rows = rows.filter(r => r.status === 'late');
+  else if (kind === 'absent') rows = rows.filter(r => r.status === 'absent');
+  else rows = rows.filter(r => r.status !== 'pending');
+
+  rows.sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  if (!rows.length) return { empty: true, meta, today };
+
+  const wb = new ExcelJS.Workbook();
+  const thin = { style: 'thin', color: { argb: 'FFD9DFD5' } };
+  const ws = wb.addWorksheet(today, { views: [{ rightToLeft: true, state: 'frozen', ySplit: 1 }] });
+  let headers, widths, colors, dataRows;
+  if (kind === 'all') {
+    headers = ['رقم الطالب', 'الاسم', 'القسم', 'وقت الدخول', 'حضور في الوقت', 'حضور متأخر', ...(ab ? ['غياب'] : [])];
+    widths = [18, 32, 16, 14, 15, 18, ...(ab ? [12] : [])];
+    colors = [null, null, null, null, 'FFE4F5D0', 'FFFDF0CF', ...(ab ? ['FFFDE4E4'] : [])];
+    dataRows = rows.map(x => [x.id, x.name, x.dept, x.first ? Logic.hm(x.first) : '-', x.status === 'present' ? '✓' : '', x.status === 'late' ? Logic.fmtMin(x.lateMin) : '', ...(ab ? [x.status === 'absent' ? '✓' : ''] : [])]);
+  } else if (kind === 'present') {
+    headers = ['رقم الطالب', 'الاسم', 'القسم', 'وقت الدخول', 'الحالة'];
+    widths = [18, 32, 16, 14, 14];
+    colors = [null, null, null, null, 'FFE4F5D0'];
+    dataRows = rows.map(x => [x.id, x.name, x.dept, x.first ? Logic.hm(x.first) : '-', 'حاضر']);
+  } else if (kind === 'late') {
+    headers = ['رقم الطالب', 'الاسم', 'القسم', 'وقت الدخول', 'مدة التأخير'];
+    widths = [18, 32, 16, 14, 18];
+    colors = [null, null, null, null, 'FFFDF0CF'];
+    dataRows = rows.map(x => [x.id, x.name, x.dept, x.first ? Logic.hm(x.first) : '-', Logic.fmtMin(x.lateMin)]);
+  } else {
+    headers = ['رقم الطالب', 'الاسم', 'القسم', 'الحالة'];
+    widths = [18, 32, 16, 14];
+    colors = [null, null, null, 'FFFDE4E4'];
+    dataRows = rows.map(x => [x.id, x.name, x.dept, 'غائب']);
+  }
+  ws.columns = headers.map((h, i) => ({ header: h, key: 'c' + i, width: widths[i] || 18 }));
+  for (const r of dataRows) ws.addRow(r);
+  ws.eachRow((row, n) => {
+    row.height = 22;
+    row.eachCell({ includeEmpty: true }, (cell, c) => {
+      cell.alignment = { horizontal: 'center', vertical: 'middle', readingOrder: 'rtl' };
+      cell.border = { top: thin, left: thin, bottom: thin, right: thin };
+      cell.font = { name: 'Arial', size: 11, bold: n === 1, color: { argb: n === 1 ? 'FFFFFFFF' : 'FF1F2937' } };
+      if (n === 1) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF7600C9' } };
+      else if (colors[c - 1] && cell.value !== '' && cell.value != null) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: colors[c - 1] } };
+    });
+  });
+  const buf = await wb.xlsx.writeBuffer();
+  return { empty: false, buffer: Buffer.from(buf), count: rows.length, meta, today };
+}
+
+async function handleTgUpdate(token, upd) {
+  const db = readDbFile();
+  if (!db) return;
+  const tg = getTgConfig(db);
+  if (!tg.enabled) return;
+  const isWhitelisted = cid => tg.whitelist.some(u => String(u.id) === String(cid));
+
+  if (upd.callback_query) {
+    const cq = upd.callback_query;
+    const chatId = cq.message && cq.message.chat && cq.message.chat.id;
+    const data = cq.data || '';
+    if (!chatId) return;
+    if (!isWhitelisted(chatId)) {
+      await tgCall(token, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'غير مصرح لك، أرسل كلمة المرور أولاً.', show_alert: true });
+      return;
+    }
+    if (data.startsWith('rep:')) {
+      const kind = data.slice(4);
+      await tgCall(token, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'جاري تجهيز ملف Excel...' });
+      const res = await buildReportXlsxBuffer(kind, db);
+      if (res.empty) {
+        await tgCall(token, 'sendMessage', { chat_id: chatId, text: `ℹ️ لا توجد بيانات في «${res.meta.title}» لليوم (${res.today}).` });
+      } else {
+        await tgSendDoc(token, chatId, res.meta.file, res.buffer, `📄 ${res.meta.title} — ${res.today} (${res.count} طالب)`);
+      }
+    }
+    return;
+  }
+
+  const msg = upd.message;
+  if (!msg || !msg.chat || !msg.text) return;
+  const chatId = String(msg.chat.id);
+  const text = msg.text.trim();
+  const from = msg.from || {};
+  const fullName = [from.first_name, from.last_name].filter(Boolean).join(' ') || from.username || chatId;
+
+  if (!isWhitelisted(chatId)) {
+    if (text === tg.password) {
+      tgState.awaitingPass.delete(chatId);
+      if (!db.settings) db.settings = {};
+      if (!db.settings.telegram) db.settings.telegram = Object.assign({}, DEFAULT_TG);
+      if (!Array.isArray(db.settings.telegram.whitelist)) db.settings.telegram.whitelist = [];
+      db.settings.telegram.whitelist.push({ id: chatId, name: fullName, username: from.username || '', addedAt: Date.now() });
+      writeDbFile(db);
+      if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
+      await tgCall(token, 'sendMessage', { chat_id: chatId, text: '✅ تم وضعك في القائمة البيضاء بنجاح!\n\nأرسل كلمة «الحضور» في أي وقت للحصول على ملفات التقارير.' });
+    } else if (tgState.awaitingPass.has(chatId)) {
+      await tgCall(token, 'sendMessage', { chat_id: chatId, text: '❌ كلمة المرور خاطئة، حاول مرة أخرى:' });
+    } else {
+      tgState.awaitingPass.add(chatId);
+      await tgCall(token, 'sendMessage', { chat_id: chatId, text: '🔒 الرجاء إدخال كلمة المرور:' });
+    }
+    return;
+  }
+
+  if (text.includes('الحضور') || text === 'حضور') {
+    await tgCall(token, 'sendMessage', {
+      chat_id: chatId,
+      text: '📊 اختر التقرير المطلوب ليوم اليوم:',
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: '📋 ملف التحضير', callback_data: 'rep:all' }, { text: '✅ ملف الحضور', callback_data: 'rep:present' }],
+          [{ text: '⏰ ملف التأخير', callback_data: 'rep:late' }, { text: '❌ ملف الغياب', callback_data: 'rep:absent' }]
+        ]
+      }
+    });
+  } else {
+    await tgCall(token, 'sendMessage', { chat_id: chatId, text: 'أرسل كلمة «الحضور» لعرض خيارات ملفات التقارير.' });
+  }
+}
+
+function stopTelegramBot() {
+  tgState.running = false;
+  if (tgState.abort) { try { tgState.abort.abort(); } catch {} tgState.abort = null; }
+}
+
+async function startTelegramBot() {
+  stopTelegramBot();
+  const db = readDbFile();
+  const tg = getTgConfig(db);
+  if (!tg.enabled || !tg.token) { tgState.botUsername = ''; tgState.error = ''; return; }
+  tgState.running = true;
+  tgState.token = tg.token;
+  tgState.error = '';
+  try {
+    const me = await tgCall(tg.token, 'getMe', {});
+    if (me && me.ok && me.result) tgState.botUsername = me.result.username || '';
+    else { tgState.error = (me && me.description) || 'توكن البوت غير صالح'; tgState.running = false; return; }
+  } catch (e) { tgState.error = 'تعذر الاتصال بخادم تيليجرام'; }
+
+  const token = tg.token;
+  (async function poll() {
+    while (tgState.running && tgState.token === token) {
+      const ac = new AbortController();
+      tgState.abort = ac;
+      try {
+        const res = await fetch(`https://api.telegram.org/bot${token}/getUpdates?timeout=25&offset=${tgState.offset}`, { signal: ac.signal });
+        const data = await res.json();
+        if (data && data.ok && Array.isArray(data.result)) {
+          tgState.error = '';
+          for (const upd of data.result) {
+            tgState.offset = Math.max(tgState.offset, upd.update_id + 1);
+            try { await handleTgUpdate(token, upd); } catch {}
+          }
+        } else {
+          await new Promise(r => setTimeout(r, 4000));
+        }
+      } catch (e) {
+        if (!tgState.running || tgState.token !== token) break;
+        await new Promise(r => setTimeout(r, 4000));
+      }
+    }
+  })();
+}
+
+ipcMain.handle('tg:restart', async () => { await startTelegramBot(); return { running: tgState.running, botUsername: tgState.botUsername, error: tgState.error }; });
+ipcMain.handle('tg:status', () => ({ running: tgState.running, botUsername: tgState.botUsername, error: tgState.error }));
+
+app.whenReady().then(() => { createWindow(); startTelegramBot(); });
+app.on('before-quit', stopTelegramBot);
 app.on('window-all-closed', () => app.quit());

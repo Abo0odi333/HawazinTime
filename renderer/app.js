@@ -578,35 +578,33 @@ let dragSid = null, dashAct = null;
 function resolveCollisions(activeId, canvas) {
   const ab = db.settings.absenceEnabled !== false;
   const vis = getDashLayout().filter(w => w.visible && ((w.id !== 'absentList' && w.id !== 'kpiAbsent') || ab));
-  const GAP_X = 1.2, GAP_Y = 14;
+  const PUSH_GAP_X = 1.0, PUSH_GAP_Y = 12;
+  // Only count as overlap when cards genuinely cover each other (not merely touching/close)
   const overlaps = (a, b) =>
-    a.x < b.x + b.w + GAP_X - 0.1 &&
-    a.x + a.w + GAP_X - 0.1 > b.x &&
-    a.y < b.y + b.h + GAP_Y - 1 &&
-    a.y + a.h + GAP_Y - 1 > b.y;
+    a.x < b.x + b.w - 0.6 &&
+    a.x + a.w > b.x + 0.6 &&
+    a.y < b.y + b.h - 6 &&
+    a.y + a.h > b.y + 6;
 
   const fixed = new Set([activeId]);
   const queue = [vis.find(w => w.id === activeId)].filter(Boolean);
   let guard = 0;
 
-  while (queue.length && guard++ < 60) {
+  while (queue.length && guard++ < 40) {
     const a = queue.shift();
     for (const b of vis) {
       if (b.id === a.id || fixed.has(b.id)) continue;
       if (!overlaps(a, b)) continue;
+      // Gently push b just past a with minimum distance (preferring down when vertical overlap is small)
       const opts = [];
-      // Down (always safe)
-      const dyDown = (a.y + a.h + GAP_Y) - b.y;
-      opts.push({ x: b.x, y: a.y + a.h + GAP_Y, cost: Math.abs(dyDown) });
-      // Up
-      const nyUp = a.y - b.h - GAP_Y;
+      const nyDown = a.y + a.h + PUSH_GAP_Y;
+      opts.push({ x: b.x, y: nyDown, cost: Math.abs(nyDown - b.y) });
+      const nyUp = a.y - b.h - PUSH_GAP_Y;
       if (nyUp >= 0) opts.push({ x: b.x, y: nyUp, cost: Math.abs(nyUp - b.y) * 1.15 });
-      // Right
-      const nxRight = a.x + a.w + GAP_X;
-      if (nxRight + b.w <= 100.2) opts.push({ x: Math.min(100 - b.w, nxRight), y: b.y, cost: Math.abs(nxRight - b.x) * 6 });
-      // Left
-      const nxLeft = a.x - b.w - GAP_X;
-      if (nxLeft >= -0.2) opts.push({ x: Math.max(0, nxLeft), y: b.y, cost: Math.abs(nxLeft - b.x) * 6 });
+      const nxRight = a.x + a.w + PUSH_GAP_X;
+      if (nxRight + b.w <= 100) opts.push({ x: nxRight, y: b.y, cost: Math.abs(nxRight - b.x) * 8 });
+      const nxLeft = a.x - b.w - PUSH_GAP_X;
+      if (nxLeft >= 0) opts.push({ x: nxLeft, y: b.y, cost: Math.abs(nxLeft - b.x) * 8 });
 
       opts.sort((p, q) => p.cost - q.cost);
       const best = opts[0];
@@ -616,7 +614,6 @@ function resolveCollisions(activeId, canvas) {
       queue.push(b);
     }
   }
-  // Final safety pass: push any remaining overlap cleanly downward
   for (let pass = 0; pass < 6; pass++) {
     let moved = false;
     for (let i = 0; i < vis.length; i++) {
@@ -625,13 +622,12 @@ function resolveCollisions(activeId, canvas) {
         if (!overlaps(a, b)) continue;
         const mover = b.id === activeId ? a : (a.id === activeId ? b : (a.y <= b.y ? b : a));
         const stay = mover === a ? b : a;
-        mover.y = Math.round((stay.y + stay.h + GAP_Y) / 8) * 8;
+        mover.y = Math.round((stay.y + stay.h + PUSH_GAP_Y) / 8) * 8;
         moved = true;
       }
     }
     if (!moved) break;
   }
-  // Sync DOM positions smoothly
   let maxBottom = 620;
   for (const w of vis) {
     const el = canvas.querySelector(`.dw[data-wid="${w.id}"]`);
@@ -708,13 +704,18 @@ document.addEventListener('mousemove', e => {
     s.dw.style.width = nw + '%';
     s.dw.style.height = nh + 'px';
   }
-  resolveCollisions(s.wObj.id, s.canvas);
+  const bottom = s.wObj.y + s.wObj.h + 80;
+  if (bottom > parseFloat(s.canvas.style.minHeight || '620')) {
+    s.canvas.style.minHeight = bottom + 'px';
+  }
 });
 
 document.addEventListener('mouseup', () => {
   if (!dashAct) return;
-  dashAct.dw.classList.remove('moving', 'resizing');
+  const { dw, wObj, canvas } = dashAct;
+  dw.classList.remove('moving', 'resizing');
   dashAct = null;
+  resolveCollisions(wObj.id, canvas);
   save();
 });
 
@@ -775,8 +776,8 @@ document.addEventListener('dragend', () => {
   tick(); setInterval(tick, 1000);
   setTimeout(() => {
     const sp = $('#splash');
-    if (sp) { sp.classList.add('out'); setTimeout(() => sp.remove(), 500); }
-  }, 2150);
-  setTimeout(() => syncAll(false), 2400);
+    if (sp) { sp.classList.add('out'); setTimeout(() => sp.remove(), 600); }
+  }, 3400);
+  setTimeout(() => syncAll(false), 3600);
 })();
 })();

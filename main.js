@@ -20,7 +20,7 @@ function createWindow() {
   Menu.setApplicationMenu(null);
   const win = new BrowserWindow({
     width: 1400, height: 860, minWidth: 1100, minHeight: 700,
-    title: 'HawazinTime', backgroundColor: '#f1f4f0', autoHideMenuBar: true,
+    title: 'HawazinTime', backgroundColor: '#F6F2FA', autoHideMenuBar: true,
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false }
   });

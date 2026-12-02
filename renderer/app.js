@@ -8,7 +8,25 @@ const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربع�
 const STATUS = { present: 'حاضر', late: 'متأخر', absent: 'غائب', pending: 'لم يبدأ الدوام' };
 
 let db = null, keys = new Set(), saveT = null, syncing = false;
-const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 200, sel: new Set(), filt: [], upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
+const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 200, sel: new Set(), filt: [], editDash: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
+
+const DEFAULT_DASH = [
+  { id: 'kpis', title: 'بطاقات الملخص', span: 12, visible: true },
+  { id: 'feed', title: 'آخر البصمات', span: 4, visible: true },
+  { id: 'devices', title: 'حالة الأجهزة', span: 4, visible: true },
+  { id: 'today', title: 'حضور اليوم', span: 4, visible: true },
+  { id: 'dept', title: 'نسبة الحضور حسب القسم', span: 4, visible: true },
+  { id: 'lateList', title: 'المتأخرون اليوم', span: 4, visible: true },
+  { id: 'absentList', title: 'الغائبون اليوم', span: 4, visible: true }
+];
+function getDashLayout() {
+  if (!Array.isArray(db.settings.dashLayout) || !db.settings.dashLayout.length) {
+    db.settings.dashLayout = DEFAULT_DASH.map(x => ({ ...x }));
+  }
+  const map = new Map(db.settings.dashLayout.map(x => [x.id, x]));
+  DEFAULT_DASH.forEach(d => { if (!map.has(d.id)) db.settings.dashLayout.push({ ...d }); });
+  return db.settings.dashLayout;
+}
 
 // ---------- التنقل ----------
 const TABS = {
@@ -126,23 +144,52 @@ PAGES.dashboard = () => {
   const dept = db.departments.map(d => { const r = rows.filter(x => x.dept === d.name); const cnt = r.filter(x => x.status === 'present' || x.status === 'late').length; const p = r.length ? Math.round((cnt / r.length) * 1000) / 10 : 0; return { n: d.name, p, cnt, tot: r.length }; });
   const mx = Math.max(1, ...dept.map(d => d.p));
   const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => { const s = db.students.find(x => String(x.id) === p[0]); const dv = db.devices.find(d => d.id === p[2]); return `<div class="fi"><div class="av">${esc((s ? s.name : p[0]).trim().charAt(0))}</div><div>${esc(s ? s.name : p[0])}<small>${p[0]} — جهاز ${esc(dv ? dv.name : '-')}</small></div><div class="t">${L.hm(p[1])}<small>${L.dayKey(p[1])}</small></div></div>`; }).join('');
-  const lst = (st, title) => { const r = rows.filter(x => x.status === st).slice(0, 8); return `<div class="card pad"><h3>${title} <span class="tag">${rows.filter(x => x.status === st).length}</span></h3>${r.length ? r.map(x => `<div class="fi"><div class="av">${esc(x.name.charAt(0))}</div><div>${esc(x.name)}<small>${x.id}</small></div><div class="t">${st === 'late' ? L.fmtMin(x.lateMin) : ''}</div></div>`).join('') : '<div class="empty">لا يوجد</div>'}<div class="note"><button class="link" data-go="${st === 'late' ? 'late' : 'absent'}">عرض التقرير الكامل</button></div></div>`; };
-  return head('لوحة المعلومات', 'اليوم — ' + DAYS[new Date().getDay()] + ' ' + t) +
-    `<div class="grid g4" style="grid-template-columns:repeat(${ab ? 4 : 3},1fr)">
+  const lst = (st, title) => { const r = rows.filter(x => x.status === st).slice(0, 8); return `<div class="card pad"><h3>${title} <span class="tag">${rows.filter(x => x.status === st).length}</span></h3><div style="flex:1">${r.length ? r.map(x => `<div class="fi"><div class="av">${esc(x.name.charAt(0))}</div><div>${esc(x.name)}<small>${x.id}</small></div><div class="t">${st === 'late' ? L.fmtMin(x.lateMin) : ''}</div></div>`).join('') : '<div class="empty">لا يوجد</div>'}</div><div class="note"><button class="link" data-go="${st === 'late' ? 'late' : 'absent'}">عرض التقرير الكامل</button></div></div>`; };
+
+  const widgets = {
+    kpis: () => `<div class="dw-kpi-grid">
       <div class="card stat"><div><b>${db.students.length}</b><span>إجمالي الطلاب</span></div></div>
       <div class="card stat green"><div><b>${sm.present + sm.late}</b><span>حضروا اليوم</span></div></div>
       <div class="card stat amb"><div><b>${sm.late}</b><span>متأخرون</span></div></div>
       ${ab ? `<div class="card stat red"><div><b>${sm.absent}</b><span>غائبون</span></div></div>` : ''}
-    </div>
-    <div class="grid g3" style="margin-top:18px">
-      <div class="card pad"><h3>آخر البصمات</h3><div class="feed">${feed || '<div class="empty">لا توجد بصمات بعد. اضغط «مزامنة الأجهزة».</div>'}</div></div>
-      <div class="card pad"><h3>حالة الأجهزة</h3>${donut([{ l: 'متصل', v: on, c: '#16A34A' }, { l: 'غير متصل', v: off, c: '#E5484D' }])}</div>
-      <div class="card pad"><h3>حضور اليوم</h3>${donut([{ l: 'في الوقت', v: sm.present, c: '#16A34A' }, { l: 'متأخر', v: sm.late, c: '#F2A516' }, ...(ab ? [{ l: 'غائب', v: sm.absent, c: '#E5484D' }] : [])])}</div>
-    </div>
-    <div class="grid g3" style="margin-top:18px">
-      <div class="card pad"><h3>نسبة الحضور حسب القسم</h3><div class="bars">${dept.map(d => `<div class="bar-i" data-col="#16A34A" data-tip="${esc(d.n)} — نسبة الحضور: ${d.p}% (${d.cnt} من ${d.tot})" style="height:${d.p / mx * 100}%"><span>${d.p}%</span></div>`).join('')}</div><div class="bl">${dept.map(d => `<span>${esc(d.n)}</span>`).join('')}</div></div>
-      ${lst('late', 'المتأخرون اليوم')}${ab ? lst('absent', 'الغائبون اليوم') : ''}
-    </div>`;
+    </div>`,
+    feed: () => `<div class="card pad"><h3>آخر البصمات</h3><div class="feed">${feed || '<div class="empty">لا توجد بصمات بعد. اضغط «مزامنة الأجهزة».</div>'}</div></div>`,
+    devices: () => `<div class="card pad"><h3>حالة الأجهزة</h3>${donut([{ l: 'متصل', v: on, c: '#16A34A' }, { l: 'غير متصل', v: off, c: '#E5484D' }])}</div>`,
+    today: () => `<div class="card pad"><h3>حضور اليوم</h3>${donut([{ l: 'في الوقت', v: sm.present, c: '#16A34A' }, { l: 'متأخر', v: sm.late, c: '#F2A516' }, ...(ab ? [{ l: 'غائب', v: sm.absent, c: '#E5484D' }] : [])])}</div>`,
+    dept: () => `<div class="card pad"><h3>نسبة الحضور حسب القسم</h3><div class="bars-wrap"><div class="bars">${dept.map(d => `<div class="bar-i" data-col="#16A34A" data-tip="${esc(d.n)} — نسبة الحضور: ${d.p}% (${d.cnt} من ${d.tot})" style="height:${Math.max(4, d.p / mx * 100)}%"><span>${d.p}%</span></div>`).join('')}</div><div class="bl">${dept.map(d => `<span>${esc(d.n)}</span>`).join('')}</div></div></div>`,
+    lateList: () => lst('late', 'المتأخرون اليوم'),
+    absentList: () => ab ? lst('absent', 'الغائبون اليوم') : ''
+  };
+
+  const layout = getDashLayout();
+  const hiddenItems = layout.filter(w => !w.visible && (w.id !== 'absentList' || ab));
+  const szOpts = [[4, 'صغير'], [6, 'متوسط'], [8, 'كبير'], [12, 'كامل']];
+
+  const headerActs = ui.editDash
+    ? `<button class="btn" data-act="toggleEditDash">حفظ وإغلاق</button><button class="btn ghost" data-act="resetDash">استعادة الافتراضي</button>`
+    : `<button class="btn ghost sm" data-act="toggleEditDash">تعديل الواجهة</button>`;
+
+  const restoreBar = ui.editDash && hiddenItems.length
+    ? `<div class="dash-restore"><span>عناصر مخفية (اضغط لإرجاعها):</span>${hiddenItems.map(w => `<button class="btn sm ghost" data-act="showWidget" data-wid="${w.id}">+ ${esc(w.title)}</button>`).join('')}</div>`
+    : '';
+
+  const editHint = ui.editDash ? `<p class="note" style="margin:0 0 12px">اسحب أي بطاقة لتغيير مكانها، أو غيّر حجمها، أو اضغط ✕ لإخفائها.</p>` : '';
+
+  const cardsHtml = layout.filter(w => w.visible && (w.id !== 'absentList' || ab)).map(w => {
+    const inner = widgets[w.id] ? widgets[w.id]() : '';
+    if (!inner) return '';
+    const bar = ui.editDash ? `<div class="dw-bar">
+      <span class="dw-drag" title="اسحب لتغيير المكان">⋮⋮ ${esc(w.title)}</span>
+      <div class="dw-acts">
+        ${szOpts.map(([sp, lbl]) => `<button class="dw-sz ${w.span === sp ? 'on' : ''}" data-act="sizeWidget" data-wid="${w.id}" data-sp="${sp}">${lbl}</button>`).join('')}
+        <button class="dw-del" data-act="hideWidget" data-wid="${w.id}" title="إخفاء من الواجهة">✕</button>
+      </div>
+    </div>` : '';
+    return `<div class="dw ${ui.editDash ? 'editing' : ''}" data-wid="${w.id}" style="--sp:${w.span}" ${ui.editDash ? 'draggable="true"' : ''}>${bar}${inner}</div>`;
+  }).join('');
+
+  return head('لوحة المعلومات', 'اليوم — ' + DAYS[new Date().getDay()] + ' ' + t, headerActs) +
+    editHint + restoreBar + `<div class="dash-grid">${cardsHtml}</div>`;
 };
 
 PAGES.devices = () => head('الأجهزة', 'أضف الجهاز بعنوان IP ثم اضغط سحب البيانات', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn ghost" data-act="syncAll">مزامنة الكل</button>`) +
@@ -273,6 +320,8 @@ PAGES.updates = () => {
 let lastPage = '';
 function render() {
   if (!db) return;
+  hideTip();
+  if (ui.page !== 'dashboard') ui.editDash = false;
   if (ui.page === 'absent' && db.settings.absenceEnabled === false) { ui.page = 'daily'; ui.tab = 'att'; }
   const act = document.activeElement; const fk = act && act.dataset && act.dataset.f; const caret = act && act.selectionStart;
   $('#tabs').innerHTML = Object.entries(TABS).map(([k, t]) => `<button class="tab ${k === ui.tab ? 'on' : ''}" data-tab="${k}">${t.name}</button>`).join('');
@@ -344,6 +393,11 @@ const A = {
     }
     render();
   },
+  toggleEditDash: () => { ui.editDash = !ui.editDash; render(); },
+  resetDash: () => { db.settings.dashLayout = DEFAULT_DASH.map(x => ({ ...x })); save(); toast('تمت استعادة الترتيب الافتراضي', 'ok'); render(); },
+  hideWidget: el => { const w = getDashLayout().find(x => x.id === el.dataset.wid); if (w) { w.visible = false; save(); render(); } },
+  showWidget: el => { const w = getDashLayout().find(x => x.id === el.dataset.wid); if (w) { w.visible = true; save(); render(); } },
+  sizeWidget: el => { const w = getDashLayout().find(x => x.id === el.dataset.wid); if (w) { w.span = +el.dataset.sp || 4; save(); render(); } },
   installUpdate: async () => {
     if (!ui.upd.downloadUrl) return;
     ui.upd.state = 'downloading'; ui.upd.pct = 0; render();
@@ -409,6 +463,10 @@ tipEl.className = 'chart-tip';
 tipEl.hidden = true;
 document.body.appendChild(tipEl);
 
+function hideTip() {
+  tipEl.hidden = true;
+  document.querySelectorAll('.donut.dim').forEach(resetDonut);
+}
 function resetDonut(d) {
   if (!d) return;
   d.classList.remove('dim');
@@ -417,6 +475,8 @@ function resetDonut(d) {
   if (num) { num.textContent = d.dataset.total || '0'; num.setAttribute('fill', '#1E162B'); }
   if (sub) sub.textContent = 'الإجمالي';
 }
+window.addEventListener('blur', hideTip);
+document.addEventListener('scroll', hideTip, true);
 document.addEventListener('mouseover', e => {
   const el = e.target.closest('[data-tip]');
   if (!el) return;
@@ -434,8 +494,12 @@ document.addEventListener('mouseover', e => {
   }
 });
 document.addEventListener('mousemove', e => {
+  if (!e.target.closest('[data-tip]')) {
+    if (!tipEl.hidden) hideTip();
+    return;
+  }
   if (tipEl.hidden) return;
-  const x = Math.min(window.innerWidth - tipEl.offsetWidth - 12, e.clientX + 14);
+  const x = Math.max(12, Math.min(window.innerWidth - tipEl.offsetWidth - 12, e.clientX + 14));
   const y = Math.max(12, e.clientY - tipEl.offsetHeight - 12);
   tipEl.style.left = x + 'px';
   tipEl.style.top = y + 'px';
@@ -444,9 +508,72 @@ document.addEventListener('mouseout', e => {
   const el = e.target.closest('[data-tip]');
   if (!el) return;
   if (e.relatedTarget && el.contains(e.relatedTarget)) return;
-  tipEl.hidden = true;
-  const d = el.closest('.donut');
-  if (d && (!e.relatedTarget || !d.contains(e.relatedTarget) || !e.relatedTarget.closest('[data-tip]'))) resetDonut(d);
+  if (!e.relatedTarget || !e.relatedTarget.closest('[data-tip]')) hideTip();
+  else {
+    const d = el.closest('.donut');
+    if (d && !d.contains(e.relatedTarget)) resetDonut(d);
+  }
+});
+
+// ---------- سحب وترتيب بطاقات الواجهة الرئيسية (مع الضغط المطوّل) ----------
+let dragWid = null, holdTimer = null;
+document.addEventListener('mousedown', e => {
+  if (ui.page !== 'dashboard' || ui.editDash) return;
+  if (e.target.closest('button, a, input, select, .d-seg, .leg-i, .bar-i')) return;
+  const dw = e.target.closest('.dw');
+  if (!dw) return;
+  clearTimeout(holdTimer);
+  holdTimer = setTimeout(() => {
+    dw.classList.add('holding');
+    ui.editDash = true;
+    toast('تم تفعيل وضع التعديل — اسحب البطاقات لترتيبها', 'ok');
+    render();
+  }, 500);
+});
+['mouseup', 'mouseleave', 'mousemove'].forEach(ev => document.addEventListener(ev, e => {
+  if (ev === 'mousemove' && e.buttons === 1) return;
+  clearTimeout(holdTimer);
+}));
+document.addEventListener('dragstart', e => {
+  const dw = e.target.closest('.dw[draggable="true"]');
+  if (!dw) return;
+  hideTip();
+  dragWid = dw.dataset.wid;
+  dw.classList.add('dragging');
+  e.dataTransfer.effectAllowed = 'move';
+  try { e.dataTransfer.setData('text/plain', dragWid); } catch {}
+});
+document.addEventListener('dragover', e => {
+  if (!dragWid) return;
+  const dw = e.target.closest('.dw');
+  if (!dw || dw.dataset.wid === dragWid) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  document.querySelectorAll('.dw.drag-over').forEach(x => { if (x !== dw) x.classList.remove('drag-over'); });
+  dw.classList.add('drag-over');
+});
+document.addEventListener('dragleave', e => {
+  const dw = e.target.closest('.dw');
+  if (dw && (!e.relatedTarget || !dw.contains(e.relatedTarget))) dw.classList.remove('drag-over');
+});
+document.addEventListener('drop', e => {
+  if (!dragWid) return;
+  const target = e.target.closest('.dw');
+  if (!target || target.dataset.wid === dragWid) return;
+  e.preventDefault();
+  const layout = getDashLayout();
+  const fromIdx = layout.findIndex(x => x.id === dragWid);
+  const toIdx = layout.findIndex(x => x.id === target.dataset.wid);
+  if (fromIdx >= 0 && toIdx >= 0) {
+    const [item] = layout.splice(fromIdx, 1);
+    layout.splice(toIdx, 0, item);
+    save();
+    render();
+  }
+});
+document.addEventListener('dragend', () => {
+  dragWid = null;
+  document.querySelectorAll('.dw.dragging,.dw.drag-over').forEach(x => x.classList.remove('dragging', 'drag-over'));
 });
 
 // ---------- تشغيل ----------

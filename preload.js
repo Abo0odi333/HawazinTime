@@ -4,6 +4,8 @@ contextBridge.exposeInMainWorld('api', {
   save: db => ipcRenderer.invoke('db:save', db),
   syncDevice: opts => ipcRenderer.invoke('device:sync', opts),
   testDevice: opts => ipcRenderer.invoke('device:test', opts),
+  pushUsers: opts => ipcRenderer.invoke('device:pushUsers', opts),
+  deleteUsers: opts => ipcRenderer.invoke('device:deleteUsers', opts),
   saveFile: (name, content, bom) => ipcRenderer.invoke('file:save', { name, content, bom }),
   saveXlsx: (name, sheets) => ipcRenderer.invoke('file:xlsx', { name, sheets }),
   openFile: () => ipcRenderer.invoke('file:open'),

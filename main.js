@@ -498,6 +498,79 @@ ipcMain.handle('device:cloneFingerprints', async (_e, { devices }) => {
   return { ok: okDevices > 0, okDevices, pushedUsers, pushedTpls };
 });
 
+// #13 فحص ومطابقة النواقص بين الأجهزة والتطبيق
+ipcMain.handle('device:syncAudit', async (_e, { devices, students }) => {
+  const db = readDbFile();
+  const appStudents = Array.isArray(students) ? students : (db && db.students) || [];
+  const appMap = new Map(appStudents.map(s => [String(s.id), s.name || String(s.id)]));
+  const masterTpls = new Set();
+  if (db && db.fpTemplates) {
+    for (const k of Object.keys(db.fpTemplates)) masterTpls.add(k);
+  }
+  const snapshots = [];
+  for (const dev of (devices || [])) {
+    let zk;
+    try {
+      zk = await connect(dev.ip, dev.port);
+      const uRes = await withTimeout(zk.getUsers(), 45000, 'users timeout');
+      const tpls = await getRawTemplates(zk);
+      const uidToUserId = new Map();
+      const userMap = new Map();
+      for (const u of (uRes.data || [])) {
+        const id = String(u.userId);
+        uidToUserId.set(u.uid, id);
+        userMap.set(id, u.name || id);
+      }
+      const tplSet = new Set();
+      for (const tp of tpls) {
+        const id = uidToUserId.get(tp.uid);
+        if (!id) continue;
+        const key = id + '|' + tp.fid;
+        tplSet.add(key);
+        masterTpls.add(key);
+      }
+      snapshots.push({ dev, online: true, error: '', userMap, tplSet });
+    } catch (e) {
+      snapshots.push({ dev, online: false, error: errText(e), userMap: new Map(), tplSet: new Set() });
+    } finally {
+      try { if (zk) await zk.disconnect(); } catch {}
+    }
+  }
+  const results = snapshots.map(snap => {
+    if (!snap.online) {
+      return {
+        id: snap.dev.id, name: snap.dev.name, ip: snap.dev.ip, port: snap.dev.port, sn: snap.dev.sn || '',
+        online: false, error: snap.error, userCount: 0, tplCount: 0,
+        missingUsers: [], missingTpls: 0, extraUsers: [], synced: false
+      };
+    }
+    const missingUsers = [];
+    for (const [id, name] of appMap.entries()) {
+      if (!snap.userMap.has(id)) missingUsers.push({ id, name });
+    }
+    const extraUsers = [];
+    for (const [id, name] of snap.userMap.entries()) {
+      if (!appMap.has(id)) extraUsers.push({ id, name });
+    }
+    let missingTpls = 0;
+    for (const k of masterTpls) {
+      if (!snap.tplSet.has(k)) missingTpls++;
+    }
+    return {
+      id: snap.dev.id, name: snap.dev.name, ip: snap.dev.ip, port: snap.dev.port, sn: snap.dev.sn || '',
+      online: true, error: '', userCount: snap.userMap.size, tplCount: snap.tplSet.size,
+      missingUsers, missingTpls, extraUsers, synced: missingUsers.length === 0 && missingTpls === 0
+    };
+  });
+  return {
+    ok: true,
+    checkedAt: Date.now(),
+    totalExpectedUsers: appMap.size,
+    totalExpectedTpls: masterTpls.size,
+    results
+  };
+});
+
 // #2 ضبط ومزامنة ساعة أجهزة البصمة مع وقت الكمبيوتر
 ipcMain.handle('device:syncTime', async (_e, { devices }) => {
   const CMD_SET_TIME = 202;
@@ -1293,16 +1366,27 @@ function startAdmsServer() {
   admsState.server = srv;
 }
 
-ipcMain.handle('adms:status', () => ({
-  running: admsState.running,
-  port: admsState.port,
-  ips: getLocalIps(),
-  connected: [...admsState.connectedSns],
-  error: admsState.error
-}));
+function getAdmsStatusPayload() {
+  const sns = new Set([...admsState.connectedSns, ...admsState.lastSeen.keys(), ...admsState.queues.keys()]);
+  const devices = [...sns].map(sn => ({
+    sn,
+    lastSeen: admsState.lastSeen.get(sn) || 0,
+    pending: (admsState.queues.get(sn) || []).length,
+    offline: admsState.alertedOffline.has(sn)
+  }));
+  return {
+    running: admsState.running,
+    port: admsState.port,
+    ips: getLocalIps(),
+    connected: [...admsState.connectedSns],
+    devices,
+    error: admsState.error
+  };
+}
+ipcMain.handle('adms:status', () => getAdmsStatusPayload());
 ipcMain.handle('adms:restart', () => {
   startAdmsServer();
-  return { running: admsState.running, port: admsState.port, ips: getLocalIps(), connected: [...admsState.connectedSns], error: admsState.error };
+  return getAdmsStatusPayload();
 });
 ipcMain.handle('adms:syncAll', () => {
   const db = readDbFile();

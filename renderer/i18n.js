@@ -112,6 +112,8 @@ const EXACT = {
   'اضغط «فحص الأجهزة الآن» لعرض تقرير التطابق بين الأجهزة.': 'Click "Scan Devices Now" to view the sync audit report.',
   'أدوات التحكم والمزامنة': 'Control & Sync Tools',
   'إجراءات سريعة تطبق على جميع أجهزة البصمة المتصلة.': 'Quick actions applied to all connected fingerprint devices.',
+  'إضافة بادئة يسار اسم القسم': 'Add prefix to the left of department name',
+  'مثال: 10 (فيتحول 1 إلى 101 و 2 إلى 102)': 'Example: 10 (turns 1 into 101, 2 into 102)',
   'مزامنة شاملة عبر ADMS': 'Full Sync via ADMS',
   'حفظ المنفذ': 'Save Port',
   'مزامنة شاملة الآن': 'Sync All Now',

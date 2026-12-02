@@ -8,7 +8,7 @@ const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربع�
 const STATUS = { present: 'حاضر', late: 'متأخر', absent: 'غائب', pending: 'لم يبدأ الدوام' };
 
 let db = null, keys = new Set(), saveT = null, syncing = false;
-const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 200, sel: new Set(), filt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
+const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 200, sel: new Set(), filt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, locked: false, liveMode: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
 
 const DEFAULT_TG = {
   enabled: true,
@@ -141,7 +141,7 @@ const TABS = {
   devices: { name: 'الأجهزة', pages: [['devices', '', 'الأجهزة'], ['punches', '', 'سجلات البصمات']] },
   students: { name: 'الطلاب', pages: [['students', '', 'الطلاب'], ['departments', '', 'الأقسام']] },
   att: { name: 'الحضور والانصراف', pages: [['shifts', '', 'الورديات ووقت التأخير'], ['daily', '', 'التقرير اليومي'], ['absent', '', 'تقرير الغياب'], ['late', '', 'تقرير التأخير'], ['monthly', '', 'التقرير الشهري']] },
-  system: { name: 'النظام', pages: [['settings', '', 'الإعدادات'], ['appearance', '', 'المظهر'], ['telegram', '', 'بوت التيليجرام'], ['backup', '', 'النسخ الاحتياطي'], ['updates', '', 'التحديث']] }
+  system: { name: 'النظام', pages: [['settings', '', 'الإعدادات'], ['appearance', '', 'المظهر'], ['telegram', '', 'بوت التيليجرام'], ['activity', '', 'سجل النشاط'], ['backup', '', 'النسخ الاحتياطي'], ['updates', '', 'التحديث']] }
 };
 const ALL_PAGES = Object.values(TABS).flatMap(t => t.pages);
 const pageMeta = id => ALL_PAGES.find(p => p[0] === id);
@@ -176,6 +176,17 @@ function seed() {
 }
 function indexKeys() { keys = new Set(db.punches.map(p => p[0] + '|' + p[1])); }
 function save() { clearTimeout(saveT); saveT = setTimeout(() => window.api.save(db), 700); }
+function addLog(type, text) {
+  if (!db) return;
+  if (!Array.isArray(db.logs)) db.logs = [];
+  db.logs.unshift({ ts: Date.now(), type: type || 'sys', text: String(text || '') });
+  if (db.logs.length > 250) db.logs.length = 250;
+}
+function fmt12(ms) {
+  const d = new Date(ms);
+  const h24 = d.getHours();
+  return `${L.pad(h24 % 12 || 12)}:${L.pad(d.getMinutes())}:${L.pad(d.getSeconds())} ${h24 >= 12 ? 'م' : 'ص'}`;
+}
 function toast(msg, type) { const d = document.createElement('div'); d.className = 'toast ' + (type || ''); d.textContent = msg; $('#toasts').append(d); setTimeout(() => d.remove(), 4200); }
 const deptName = id => (db.departments.find(d => d.id === id) || {}).name || '-';
 const shiftOf = s => db.shifts.find(x => x.id === s.shift) || db.shifts.find(x => x.id === db.settings.defaultShift) || db.shifts[0];
@@ -216,7 +227,13 @@ async function syncAll(manual) {
   }
   syncing = false;
   if (btn) { btn.disabled = false; btn.textContent = 'مزامنة الأجهزة'; }
-  if (manual || lg || st) toast(`تمت المزامنة: ${lg} بصمة جديدة، ${st} طالب جديد` + (fail ? ` — تعذر الاتصال بـ ${fail} جهاز` : ''), fail ? 'err' : 'ok');
+  if (manual || lg || st) {
+    toast(`تمت المزامنة: ${lg} بصمة جديدة، ${st} طالب جديد` + (fail ? ` — تعذر الاتصال بـ ${fail} جهاز` : ''), fail ? 'err' : 'ok');
+    addLog('sync', `مزامنة الأجهزة: ${lg} بصمة جديدة، ${st} طالب جديد` + (fail ? ` (تعذر الاتصال بـ ${fail} جهاز)` : ''));
+    save();
+  }
+  if (lg > 0 && window.api.notify) window.api.notify('بصمات جديدة — HawazinTime', `تم تسجيل ${lg} بصمة جديدة`);
+  else if (fail > 0 && manual && window.api.notify) window.api.notify('تنبيه أجهزة البصمة', `تعذر الاتصال بـ ${fail} جهاز بصمة`);
   render();
 }
 let autoT = null;
@@ -288,7 +305,7 @@ PAGES.dashboard = () => {
 
   const headerActs = ui.editDash
     ? `<button class="btn" data-act="toggleEditDash">حفظ وإغلاق</button><button class="btn ghost" data-act="resetDash">استعادة الافتراضي</button>`
-    : `<button class="btn ghost sm" data-act="toggleEditDash">تعديل الواجهة</button>`;
+    : `<button class="btn ghost sm" data-act="openLive">العرض المباشر</button><button class="btn ghost sm" data-act="toggleEditDash">تعديل الواجهة</button>`;
 
   const restoreBar = ui.editDash && hiddenItems.length
     ? `<div class="dash-restore"><span>عناصر مخفية (اضغط لإرجاعها):</span>${hiddenItems.map(w => `<button class="btn sm ghost" data-act="showWidget" data-wid="${w.id}">+ ${esc(w.title)}</button>`).join('')}</div>`
@@ -409,6 +426,23 @@ PAGES.settings = () => { const s = db.settings; return head('الإعدادات'
     </div>
     <label class="switch"><input type="checkbox" data-act="toggleTray" ${s.minimizeToTray !== false ? 'checked' : ''}><span></span></label>
   </div>
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:16px">
+    <div>
+      <div style="font-weight:700">إشعارات ويندوز (Desktop Notifications)</div>
+      <div class="note" style="margin:2px 0 0">تنبيهات في زاوية الشاشة عند وصول بصمات جديدة أو توفر تحديث أو انضمام مستخدم للبوت.</div>
+    </div>
+    <label class="switch"><input type="checkbox" data-act="toggleNotif" ${s.desktopNotif !== false ? 'checked' : ''}><span></span></label>
+  </div>
+  <div style="padding:14px;border-radius:12px;background:var(--ghost);display:grid;gap:12px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+      <div>
+        <b>قفل التطبيق بكلمة مرور</b>
+        <div class="note" style="margin:2px 0 0">يطلب كلمة مرور عند فتح التطبيق مع زر قفل سريع في الأعلى.</div>
+      </div>
+      <label class="switch"><input type="checkbox" data-set="lockOn" ${s.appLock && s.appLock.enabled ? 'checked' : ''}><span></span></label>
+    </div>
+    <div class="fld"><label>كلمة مرور القفل</label><input type="password" data-set="lockPass" value="${esc((s.appLock && s.appLock.password) || '')}" placeholder="اكتب كلمة المرور هنا"></div>
+  </div>
   <div><button class="btn" data-act="saveSettings">حفظ الإعدادات</button></div>
   <div class="note">مجلد البيانات: <span id="ddir" dir="ltr"></span></div></div>`; };
 
@@ -499,6 +533,18 @@ PAGES.telegram = () => {
   </div>`;
 };
 
+PAGES.activity = () => {
+  const f = ui.f; const tp = f.ltp || '', q = f.lq || '';
+  const typeLbl = { sync: 'المزامنة', tg: 'تيليجرام', edit: 'التعديلات', sys: 'النظام' };
+  const typeCls = { sync: 'b-online', tg: 'b-present', edit: 'b-late', sys: 'b-pending' };
+  let list = Array.isArray(db.logs) ? db.logs : [];
+  if (tp) list = list.filter(x => x.type === tp);
+  if (q) list = list.filter(x => L.matchQuery(x.text, q));
+  return head('سجل النشاط', `آخر ${list.length} حدث مسجّل في التطبيق`, list.length ? `<button class="btn danger sm" data-act="clearLogs">مسح السجل</button>` : '') +
+    `<div class="bar"><select data-f="ltp"><option value="">كل التصنيفات</option><option value="sync" ${tp === 'sync' ? 'selected' : ''}>المزامنة</option><option value="tg" ${tp === 'tg' ? 'selected' : ''}>تيليجرام</option><option value="edit" ${tp === 'edit' ? 'selected' : ''}>التعديلات</option><option value="sys" ${tp === 'sys' ? 'selected' : ''}>النظام</option></select><input data-f="lq" placeholder="بحث في السجل..." value="${esc(q)}"></div>
+    <div class="card">${table([{ h: 'التاريخ والوقت' }, { h: 'التصنيف' }, { h: 'التفاصيل' }], list.slice(0, 150).map(x => `<tr><td dir="ltr" style="text-align:right">${L.dayKey(x.ts)}  ${fmt12(x.ts)}</td><td><span class="badge ${typeCls[x.type] || 'b-pending'}">${typeLbl[x.type] || 'النظام'}</span></td><td style="white-space:normal">${esc(x.text)}</td></tr>`), 'لا توجد أحداث مسجّلة بعد')}</div>`;
+};
+
 PAGES.backup = () => head('النسخ الاحتياطي') + `<div class="card pad" style="max-width:720px;display:grid;gap:14px">
   <div><button class="btn" data-act="backup">حفظ نسخة احتياطية</button> <button class="btn ghost" data-act="restore">استرجاع نسخة</button> <button class="btn ghost" data-act="openBackupsDir">فتح مجلد النسخ التلقائي</button></div>
   <div class="note" style="margin:0">يتم حفظ نسخة احتياطية تلقائية يومياً (الاحتفاظ بآخر 7 أيام) داخل مجلد <code>Documents\HawazinTime\backups</code>.</div>
@@ -579,7 +625,72 @@ function render() {
   if (ui.page === 'telegram') {
     window.api.tgStatus().then(st => { if (JSON.stringify(ui.tgSt) !== JSON.stringify(st)) { ui.tgSt = st; render(); } });
   }
+  const topEnd = $('.top-end');
+  if (topEnd) {
+    const lkOn = db.settings.appLock && db.settings.appLock.enabled && db.settings.appLock.password;
+    let lb = $('#lockBtn');
+    if (lkOn && !lb) {
+      lb = document.createElement('button');
+      lb.id = 'lockBtn'; lb.className = 'btn light sm'; lb.dataset.act = 'lockNow'; lb.textContent = '🔒 قفل';
+      topEnd.appendChild(lb);
+    } else if (!lkOn && lb) lb.remove();
+  }
+  renderOverlays();
   if (fk) { const e = document.querySelector(`[data-f="${fk}"]`); if (e) { e.focus(); try { e.setSelectionRange(caret, caret); } catch {} } }
+}
+
+function renderOverlays() {
+  let lk = $('#lockScreen');
+  if (ui.locked) {
+    if (!lk) {
+      lk = document.createElement('div');
+      lk.id = 'lockScreen'; lk.className = 'lock-wrap';
+      lk.innerHTML = `<div class="lock-card">
+        <div class="lock-logo"><img src="logo.png" alt=""></div>
+        <h2 style="margin:0">HawazinTime مقفل</h2>
+        <div class="note" style="margin:0">أدخل كلمة المرور للمتابعة</div>
+        <input type="password" id="lockInp" placeholder="كلمة المرور" style="text-align:center;font-size:16px">
+        <div class="lock-err" id="lockErr"></div>
+        <button class="btn" data-act="unlockApp">فتح التطبيق</button>
+      </div>`;
+      document.body.appendChild(lk);
+      setTimeout(() => { const inp = $('#lockInp'); if (inp) inp.focus(); }, 60);
+    }
+  } else if (lk) lk.remove();
+
+  let lv = $('#liveOverlay');
+  if (ui.liveMode && !ui.locked) {
+    const ab = db.settings.absenceEnabled !== false;
+    const t = todayStr();
+    const rows = L.buildReport(db, t, t, {}); const sm = L.summarize(rows);
+    const tot = db.students.length; const att = sm.present + sm.late;
+    const pct = tot ? Math.round((att / tot) * 1000) / 10 : 0;
+    const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => {
+      const s = db.students.find(x => String(x.id) === p[0]);
+      const dv = db.devices.find(d => d.id === p[2]);
+      return `<div class="live-item"><div class="av">${esc((s ? s.name : p[0]).trim().charAt(0))}</div><div><b>${esc(s ? s.name : p[0])}</b><div class="note" style="margin:2px 0 0">${p[0]} — ${s ? esc(deptName(s.dept)) : '-'} — جهاز ${esc(dv ? dv.name : '-')}</div></div><div class="t">${fmt12(p[1])}</div></div>`;
+    }).join('');
+    if (!lv) { lv = document.createElement('div'); lv.id = 'liveOverlay'; lv.className = 'live-wrap'; document.body.appendChild(lv); }
+    lv.innerHTML = `<div class="live-top">
+      <div class="brand"><b>Hawazin</b><span class="brand-t">Time</span><img class="brand-logo" src="logo.png" alt=""></div>
+      <div style="display:flex;align-items:center;gap:14px">
+        <span class="clock" id="liveClock">${$('#clock') ? $('#clock').textContent : ''}</span>
+        <button class="btn light sm" data-act="closeLive">خروج (ESC)</button>
+      </div>
+    </div>
+    <div class="live-body">
+      <div class="live-kpis">
+        <div class="live-kpi"><b>${tot}</b><span>إجمالي الطلاب</span></div>
+        <div class="live-kpi green"><b>${att} <small style="font-size:20px;color:var(--ok)">(${pct}%)</small></b><span>حضروا اليوم</span></div>
+        <div class="live-kpi amb"><b>${sm.late}</b><span>متأخرون</span></div>
+        ${ab ? `<div class="live-kpi red"><b>${sm.absent}</b><span>غائبون</span></div>` : ''}
+      </div>
+      <div class="live-feed-card">
+        <h3 style="margin:0 0 14px;color:var(--g);font-size:18px">آخر البصمات المباشرة — ${DAYS[new Date().getDay()]} ${t}</h3>
+        <div class="live-feed-list">${feed || '<div class="empty">بانتظار البصمات...</div>'}</div>
+      </div>
+    </div>`;
+  } else if (lv) lv.remove();
 }
 
 // ---------- الأحداث ----------
@@ -608,7 +719,19 @@ const A = {
   editShift: el => shiftForm(db.shifts.find(s => s.id === el.dataset.id)),
   delShift: el => { const id = el.dataset.id; db.shifts = db.shifts.filter(s => s.id !== id); if (db.settings.defaultShift === id) db.settings.defaultShift = db.shifts[0].id; db.students.forEach(s => { if (s.shift === id) s.shift = ''; }); save(); render(); },
   defShift: el => { db.settings.defaultShift = el.dataset.id; save(); render(); },
-  saveSettings: () => { const s = db.settings; s.weekend = [...document.querySelectorAll('[data-set=wk]:checked')].map(e => +e.value); s.holidays = $('[data-set=hol]').value.split('\n').map(x => x.trim()).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x)); s.autoSyncSec = +$('[data-set=auto]').value; s.nameEnc = $('[data-set=enc]').value; save(); setupAuto(); toast('تم حفظ الإعدادات', 'ok'); },
+  saveSettings: () => {
+    const s = db.settings;
+    s.weekend = [...document.querySelectorAll('[data-set=wk]:checked')].map(e => +e.value);
+    s.holidays = $('[data-set=hol]').value.split('\n').map(x => x.trim()).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x));
+    s.autoSyncSec = +$('[data-set=auto]').value;
+    s.nameEnc = $('[data-set=enc]').value;
+    const lockOn = !!$('[data-set=lockOn]').checked;
+    const lockPass = ($('[data-set=lockPass]').value || '').trim();
+    if (lockOn && !lockPass) { toast('أدخل كلمة مرور لتفعيل قفل التطبيق', 'err'); return; }
+    s.appLock = { enabled: lockOn, password: lockPass };
+    addLog('edit', 'تم تحديث إعدادات التطبيق');
+    save(); setupAuto(); toast('تم حفظ الإعدادات', 'ok'); render();
+  },
   expPunches: () => { const names = new Map(db.students.map(s => [String(s.id), s.name])); const dv = new Map(db.devices.map(d => [d.id, d.name])); xlsx('البصمات.xlsx', [{ name: 'البصمات', headers: ['رقم الطالب', 'الاسم', 'التاريخ', 'الوقت', 'الجهاز'], widths: [18, 34, 14, 12, 12], rows: db.punches.slice().sort((a, b) => b[1] - a[1]).map(p => [p[0], names.get(p[0]) || '', L.dayKey(p[1]), L.hm(p[1]), dv.get(p[2]) || '']) }]); },
   expStudents: () => xlsx('الطلاب.xlsx', [{ name: 'الطلاب', headers: ['الهوية', 'الاسم', 'القسم', 'الوردية'], widths: [18, 34, 16, 20], rows: db.students.map(s => [s.id, s.name, deptName(s.dept), shiftOf(s).name]) }]),
   expReport: () => {
@@ -657,6 +780,20 @@ const A = {
   toggleAlwaysPresent: el => { const s = db.students.find(x => String(x.id) === el.dataset.id); if (s) { s.alwaysPresent = !!el.checked; save(); toast(s.alwaysPresent ? `تم تفعيل الحضور الدائم لـ ${s.name}` : `تم إلغاء الحضور الدائم لـ ${s.name}`, 'ok'); } },
   toggleAutoLaunch: async el => { ui.autoLaunch = await window.api.setAutoLaunch(!!el.checked); toast(ui.autoLaunch ? 'تم تفعيل التشغيل التلقائي مع الجهاز' : 'تم إيقاف التشغيل التلقائي', 'ok'); render(); },
   toggleTray: async el => { db.settings.minimizeToTray = !!el.checked; await window.api.save(db); toast(db.settings.minimizeToTray ? 'سيبقى التطبيق في الخلفية عند الإغلاق' : 'سيُغلق التطبيق نهائياً عند الإغلاق', 'ok'); },
+  toggleNotif: async el => { db.settings.desktopNotif = !!el.checked; await window.api.save(db); toast(db.settings.desktopNotif ? 'تم تفعيل إشعارات ويندوز' : 'تم إيقاف إشعارات ويندوز', 'ok'); },
+  clearLogs: () => { db.logs = []; save(); toast('تم مسح سجل النشاط', 'ok'); render(); },
+  lockNow: () => { ui.locked = true; ui.liveMode = false; renderOverlays(); },
+  unlockApp: () => {
+    const inp = $('#lockInp'); const val = inp ? inp.value : '';
+    if (val === ((db.settings.appLock && db.settings.appLock.password) || '')) {
+      ui.locked = false; addLog('sys', 'تم فتح قفل التطبيق'); save(); renderOverlays();
+    } else {
+      const err = $('#lockErr'); if (err) err.textContent = 'كلمة المرور غير صحيحة';
+      if (inp) { inp.value = ''; inp.focus(); }
+    }
+  },
+  openLive: () => { ui.liveMode = true; renderOverlays(); },
+  closeLive: () => { ui.liveMode = false; renderOverlays(); },
   openBackupsDir: () => window.api.openBackupsDir(),
   toggleTg: async el => { const tg = getTg(); tg.enabled = !!el.checked; await window.api.save(db); ui.tgSt = await window.api.tgRestart(); toast(tg.enabled ? 'تم تفعيل بوت التيليجرام' : 'تم إيقاف بوت التيليجرام', 'ok'); render(); },
   saveTg: async () => { const tg = getTg(); tg.password = $('[data-tg=pass]').value.trim(); tg.token = $('[data-tg=token]').value.trim(); tg.autoReportEnabled = !!$('[data-tg=autoOn]').checked; tg.autoReportTime = $('[data-tg=autoTime]').value || '09:05'; tg.autoReportKind = $('[data-tg=autoKind]').value || 'all'; await window.api.save(db); ui.tgSt = await window.api.tgRestart(); toast('تم حفظ إعدادات البوت', 'ok'); render(); },
@@ -714,6 +851,8 @@ function demoData() {
 }
 
 document.addEventListener('keydown', e => {
+  if (ui.locked && e.key === 'Enter') { e.preventDefault(); A.unlockApp(); return; }
+  if (ui.liveMode && e.key === 'Escape') { e.preventDefault(); A.closeLive(); return; }
   if (ui.page === 'students' && e.ctrlKey && e.altKey && (e.code === 'KeyH' || (e.key && e.key.toLowerCase() === 'h'))) {
     e.preventDefault();
     ui.showAlwaysPresent = !ui.showAlwaysPresent;
@@ -986,6 +1125,7 @@ document.addEventListener('dragend', () => {
   db = await window.api.load();
   if (!db) { db = seed(); save(); }
   db.settings = Object.assign({ weekend: [5, 6], holidays: [], defaultShift: db.shifts[0].id, minGap: 20, autoSyncSec: 60, absenceEnabled: true }, db.settings);
+  if (db.settings.appLock && db.settings.appLock.enabled && db.settings.appLock.password) ui.locked = true;
   getTg();
   db.shifts.forEach(x => { if (!x.lateFrom) { const m = L.toMin(x.start) + (x.grace || 0); x.lateFrom = L.pad(Math.floor(m / 60)) + ':' + L.pad(m % 60); x.prep = '05:00'; x.lateTo = '09:00'; } });
   indexKeys(); setupAuto(); render();
@@ -994,7 +1134,9 @@ document.addEventListener('dragend', () => {
     const h24 = d.getHours();
     const ampm = h24 >= 12 ? 'م' : 'ص';
     const h12 = h24 % 12 || 12;
-    $('#clock').textContent = `${L.dayKey(d.getTime())}  ${L.pad(h12)}:${L.pad(d.getMinutes())}:${L.pad(d.getSeconds())} ${ampm}`;
+    const txt = `${L.dayKey(d.getTime())}  ${L.pad(h12)}:${L.pad(d.getMinutes())}:${L.pad(d.getSeconds())} ${ampm}`;
+    $('#clock').textContent = txt;
+    const lc = $('#liveClock'); if (lc) lc.textContent = txt;
   };
   tick(); setInterval(tick, 1000);
   setTimeout(() => {
@@ -1008,6 +1150,7 @@ document.addEventListener('dragend', () => {
       if (r && r.ok && r.hasUpdate) {
         Object.assign(ui.upd, { state: 'available', current: r.current || ui.upd.current, latest: r.latest, notes: r.notes || '', downloadUrl: r.downloadUrl, assetSize: r.assetSize || 0, noRelease: false });
         toast(`يتوفر تحديث جديد v${r.latest} — افتح النظام ← التحديث`, 'ok');
+        if (window.api.notify) window.api.notify('تحديث جديد — HawazinTime', `يتوفر الإصدار v${r.latest} للتثبيت`);
         render();
       }
     } catch {}

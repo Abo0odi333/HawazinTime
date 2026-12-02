@@ -286,6 +286,7 @@ const EXACT = {
   'حفظ': 'Save', 'إغلاق': 'Close', 'نعم، احذف': 'Yes, Delete', 'نعم، امسح': 'Yes, Clear',
   'إضافة جهاز': 'Add Device', 'تعديل الجهاز': 'Edit Device', 'حذف الجهاز': 'Delete Device',
   'إضافة طالب': 'Add Student', 'تعديل الطالب': 'Edit Student', 'حذف الطالب': 'Delete Student',
+  'صورة الطالب': 'Student Photo', 'اختيار صورة': 'Choose Photo', 'إزالة الصورة': 'Remove Photo',
   'إضافة قسم': 'Add Department', 'تعديل القسم': 'Edit Department', 'حذف القسم': 'Delete Department',
   'إضافة وردية': 'Add Shift', 'تعديل الوردية': 'Edit Shift',
   'رقم الطالب (نفس رقمه في الجهاز)': 'Student ID (same as on device)',

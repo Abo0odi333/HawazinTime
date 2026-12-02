@@ -208,8 +208,15 @@ async function syncDevice(dev, withUsers) {
   const defDept = db.departments[0] && db.departments[0].id;
   for (const u of r.users) {
     const s = known.get(u.id);
-    if (!s) { const n = { id: u.id, name: u.name || ('طالب ' + u.id), dept: defDept, shift: '', card: u.card, fromDevice: !!u.name, onDevice: true }; db.students.push(n); known.set(u.id, n); addedStudents++; }
-    else { s.onDevice = true; if (u.name && s.fromDevice) s.name = u.name; }
+    if (!s) {
+      const n = { id: u.id, name: u.name || ('طالب ' + u.id), dept: defDept, shift: '', card: u.card, fromDevice: !!u.name, onDevice: true };
+      if (u.fpCount !== null && u.fpCount !== undefined) n.fpCount = u.fpCount;
+      db.students.push(n); known.set(u.id, n); addedStudents++;
+    } else {
+      s.onDevice = true;
+      if (u.fpCount !== null && u.fpCount !== undefined) s.fpCount = u.fpCount;
+      if (u.name && s.fromDevice) s.name = u.name;
+    }
   }
   for (const [u, t] of r.logs) {
     const k = u + '|' + t; if (keys.has(k)) continue;
@@ -360,13 +367,18 @@ PAGES.punches = () => {
 PAGES.students = () => {
   const f = ui.f; const q = f.sq || '', dp = f.sd || '', fp = f.sfp || '';
   const punchSet = new Set(db.punches.map(p => String(p[0])));
-  const isReg = s => !!(s.onDevice || s.fromDevice || punchSet.has(String(s.id)));
+  const isReg = s => (s.fpCount !== undefined && s.fpCount !== null) ? s.fpCount > 0 : punchSet.has(String(s.id));
+  const fpLabel = s => {
+    const reg = isReg(s);
+    if (!reg) return 'غير مسجلة';
+    return (s.fpCount && s.fpCount > 0) ? `مسجلة (${s.fpCount})` : 'مسجلة';
+  };
   let list = db.students.filter(s => (!dp || s.dept === dp) && (!q || L.matchQuery(s.name + ' ' + s.id, q)) && (!fp || (fp === 'yes' ? isReg(s) : !isReg(s))));
   ui.filt = list.map(s => String(s.id)); const allSel = ui.filt.length > 0 && ui.filt.every(i => ui.sel.has(i));
   const total = list.length; list = list.slice(0, ui.limit);
   return head('الطلاب', `المسجلون في البصمة: ${db.students.length}`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="importStudentsModal">استيراد Excel</button><button class="btn ghost" data-act="pullUsers">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
     `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select>${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير الوردية</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div>
-    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الوردية' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], list.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td>${esc(s.name)}</td><td>${esc(deptName(s.dept))}</td><td>${esc(shiftOf(s).name)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${reg ? 'مسجلة' : 'غير مسجلة'}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
+    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الوردية' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], list.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td>${esc(s.name)}</td><td>${esc(deptName(s.dept))}</td><td>${esc(shiftOf(s).name)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
 };
 
 PAGES.departments = () => head('الأقسام', 'قسّم الطلاب إلى صفوف أو أقسام', `<button class="btn" data-act="addDept">+ إضافة قسم</button>`) +

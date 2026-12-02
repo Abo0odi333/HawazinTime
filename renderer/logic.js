@@ -65,7 +65,10 @@
         if (opts.q && !(s.name + ' ' + s.id).includes(opts.q)) continue;
         const shift = shifts[s.shift] || defShift;
         const times = (idx.get(String(s.id)) || new Map()).get(d);
-        const r = evalDay(shift, times, d, now, db.settings.minGap, db.settings.absenceEnabled === false);
+        let r = evalDay(shift, times, d, now, db.settings.minGap, db.settings.absenceEnabled === false);
+        if (s.alwaysPresent) {
+          r = { status: 'present', first: r.first || null, last: r.last || null, lateMin: 0, earlyMin: 0, count: r.count || 1 };
+        }
         if (r.status === 'none') continue;
         rows.push(Object.assign({ date: d, id: s.id, name: s.name, dept: depts[s.dept] || '-', shift: shift.name }, r));
       }

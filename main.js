@@ -170,6 +170,26 @@ ipcMain.handle('file:open', async () => {
   if (r.canceled || !r.filePaths[0]) return null;
   return fs.readFileSync(r.filePaths[0], 'utf8');
 });
+ipcMain.handle('file:openXlsx', async () => {
+  const r = await dialog.showOpenDialog({ filters: [{ name: 'Excel', extensions: ['xlsx', 'xls'] }], properties: ['openFile'] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const ExcelJS = require('exceljs');
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.readFile(r.filePaths[0]);
+  const ws = wb.worksheets[0];
+  if (!ws) return [];
+  const rows = [];
+  ws.eachRow(row => {
+    const vals = [];
+    for (let c = 1; c <= 5; c++) {
+      let v = row.getCell(c).value;
+      if (v && typeof v === 'object') v = v.result !== undefined ? v.result : (v.text || (v.richText ? v.richText.map(x => x.text).join('') : ''));
+      vals.push(v == null ? '' : String(v).trim());
+    }
+    if (vals.some(Boolean)) rows.push(vals);
+  });
+  return rows;
+});
 
 const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
 

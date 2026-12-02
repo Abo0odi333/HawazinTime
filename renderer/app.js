@@ -197,6 +197,27 @@ const todayStr = () => L.dayKey(Date.now());
 const normDigits = s => String(s ?? '').replace(/[٠-٩]/g, d => '0123456789'['٠١٢٣٤٥٦٧٨٩'.indexOf(d)]).replace(/[۰-۹]/g, d => '0123456789'['۰۱۲۳۴۵۶۷۸۹'.indexOf(d)]).trim();
 const hasFp = s => !!(s && (s.onDevice || s.fromDevice || db.punches.some(p => String(p[0]) === String(s.id))));
 
+async function pushUsersBg(users, silent) {
+  if (!users || !users.length || !db.devices.length || !window.api.pushUsers) return;
+  if (!silent) toast('جاري مزامنة الطلاب مع أجهزة البصمة...', 'ok');
+  const r = await window.api.pushUsers({ devices: db.devices.map(d => ({ ip: d.ip, port: d.port })), users: users.map(u => ({ id: u.id, name: u.name, card: u.card || 0 })) });
+  if (r.okCount > 0) {
+    addLog('sync', `تم رفع وتحديث ${users.length} طالب على ${r.okCount} جهاز بصمة`);
+    save();
+    if (!silent) toast(`تم تحديث ${users.length} طالب على ${r.okCount} جهاز` + (r.failCount ? ` (تعذر ${r.failCount})` : ''), r.failCount ? 'err' : 'ok');
+  } else if (!silent) {
+    toast('تعذر الاتصال بأجهزة البصمة لرفع التعديلات', 'err');
+  }
+}
+async function deleteUsersBg(userIds) {
+  if (!userIds || !userIds.length || !db.devices.length || !window.api.deleteUsers) return;
+  const r = await window.api.deleteUsers({ devices: db.devices.map(d => ({ ip: d.ip, port: d.port })), userIds });
+  if (r.okCount > 0) {
+    addLog('sync', `تم حذف ${userIds.length} طالب من ${r.okCount} جهاز بصمة`);
+    save();
+  }
+}
+
 // ---------- المزامنة ----------
 async function syncDevice(dev, withUsers) {
   const r = await window.api.syncDevice({ ip: dev.ip, port: dev.port, since: dev.lastLogTs || 0, withUsers, enc: db.settings.nameEnc || 'auto' });
@@ -376,7 +397,7 @@ PAGES.students = () => {
   let list = db.students.filter(s => (!dp || s.dept === dp) && (!q || L.matchQuery(s.name + ' ' + s.id, q)) && (!fp || (fp === 'yes' ? isReg(s) : !isReg(s))));
   ui.filt = list.map(s => String(s.id)); const allSel = ui.filt.length > 0 && ui.filt.every(i => ui.sel.has(i));
   const total = list.length; list = list.slice(0, ui.limit);
-  return head('الطلاب', `المسجلون في البصمة: ${db.students.length}`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="importStudentsModal">استيراد Excel</button><button class="btn ghost" data-act="pullUsers">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
+  return head('الطلاب', `المسجلون في البصمة: ${db.students.length}`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="importStudentsModal">استيراد Excel</button><button class="btn ghost" data-act="pushAllStudents">رفع الطلاب للأجهزة</button><button class="btn ghost" data-act="pullUsers">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
     `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select>${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير الوردية</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div>
     <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الوردية' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], list.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td>${esc(s.name)}</td><td>${esc(deptName(s.dept))}</td><td>${esc(shiftOf(s).name)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
 };
@@ -741,8 +762,9 @@ const A = {
   clearSel: () => { ui.sel.clear(); render(); },
   bulkDept: () => modal('تغيير قسم ' + ui.sel.size + ' طالب', `<div class="fld"><label>القسم الجديد</label><select name="dept">${deptOptions('')}</select></div>`, v => { db.students.forEach(s => { if (ui.sel.has(String(s.id))) s.dept = v.dept; }); save(); ui.sel.clear(); render(); toast('تم تغيير القسم', 'ok'); }),
   bulkShift: () => modal('تغيير وردية ' + ui.sel.size + ' طالب', `<div class="fld"><label>الوردية الجديدة</label><select name="shift"><option value="">الافتراضية</option>${db.shifts.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></div>`, v => { db.students.forEach(s => { if (ui.sel.has(String(s.id))) s.shift = v.shift; }); save(); ui.sel.clear(); render(); toast('تم تغيير الوردية', 'ok'); }),
-  bulkDel: () => modal('حذف الطلاب المحددين', 'سيتم حذف ' + ui.sel.size + ' طالب من البرنامج فقط (لا يمس الجهاز). هل أنت متأكد؟', () => { db.students = db.students.filter(s => !ui.sel.has(String(s.id))); ui.sel.clear(); save(); render(); }, 'نعم، احذف'),
+  bulkDel: () => modal('حذف الطلاب المحددين', 'سيتم حذف ' + ui.sel.size + ' طالب من البرنامج ومن أجهزة البصمة المتصلة. هل أنت متأكد؟', () => { const ids = [...ui.sel]; db.students = db.students.filter(s => !ui.sel.has(String(s.id))); ui.sel.clear(); save(); render(); deleteUsersBg(ids); }, 'نعم، احذف'),
   addStudent: () => studentForm(null),
+  pushAllStudents: () => pushUsersBg(db.students, false),
   importStudentsModal: () => modal('استيراد الطلاب من ملف Excel', `<div style="display:grid;gap:12px;line-height:1.8">
     <div><b>تنسيق ملف الإكسل المطلوب:</b></div>
     <div class="card pad" style="background:var(--ghost);font-size:13px;display:grid;gap:6px">
@@ -789,9 +811,10 @@ const A = {
     addLog('edit', `تم استيراد Excel: إضافة ${added} طالب، تحديث ${updated} طالب`);
     save(); render();
     toast(`تم استيراد Excel: إضافة ${added} طالب، تحديث ${updated} طالب`, 'ok');
+    if (added + updated > 0) pushUsersBg(db.students, true);
   },
   editStudent: el => studentForm(db.students.find(s => String(s.id) === el.dataset.id)),
-  delStudent: el => modal('حذف الطالب', 'سيُحذف الطالب من البرنامج فقط.', () => { db.students = db.students.filter(s => String(s.id) !== el.dataset.id); save(); render(); }, 'حذف'),
+  delStudent: el => modal('حذف الطالب', 'سيُحذف الطالب من البرنامج ومن أجهزة البصمة المتصلة.', () => { const id = el.dataset.id; db.students = db.students.filter(s => String(s.id) !== id); save(); render(); deleteUsersBg([id]); }, 'حذف'),
   addDept: () => nameForm('إضافة قسم', '', v => { db.departments.push({ id: uid(), name: v }); }),
   editDept: el => { const d = db.departments.find(x => x.id === el.dataset.id); nameForm('تعديل القسم', d.name, v => { d.name = v; }); },
   delDept: el => { if (db.departments.length < 2) return toast('يجب أن يبقى قسم واحد على الأقل', 'err'); modal('حذف القسم', 'سيُنقل طلاب هذا القسم إلى أول قسم متبقٍّ.', () => { const id = el.dataset.id; db.departments = db.departments.filter(d => d.id !== id); db.students.forEach(s => { if (s.dept === id) s.dept = db.departments[0].id; }); save(); render(); }, 'حذف'); },
@@ -911,6 +934,7 @@ function studentForm(s) {
     if (!s && db.students.some(x => normDigits(x.id) === id)) { toast('رقم الطالب موجود مسبقاً', 'err'); return false; }
     const o = s || { id, onDevice: false }; Object.assign(o, { id, name: v.name.trim(), dept: v.dept, shift: v.shift, fromDevice: false });
     if (!s) db.students.push(o); save(); render();
+    pushUsersBg([o], true);
   });
 }
 function nameForm(title, val, apply) { modal(title, fld('الاسم', 'name', val), v => { if (!v.name.trim()) return false; apply(v.name.trim()); save(); render(); }); }

@@ -974,60 +974,107 @@ const A = {
   addStudent: () => studentForm(null),
   pushAllStudents: () => pushUsersBg(db.students, false),
   importStudentsModal: () => {
-    modal('استيراد الطلاب من ملف Excel', `<div style="display:grid;gap:12px;line-height:1.8">
-    <div><b>تنسيق ملف الإكسل المطلوب:</b></div>
+    modal('استيراد الطلاب من ملف Excel / CSV', `<div style="display:grid;gap:12px;line-height:1.8">
+    <div><b>الصيغ المدعومة تلقائياً:</b></div>
     <div class="card pad" style="background:var(--ghost);font-size:13px;display:grid;gap:6px">
-      <div>• العمود الأول (A): رقم الطالب / الهوية (يقبل الأرقام العربية أو الإنجليزية تلقائياً).</div>
-      <div>• العمود الثاني (B): اسم الطالب.</div>
-      <div>• العمود الثالث (C): اسم القسم (اختياري — يُنشأ القسم تلقائياً إذا لم يكن موجوداً).</div>
+      <div>• <b>تقرير نظام نور (توزيع الطلاب في الفصول):</b> ملف Excel أو CSV مباشرة بدون تعديل — يتعرف تلقائياً على الصف والفصل واسم الطالب ورقم الطالب.</div>
+      <div>• <b>الملف البسيط (3 أعمدة):</b> العمود الأول (A) رقم الطالب، العمود الثاني (B) اسم الطالب، العمود الثالث (C) اسم القسم (اختياري).</div>
     </div>
-    <div class="card pad" style="background:var(--ghost);display:grid;gap:8px">
+    <div class="card pad" style="background:var(--ghost);display:grid;gap:10px">
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700">
         <input type="checkbox" id="impPrefOn">
         <span>إضافة بادئة يسار اسم القسم</span>
       </label>
-      <div id="impPrefBox" style="display:none;gap:6px">
-        <input id="impPrefVal" placeholder="مثال: 10 (فيتحول 1 إلى 101 و 2 إلى 102)">
+      <div id="impPrefBox" style="display:none;gap:8px">
+        <select id="impPrefMode">
+          <option value="auto">تلقائي من الصف بالملف (أول 10 / ثاني 20 / ثالث 30)</option>
+          <option value="10">الأول الثانوي (يضيف 10 ← 101، 102...)</option>
+          <option value="20">الثاني الثانوي (يضيف 20 ← 201، 202...)</option>
+          <option value="30">الثالث الثانوي (يضيف 30 ← 301، 302...)</option>
+          <option value="custom">مخصص (كتابة يدوية)</option>
+        </select>
+        <input id="impPrefVal" placeholder="اكتب البادئة المخصصة مثل: 10 أو 40" style="display:none">
         <div id="impPrefPrev" class="note" style="margin:0;color:var(--g);font-weight:600"></div>
       </div>
     </div>
-    <div class="note" style="margin:0">ملاحظة: إذا كان رقم الطالب مسجلاً مسبقاً، سيتم تحديث اسمه وقسمه تلقائياً من ملف الإكسل.</div>
+    <div class="note" style="margin:0">ملاحظة: إذا كان رقم الطالب مسجلاً مسبقاً، سيتم تحديث اسمه وقسمه تلقائياً بدون حذف بصمته.</div>
     <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:4px">
-      <button class="btn" data-act="doImportStudents">اختيار ملف Excel والاستيراد</button>
+      <button class="btn" data-act="doImportStudents">اختيار ملف Excel / CSV والاستيراد</button>
       <button class="btn ghost" data-act="dlStudentsTemplate">تحميل نموذج Excel جاهز</button>
     </div>
   </div>`, null);
-    const cb = $('#impPrefOn'), box = $('#impPrefBox'), inp = $('#impPrefVal'), prev = $('#impPrefPrev');
+    const cb = $('#impPrefOn'), box = $('#impPrefBox'), mode = $('#impPrefMode'), inp = $('#impPrefVal'), prev = $('#impPrefPrev');
+    const updatePrev = () => {
+      if (!mode || !prev) return;
+      const m = mode.value;
+      if (inp) inp.style.display = m === 'custom' ? 'block' : 'none';
+      if (m === 'auto') prev.textContent = 'معاينة: الأول ← 101، 102 | الثاني ← 201، 202 | الثالث ← 301، 302';
+      else if (m === 'custom') {
+        const v = (inp ? inp.value : '').trim();
+        prev.textContent = v ? (`معاينة: 1 ← ${v}1  |  2 ← ${v}2  |  3 ← ${v}3`) : 'اكتب الرقم أو النص المطلوب إضافته يسار القسم';
+      } else {
+        prev.textContent = `معاينة: 1 ← ${m}1  |  2 ← ${m}2  |  3 ← ${m}3`;
+      }
+    };
     if (cb && box) {
       cb.addEventListener('change', () => {
         box.style.display = cb.checked ? 'grid' : 'none';
-        if (cb.checked && inp) inp.focus();
+        updatePrev();
       });
     }
-    if (inp && prev) {
-      inp.addEventListener('input', () => {
-        const v = inp.value.trim();
-        prev.textContent = v ? (`معاينة: 1 ← ${v}1  |  2 ← ${v}2  |  3 ← ${v}3`) : '';
-      });
-    }
+    if (mode) mode.addEventListener('change', () => { updatePrev(); if (mode.value === 'custom' && inp) inp.focus(); });
+    if (inp) inp.addEventListener('input', updatePrev);
   },
   dlStudentsTemplate: () => xlsx('نموذج-استيراد-الطلاب.xlsx', [{ name: 'الطلاب', headers: ['رقم الطالب', 'الاسم', 'القسم'], widths: [20, 34, 20], rows: [['1150000001', 'صالح أحمد الزهراني', (db.departments[0] && db.departments[0].name) || 'الصف الأول'], ['1150000002', 'محمد عبدالله العتيبي', (db.departments[0] && db.departments[0].name) || 'الصف الأول']] }]),
   doImportStudents: async () => {
     const prefOn = $('#impPrefOn');
+    const prefModeEl = $('#impPrefMode');
     const prefVal = $('#impPrefVal');
-    const deptPrefix = (prefOn && prefOn.checked && prefVal) ? String(prefVal.value || '').trim() : '';
+    const usePrefix = !!(prefOn && prefOn.checked);
+    const prefMode = usePrefix && prefModeEl ? prefModeEl.value : '';
+    const customPrefix = (prefMode === 'custom' && prefVal) ? String(prefVal.value || '').trim() : '';
     const rows = await window.api.openXlsx();
     if (!rows) return;
     let added = 0, updated = 0;
     const defDept = db.departments[0] ? db.departments[0].id : '';
     const byId = new Map(db.students.map(s => [normDigits(s.id), s]));
+    let colId = 0, colName = 1, colDept = 2, autoGradePref = '';
+    const normHdr = s => String(s || '').replace(/\s+/g, ' ').trim();
+    const detectGrade = txt => {
+      const t = normHdr(txt);
+      if (/الأول|الاول|أول|اول/.test(t) && /ثانوي|متوسط/.test(t)) return '10';
+      if (/الثاني|ثاني/.test(t) && /ثانوي|متوسط/.test(t)) return '20';
+      if (/الثالث|ثالث/.test(t) && /ثانوي|متوسط/.test(t)) return '30';
+      return '';
+    };
     for (const r of rows) {
-      const rawId = normDigits(r[0]);
-      const name = String(r[1] || '').trim();
-      let deptStr = String(r[2] || '').trim();
-      if (deptStr && deptPrefix) {
-        const cleanDept = /^\s*[\d٠-٩]+\s*$/.test(deptStr) ? normDigits(deptStr) : deptStr;
-        deptStr = deptPrefix + cleanDept;
+      if (!Array.isArray(r) || !r.length) continue;
+      // 1) اكتشاف الصف (الأول/الثاني/الثالث الثانوي) في تقارير نظام نور
+      for (const cell of r) {
+        const gp = detectGrade(cell);
+        if (gp) { autoGradePref = gp; break; }
+      }
+      // 2) اكتشاف صف العناوين ديناميكياً (يدعم نور والملف البسيط)
+      const normCells = r.map(normHdr);
+      const foundId = normCells.findIndex(c => c === 'رقم الطالب' || c === 'الهوية' || c === 'رقم الهوية' || c === 'السجل المدني' || /^student\s*id$/i.test(c));
+      const foundName = normCells.findIndex(c => c === 'اسم الطالب' || c === 'الاسم' || /^name$/i.test(c));
+      if (foundId !== -1 && foundName !== -1) {
+        colId = foundId;
+        colName = foundName;
+        const foundDept = normCells.findIndex(c => c === 'الفصل' || c === 'القسم' || c === 'الشعبة' || c === 'الصف' || /^(class|dept|department)$/i.test(c));
+        colDept = foundDept;
+        continue;
+      }
+      const rawId = normDigits(r[colId]);
+      const name = String(r[colName] || '').trim();
+      let deptStr = colDept >= 0 ? String(r[colDept] || '').trim() : '';
+      if (!rawId || !/^\d+$/.test(rawId) || !name) continue;
+      if (deptStr && usePrefix) {
+        const activePref = prefMode === 'auto' ? autoGradePref : (prefMode === 'custom' ? customPrefix : prefMode);
+        if (activePref) {
+          const cleanDept = /^\s*[\d٠-٩]+\s*$/.test(deptStr) ? normDigits(deptStr) : deptStr;
+          deptStr = activePref + cleanDept;
+        }
       }
       if (!rawId || !/^\d+$/.test(rawId) || !name) continue;
       let deptId = defDept;

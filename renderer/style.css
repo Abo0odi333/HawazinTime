@@ -121,6 +121,7 @@ html[data-mode="dark"] .splash{background:var(--bg)}
 .top{background:var(--top-grad);color:#fff;min-height:60px;display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px;padding:8px 20px;flex:none;box-shadow:0 2px 14px rgba(var(--g-rgb),.28);position:relative;z-index:5}
 .brand{display:flex;align-items:center;gap:6px;font-size:20px;letter-spacing:.3px;direction:ltr;flex:none;cursor:pointer}
 .brand-logo{height:30px;width:auto;display:block;margin-inline-start:6px;transition:transform .2s ease}
+html[dir="ltr"] .brand-logo{order:-1;margin-inline-start:0;margin-inline-end:8px}
 .brand:hover .brand-logo{transform:scale(1.06)}
 .brand-t{font-weight:400;opacity:.92}
 .tabs{display:flex;gap:4px;flex:1;flex-wrap:wrap;min-width:0}

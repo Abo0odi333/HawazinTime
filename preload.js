@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('api', {
   tgRestart: () => ipcRenderer.invoke('tg:restart'),
   tgStatus: () => ipcRenderer.invoke('tg:status'),
   onDbReload: cb => { ipcRenderer.removeAllListeners('db:reload'); ipcRenderer.on('db:reload', () => cb()); },
+  onReplaySplash: cb => { ipcRenderer.removeAllListeners('app:replaySplash'); ipcRenderer.on('app:replaySplash', () => cb()); },
   version: () => ipcRenderer.invoke('app:version'),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   installUpdate: downloadUrl => ipcRenderer.invoke('update:install', { downloadUrl }),

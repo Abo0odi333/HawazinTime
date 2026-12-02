@@ -335,6 +335,172 @@ ipcMain.handle('device:deleteUsers', async (_e, { devices, userIds }) => {
   return { ok: okCount > 0, okCount, failCount };
 });
 
+// استخراج قوالب البصمات الخام مع أرقام المستخدمين لنسخها بين الأجهزة
+async function getRawTemplates(zk) {
+  const client = zk.connectionType === 'tcp' ? zk.zklibTcp : zk.zklibUdp;
+  if (!client || typeof client.readWithBuffer !== 'function') return [];
+  const reqs = [
+    Buffer.from([0x01, 0x07, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    Buffer.from([0x01, 0x09, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+  ];
+  for (const req of reqs) {
+    try {
+      if (client.socket) { try { await client.freeData(); } catch {} }
+      const res = await withTimeout(client.readWithBuffer(req), 35000, 'fp timeout');
+      if (client.socket) { try { await client.freeData(); } catch {} }
+      if (!res || !res.data || res.data.length < 4) continue;
+      const buf = res.data.subarray(4);
+      const list = [];
+      let offset = 0;
+      while (offset + 6 <= buf.length) {
+        const size = buf.readUInt16LE(offset);
+        if (size < 6 || offset + size > buf.length) break;
+        const uid = buf.readUInt16LE(offset + 2);
+        const fid = buf[offset + 4];
+        const flag = buf[offset + 5];
+        if (flag !== 0) {
+          list.push({ uid, fid, flag, tpl: Buffer.from(buf.subarray(offset + 6, offset + size)) });
+        }
+        offset += size;
+      }
+      if (list.length > 0 || buf.length === 0) return list;
+    } catch {}
+  }
+  return [];
+}
+
+function encodeZkTime(d) {
+  const t = ((d.getFullYear() - 2000) * 12 * 31 + (d.getMonth() * 31) + (d.getDate() - 1)) * 86400
+    + (d.getHours() * 60 + d.getMinutes()) * 60 + d.getSeconds();
+  const b = Buffer.alloc(4);
+  b.writeUInt32LE(t >>> 0, 0);
+  return b;
+}
+
+// #1 نسخ المستخدمين وبصمات الأصابع بين جميع الأجهزة
+ipcMain.handle('device:cloneFingerprints', async (_e, { devices }) => {
+  const CMD_USER_WRQ = 8, CMD_USERTEMP_WRQ = 10, CMD_REFRESHDATA = 1013;
+  const masterUsers = new Map(); // userId -> user
+  const masterTpls = new Map();  // userId|fid -> { userId, fid, flag, tpl }
+  const devData = [];
+  for (const dev of (devices || [])) {
+    let zk;
+    try {
+      zk = await connect(dev.ip, dev.port);
+      const uRes = await withTimeout(zk.getUsers(), 45000, 'users timeout');
+      const tpls = await getRawTemplates(zk);
+      const uidToUserId = new Map();
+      const byUserId = new Map();
+      let maxUid = 0;
+      for (const u of (uRes.data || [])) {
+        const id = String(u.userId);
+        uidToUserId.set(u.uid, id);
+        byUserId.set(id, u);
+        if (u.uid > maxUid) maxUid = u.uid;
+        if (!masterUsers.has(id)) masterUsers.set(id, u);
+      }
+      const hasTpl = new Set();
+      for (const tp of tpls) {
+        const id = uidToUserId.get(tp.uid);
+        if (!id) continue;
+        const key = id + '|' + tp.fid;
+        hasTpl.add(key);
+        if (!masterTpls.has(key)) masterTpls.set(key, { userId: id, fid: tp.fid, flag: tp.flag, tpl: tp.tpl });
+      }
+      devData.push({ dev, byUserId, hasTpl, maxUid });
+    } catch {}
+    finally { try { if (zk) await zk.disconnect(); } catch {} }
+  }
+  let okDevices = 0, pushedUsers = 0, pushedTpls = 0;
+  for (const item of devData) {
+    let zk;
+    try {
+      zk = await connect(item.dev.ip, item.dev.port);
+      let changed = false;
+      for (const [id, mu] of masterUsers.entries()) {
+        if (!item.byUserId.has(id)) {
+          const uid = ++item.maxUid;
+          const pkt = encodeUserData72({ uid, role: mu.role || 0, password: mu.password || '', name: mu.name || id, cardno: mu.cardno || 0, userId: id });
+          await withTimeout(zk.executeCmd(CMD_USER_WRQ, pkt), 10000, 'push user');
+          item.byUserId.set(id, { uid, userId: id });
+          pushedUsers++; changed = true;
+        }
+      }
+      for (const [key, mt] of masterTpls.entries()) {
+        if (item.hasTpl.has(key)) continue;
+        const u = item.byUserId.get(mt.userId);
+        if (!u) continue;
+        const header = Buffer.alloc(6);
+        header.writeUInt16LE(mt.tpl.length + 6, 0);
+        header.writeUInt16LE(u.uid & 0xffff, 2);
+        header.writeUInt8(mt.fid & 0xff, 4);
+        header.writeUInt8(mt.flag & 0xff, 5);
+        await withTimeout(zk.executeCmd(CMD_USERTEMP_WRQ, Buffer.concat([header, mt.tpl])), 10000, 'push tpl');
+        pushedTpls++; changed = true;
+      }
+      if (changed) { try { await withTimeout(zk.executeCmd(CMD_REFRESHDATA, ''), 8000, 'refresh'); } catch {} }
+      okDevices++;
+    } catch {}
+    finally { try { if (zk) await zk.disconnect(); } catch {} }
+  }
+  return { ok: okDevices > 0, okDevices, pushedUsers, pushedTpls };
+});
+
+// #2 ضبط ومزامنة ساعة أجهزة البصمة مع وقت الكمبيوتر
+ipcMain.handle('device:syncTime', async (_e, { devices }) => {
+  const CMD_SET_TIME = 202;
+  let okCount = 0, failCount = 0;
+  for (const dev of (devices || [])) {
+    let zk;
+    try {
+      zk = await connect(dev.ip, dev.port);
+      await withTimeout(zk.executeCmd(CMD_SET_TIME, encodeZkTime(new Date())), 10000, 'set time');
+      okCount++;
+    } catch { failCount++; }
+    finally { try { if (zk) await zk.disconnect(); } catch {} }
+  }
+  return { ok: okCount > 0, okCount, failCount };
+});
+
+// #4 إعادة تشغيل جهاز البصمة عن بُعد
+ipcMain.handle('device:restart', async (_e, { ip, port }) => {
+  const CMD_RESTART = 1004;
+  let zk;
+  try {
+    zk = await connect(ip, port);
+    try { await withTimeout(zk.executeCmd(CMD_RESTART, ''), 6000, 'restart'); } catch {}
+    return { ok: true };
+  } catch (e) { return { ok: false, error: errText(e) }; }
+  finally { try { if (zk) await zk.disconnect(); } catch {} }
+});
+
+// #3 الاستماع الفوري للبصمات (Real-Time Logs)
+const rtClients = new Map();
+async function stopRealtimeAll() {
+  for (const zk of rtClients.values()) { try { await zk.disconnect(); } catch {} }
+  rtClients.clear();
+}
+ipcMain.handle('device:realtime', async (_e, { enabled, devices }) => {
+  await stopRealtimeAll();
+  if (!enabled) return { ok: true, active: 0 };
+  let active = 0;
+  for (const dev of (devices || [])) {
+    try {
+      const zk = await connect(dev.ip, dev.port);
+      rtClients.set(dev.id, zk);
+      zk.getRealTimeLogs(log => {
+        if (!log || !log.userId) return;
+        const t = new Date(log.attTime || Date.now()).getTime();
+        if (mainWin && !mainWin.isDestroyed()) {
+          mainWin.webContents.send('device:rtPunch', { deviceId: dev.id, userId: String(log.userId), timeMs: isFinite(t) ? t : Date.now() });
+        }
+      });
+      active++;
+    } catch {}
+  }
+  return { ok: true, active };
+});
+
 // سحب الطلاب والبصمات من الجهاز
 ipcMain.handle('device:sync', async (_e, { ip, port, since, withUsers, enc }) => {
   let zk;
@@ -805,5 +971,5 @@ app.whenReady().then(() => {
   startTelegramBot();
   setInterval(checkDailyAutoReport, 30000);
 });
-app.on('before-quit', () => { isQuitting = true; stopTelegramBot(); });
+app.on('before-quit', () => { isQuitting = true; stopTelegramBot(); stopRealtimeAll(); });
 app.on('window-all-closed', () => { if (isQuitting) app.quit(); });

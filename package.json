@@ -1,7 +1,7 @@
 {
   "name": "hawazintime",
   "productName": "HawazinTime",
-  "version": "1.0.24",
+  "version": "1.0.25",
   "description": "نظام الحضور والانصراف - HawazinTime",
   "main": "main.js",
   "author": "HawazinTime",

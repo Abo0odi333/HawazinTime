@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, Tray, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -10,10 +10,22 @@ const GITHUB_REPO = 'Abo0odi333/HawazinTime';
 const DEFAULT_TG = {
   enabled: true,
   password: 'HA20ZN30',
-  token: '9054534536:AAG0HQ0gqwVaEZukWPDlQqoNOIneJxSUzYs',
-  whitelist: []
+  token: '',
+  whitelist: [],
+  autoReportEnabled: false,
+  autoReportTime: '09:05',
+  autoReportKind: 'all',
+  lastAutoReportDate: ''
 };
-let mainWin = null;
+let mainWin = null, tray = null, isQuitting = false;
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) { app.quit(); }
+else {
+  app.on('second-instance', () => {
+    if (mainWin) { if (mainWin.isMinimized()) mainWin.restore(); mainWin.show(); mainWin.focus(); }
+  });
+}
 
 const dataDir = path.join(app.getPath('documents'), 'HawazinTime');
 const dbFile = path.join(dataDir, 'db.json');
@@ -24,6 +36,22 @@ try {
   if (process.env.PORTABLE_EXECUTABLE_DIR && !fs.existsSync(dbFile) && fs.existsSync(old)) fs.copyFileSync(old, dbFile);
 } catch {}
 
+function ensureTray() {
+  if (tray) return tray;
+  const iconPath = path.join(__dirname, 'assets', 'icon.png');
+  const img = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
+  tray = new Tray(img);
+  tray.setToolTip('HawazinTime — نظام الحضور والانصراف');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'فتح HawazinTime', click: () => { if (mainWin) { mainWin.show(); mainWin.focus(); } } },
+    { type: 'separator' },
+    { label: 'إغلاق نهائي', click: () => { isQuitting = true; app.quit(); } }
+  ]));
+  tray.on('click', () => { if (mainWin) { mainWin.show(); mainWin.focus(); } });
+  tray.on('double-click', () => { if (mainWin) { mainWin.show(); mainWin.focus(); } });
+  return tray;
+}
+
 function createWindow() {
   Menu.setApplicationMenu(null);
   mainWin = new BrowserWindow({
@@ -33,6 +61,32 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false }
   });
   mainWin.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  mainWin.on('close', e => {
+    if (isQuitting) return;
+    const db = readDbFile();
+    const toTray = !db || !db.settings || db.settings.minimizeToTray !== false;
+    if (toTray) {
+      e.preventDefault();
+      ensureTray();
+      mainWin.hide();
+    }
+  });
+}
+
+function runDailyAutoBackup() {
+  try {
+    if (!fs.existsSync(dbFile)) return;
+    const bdir = path.join(dataDir, 'backups');
+    fs.mkdirSync(bdir, { recursive: true });
+    const today = Logic.dayKey(Date.now());
+    const dest = path.join(bdir, `HawazinTime-auto-${today}.json`);
+    if (!fs.existsSync(dest)) fs.copyFileSync(dbFile, dest);
+    const files = fs.readdirSync(bdir).filter(f => /^HawazinTime-auto-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort();
+    while (files.length > 7) {
+      const old = files.shift();
+      try { fs.unlinkSync(path.join(bdir, old)); } catch {}
+    }
+  } catch {}
 }
 
 function readDbFile() {
@@ -49,6 +103,12 @@ function writeDbFile(db) {
 ipcMain.handle('db:load', () => readDbFile());
 ipcMain.handle('db:save', (_e, db) => { writeDbFile(db); return true; });
 ipcMain.handle('app:dataDir', () => dataDir);
+ipcMain.handle('app:openBackupsDir', () => {
+  const bdir = path.join(dataDir, 'backups');
+  fs.mkdirSync(bdir, { recursive: true });
+  shell.openPath(bdir);
+  return bdir;
+});
 ipcMain.handle('app:getAutoLaunch', () => {
   try { return !!app.getLoginItemSettings().openAtLogin; } catch { return false; }
 });
@@ -205,12 +265,47 @@ ipcMain.handle('update:install', async (e, { downloadUrl }) => {
     }
     await new Promise((resolve, reject) => { out.end(); out.on('finish', resolve); out.on('error', reject); });
     if (isSetup) {
-      const psCmd = `Start-Process -FilePath '${tmpExe.replace(/'/g, "''")}' -ArgumentList '/S' -Verb RunAs`;
-      const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], {
+      const psScriptPath = path.join(os.tmpdir(), 'hawazintime-update-ui-' + Date.now() + '.ps1');
+      const psScript = [
+        'Add-Type -AssemblyName System.Windows.Forms',
+        'Add-Type -AssemblyName System.Drawing',
+        '$f = New-Object System.Windows.Forms.Form',
+        '$f.Text = "HawazinTime"',
+        '$f.Size = New-Object System.Drawing.Size(420, 155)',
+        '$f.StartPosition = "CenterScreen"',
+        '$f.FormBorderStyle = "None"',
+        '$f.BackColor = [System.Drawing.Color]::FromArgb(246, 242, 250)',
+        '$f.TopMost = $true',
+        '$top = New-Object System.Windows.Forms.Panel',
+        '$top.Dock = "Top"; $top.Height = 8; $top.BackColor = [System.Drawing.Color]::FromArgb(118, 0, 201)',
+        '$f.Controls.Add($top)',
+        '$lbl1 = New-Object System.Windows.Forms.Label',
+        '$lbl1.Text = "جاري تثبيت التحديث الجديد لـ HawazinTime..."',
+        '$lbl1.Font = New-Object System.Drawing.Font("Segoe UI", 12, [System.Drawing.FontStyle]::Bold)',
+        '$lbl1.ForeColor = [System.Drawing.Color]::FromArgb(90, 0, 155)',
+        '$lbl1.AutoSize = $false; $lbl1.TextAlign = "MiddleCenter"; $lbl1.Bounds = New-Object System.Drawing.Rectangle(15, 28, 390, 32)',
+        '$f.Controls.Add($lbl1)',
+        '$lbl2 = New-Object System.Windows.Forms.Label',
+        '$lbl2.Text = "الرجاء الانتظار، سيفتح التطبيق تلقائياً بعد الانتهاء"',
+        '$lbl2.Font = New-Object System.Drawing.Font("Segoe UI", 9.5)',
+        '$lbl2.ForeColor = [System.Drawing.Color]::FromArgb(110, 95, 130)',
+        '$lbl2.AutoSize = $false; $lbl2.TextAlign = "MiddleCenter"; $lbl2.Bounds = New-Object System.Drawing.Rectangle(15, 62, 390, 24)',
+        '$f.Controls.Add($lbl2)',
+        '$pb = New-Object System.Windows.Forms.ProgressBar',
+        '$pb.Style = "Marquee"; $pb.MarqueeAnimationSpeed = 28; $pb.Bounds = New-Object System.Drawing.Rectangle(36, 100, 348, 18)',
+        '$f.Controls.Add($pb)',
+        '$f.Show(); [System.Windows.Forms.Application]::DoEvents()',
+        '$t = New-Object System.Windows.Forms.Timer; $t.Interval = 50; $t.Add_Tick({ [System.Windows.Forms.Application]::DoEvents() }); $t.Start()',
+        'try { $p = Start-Process -FilePath "' + tmpExe.replace(/"/g, '`"') + '" -ArgumentList "/S" -Verb RunAs -PassThru; while ($p -and -not $p.HasExited) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 80 } } catch {}',
+        '$t.Stop(); $f.Close(); Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue'
+      ].join('\r\n');
+      fs.writeFileSync(psScriptPath, '\uFEFF' + psScript, 'utf8');
+      const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psScriptPath], {
         detached: true, stdio: 'ignore', windowsHide: true
       });
       child.unref();
-      setTimeout(() => app.quit(), 600);
+      isQuitting = true;
+      setTimeout(() => app.quit(), 400);
       return { ok: true, restarting: true };
     }
     const targetExe = process.env.PORTABLE_EXECUTABLE_FILE;
@@ -259,7 +354,11 @@ function getTgConfig(db) {
     enabled: cur.enabled !== false,
     password: cur.password !== undefined ? String(cur.password) : DEFAULT_TG.password,
     token: cur.token !== undefined ? String(cur.token).trim() : DEFAULT_TG.token,
-    whitelist: Array.isArray(cur.whitelist) ? cur.whitelist : []
+    whitelist: Array.isArray(cur.whitelist) ? cur.whitelist : [],
+    autoReportEnabled: !!cur.autoReportEnabled,
+    autoReportTime: cur.autoReportTime || '09:05',
+    autoReportKind: cur.autoReportKind || 'all',
+    lastAutoReportDate: cur.lastAutoReportDate || ''
   };
 }
 async function tgCall(token, method, body, signal) {
@@ -340,6 +439,73 @@ async function buildReportXlsxBuffer(kind, db) {
   return { empty: false, buffer: Buffer.from(buf), count: rows.length, meta, today };
 }
 
+async function buildMonthlyXlsxBuffer(db) {
+  const ExcelJS = require('exceljs');
+  const today = Logic.dayKey(Date.now());
+  const month = today.slice(0, 7);
+  const [y, m] = month.split('-').map(Number);
+  const from = month + '-01', to = month + '-' + Logic.pad(new Date(y, m, 0).getDate());
+  const ab = db.settings.absenceEnabled !== false;
+  const rows = Logic.monthly(Logic.buildReport(db, from, to, {})).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  if (!rows.length) return { empty: true, month };
+  const wb = new ExcelJS.Workbook();
+  const thin = { style: 'thin', color: { argb: 'FFD9DFD5' } };
+  const ws = wb.addWorksheet(month, { views: [{ rightToLeft: true, state: 'frozen', ySplit: 1 }] });
+  const headers = ['رقم الطالب', 'الاسم', 'القسم', 'أيام الحضور', 'أيام التأخير', 'مجموع التأخير', ...(ab ? ['أيام الغياب'] : [])];
+  const widths = [18, 32, 16, 14, 14, 16, ...(ab ? [14] : [])];
+  ws.columns = headers.map((h, i) => ({ header: h, key: 'c' + i, width: widths[i] || 16 }));
+  for (const x of rows) ws.addRow([x.id, x.name, x.dept, x.present, x.late, x.lateMin ? Logic.fmtMin(x.lateMin) : '-', ...(ab ? [x.absent] : [])]);
+  ws.eachRow((row, n) => {
+    row.height = 22;
+    row.eachCell({ includeEmpty: true }, cell => {
+      cell.alignment = { horizontal: 'center', vertical: 'middle', readingOrder: 'rtl' };
+      cell.border = { top: thin, left: thin, bottom: thin, right: thin };
+      cell.font = { name: 'Arial', size: 11, bold: n === 1, color: { argb: n === 1 ? 'FFFFFFFF' : 'FF1F2937' } };
+      if (n === 1) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF7600C9' } };
+    });
+  });
+  const buf = await wb.xlsx.writeBuffer();
+  return { empty: false, buffer: Buffer.from(buf), count: rows.length, month, file: `التقرير-الشهري-${month}.xlsx` };
+}
+
+function buildTodaySummaryText(db) {
+  const today = Logic.dayKey(Date.now());
+  const ab = db.settings.absenceEnabled !== false;
+  const rows = Logic.buildReport(db, today, today, {});
+  const sm = Logic.summarize(rows);
+  const tot = db.students.length;
+  const att = sm.present + sm.late;
+  const pct = tot ? Math.round((att / tot) * 1000) / 10 : 0;
+  return [
+    `📊 ملخص الحضور ليوم ${today}`,
+    `━━━━━━━━━━━━━━`,
+    `👥 إجمالي الطلاب: ${tot}`,
+    `✅ حضور في الوقت: ${sm.present}`,
+    `⏰ متأخرون: ${sm.late}`,
+    ...(ab ? [`❌ غائبون: ${sm.absent}`] : []),
+    `📈 نسبة الحضور: ${pct}%`
+  ].join('\n');
+}
+
+function buildStudentSearchText(db, query) {
+  const today = Logic.dayKey(Date.now());
+  const matches = db.students.filter(s => Logic.matchQuery(s.name + ' ' + s.id, query)).slice(0, 6);
+  if (!matches.length) return `🔍 لم يتم العثور على طالب مطابق لـ «${query}».`;
+  const rows = Logic.buildReport(db, today, today, {});
+  const byId = new Map(rows.map(r => [String(r.id), r]));
+  const depts = Object.fromEntries(db.departments.map(d => [d.id, d.name]));
+  const stTxt = { present: '✅ حاضر في الوقت', late: '⏰ متأخر', absent: '❌ غائب', pending: '⏳ لم يبدأ الدوام' };
+  const lines = [`🔍 نتائج البحث (${matches.length}) — ${today}:`];
+  for (const s of matches) {
+    const r = byId.get(String(s.id));
+    const st = r ? (stTxt[r.status] || r.status) : '—';
+    const extra = r && r.lateMin ? ` (${Logic.fmtMin(r.lateMin)})` : '';
+    const ent = r && r.first ? ` | الدخول: ${Logic.hm(r.first)}` : '';
+    lines.push(`\n👤 ${s.name}\n🆔 ${s.id} — ${depts[s.dept] || '-'}\n${st}${extra}${ent}`);
+  }
+  return lines.join('\n');
+}
+
 async function handleTgUpdate(token, upd) {
   const db = readDbFile();
   if (!db) return;
@@ -354,6 +520,18 @@ async function handleTgUpdate(token, upd) {
     if (!chatId) return;
     if (!isWhitelisted(chatId)) {
       await tgCall(token, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'غير مصرح لك، أرسل كلمة المرور أولاً.', show_alert: true });
+      return;
+    }
+    if (data === 'rep:summary') {
+      await tgCall(token, 'answerCallbackQuery', { callback_query_id: cq.id });
+      await tgCall(token, 'sendMessage', { chat_id: chatId, text: buildTodaySummaryText(db) });
+      return;
+    }
+    if (data === 'rep:monthly') {
+      await tgCall(token, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'جاري تجهيز التقرير الشهري...' });
+      const res = await buildMonthlyXlsxBuffer(db);
+      if (res.empty) await tgCall(token, 'sendMessage', { chat_id: chatId, text: `ℹ️ لا توجد بيانات للشهر (${res.month}).` });
+      else await tgSendDoc(token, chatId, res.file, res.buffer, `📅 التقرير الشهري — ${res.month} (${res.count} طالب)`);
       return;
     }
     if (data.startsWith('rep:')) {
@@ -385,7 +563,7 @@ async function handleTgUpdate(token, upd) {
       db.settings.telegram.whitelist.push({ id: chatId, name: fullName, username: from.username || '', addedAt: Date.now() });
       writeDbFile(db);
       if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
-      await tgCall(token, 'sendMessage', { chat_id: chatId, text: '✅ تم وضعك في القائمة البيضاء بنجاح!\n\nأرسل كلمة «الحضور» في أي وقت للحصول على ملفات التقارير.' });
+      await tgCall(token, 'sendMessage', { chat_id: chatId, text: '✅ تم وضعك في القائمة البيضاء بنجاح!\n\nالأوامر المتاحة:\n• «الحضور» — ملفات تقارير اليوم\n• «ملخص» — ملخص سريع بالأرقام\n• «تقرير شهري» — ملف Excel الشهري\n• «طالب الاسم» — البحث عن حالة طالب' });
     } else if (tgState.awaitingPass.has(chatId)) {
       await tgCall(token, 'sendMessage', { chat_id: chatId, text: '❌ كلمة المرور خاطئة، حاول مرة أخرى:' });
     } else {
@@ -395,20 +573,54 @@ async function handleTgUpdate(token, upd) {
     return;
   }
 
-  if (text.includes('الحضور') || text === 'حضور') {
+  if (text === 'ملخص' || text.includes('ملخص')) {
+    await tgCall(token, 'sendMessage', { chat_id: chatId, text: buildTodaySummaryText(db) });
+  } else if (text.includes('شهري')) {
+    const res = await buildMonthlyXlsxBuffer(db);
+    if (res.empty) await tgCall(token, 'sendMessage', { chat_id: chatId, text: `ℹ️ لا توجد بيانات للشهر (${res.month}).` });
+    else await tgSendDoc(token, chatId, res.file, res.buffer, `📅 التقرير الشهري — ${res.month} (${res.count} طالب)`);
+  } else if (text.startsWith('طالب ')) {
+    const q = text.slice(5).trim();
+    await tgCall(token, 'sendMessage', { chat_id: chatId, text: q ? buildStudentSearchText(db, q) : 'اكتب اسم الطالب أو رقمه بعد كلمة «طالب»، مثال:\nطالب صالح الزهراني' });
+  } else if (text.includes('الحضور') || text === 'حضور') {
     await tgCall(token, 'sendMessage', {
       chat_id: chatId,
-      text: '📊 اختر التقرير المطلوب ليوم اليوم:',
+      text: '📊 اختر التقرير المطلوب:',
       reply_markup: {
         inline_keyboard: [
           [{ text: '📋 ملف التحضير', callback_data: 'rep:all' }, { text: '✅ ملف الحضور', callback_data: 'rep:present' }],
-          [{ text: '⏰ ملف التأخير', callback_data: 'rep:late' }, { text: '❌ ملف الغياب', callback_data: 'rep:absent' }]
+          [{ text: '⏰ ملف التأخير', callback_data: 'rep:late' }, { text: '❌ ملف الغياب', callback_data: 'rep:absent' }],
+          [{ text: '📊 ملخص اليوم', callback_data: 'rep:summary' }, { text: '📅 التقرير الشهري', callback_data: 'rep:monthly' }]
         ]
       }
     });
   } else {
-    await tgCall(token, 'sendMessage', { chat_id: chatId, text: 'أرسل كلمة «الحضور» لعرض خيارات ملفات التقارير.' });
+    await tgCall(token, 'sendMessage', { chat_id: chatId, text: 'الأوامر المتاحة:\n• «الحضور» — ملفات تقارير اليوم\n• «ملخص» — ملخص سريع بالأرقام\n• «تقرير شهري» — ملف Excel الشهري\n• «طالب الاسم» — البحث عن حالة طالب' });
   }
+}
+
+async function checkDailyAutoReport() {
+  try {
+    const db = readDbFile();
+    if (!db) return;
+    const tg = getTgConfig(db);
+    if (!tg.enabled || !tg.token || !tg.autoReportEnabled || !tg.whitelist.length) return;
+    const now = new Date();
+    const today = Logic.dayKey(now.getTime());
+    if (tg.lastAutoReportDate === today || Logic.isOffDay(today, db.settings)) return;
+    const curHM = Logic.pad(now.getHours()) + ':' + Logic.pad(now.getMinutes());
+    if (curHM < tg.autoReportTime) return;
+    db.settings.telegram.lastAutoReportDate = today;
+    writeDbFile(db);
+    const res = await buildReportXlsxBuffer(tg.autoReportKind, db);
+    const sum = buildTodaySummaryText(db);
+    for (const u of tg.whitelist) {
+      try {
+        await tgCall(tg.token, 'sendMessage', { chat_id: u.id, text: '🔔 التقرير اليومي التلقائي:\n\n' + sum });
+        if (!res.empty) await tgSendDoc(tg.token, u.id, res.meta.file, res.buffer, `📄 ${res.meta.title} — ${res.today} (${res.count} طالب)`);
+      } catch {}
+    }
+  } catch {}
 }
 
 function stopTelegramBot() {
@@ -458,6 +670,12 @@ async function startTelegramBot() {
 ipcMain.handle('tg:restart', async () => { await startTelegramBot(); return { running: tgState.running, botUsername: tgState.botUsername, error: tgState.error }; });
 ipcMain.handle('tg:status', () => ({ running: tgState.running, botUsername: tgState.botUsername, error: tgState.error }));
 
-app.whenReady().then(() => { createWindow(); startTelegramBot(); });
-app.on('before-quit', stopTelegramBot);
-app.on('window-all-closed', () => app.quit());
+app.whenReady().then(() => {
+  createWindow();
+  runDailyAutoBackup();
+  setInterval(runDailyAutoBackup, 6 * 3600 * 1000);
+  startTelegramBot();
+  setInterval(checkDailyAutoReport, 30000);
+});
+app.on('before-quit', () => { isQuitting = true; stopTelegramBot(); });
+app.on('window-all-closed', () => { if (isQuitting) app.quit(); });

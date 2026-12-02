@@ -572,8 +572,77 @@ document.addEventListener('mouseout', e => {
   }
 });
 
-// ---------- تحريك حر وتغيير حجم البطاقات (مثل سطح مكتب ويندوز) + ترتيب القائمة الجانبية ----------
+// ---------- تحريك حر وتغيير حجم البطاقات (مع منع التداخل ودفع البطاقات) + ترتيب القائمة الجانبية ----------
 let dragSid = null, dashAct = null;
+
+function resolveCollisions(activeId, canvas) {
+  const ab = db.settings.absenceEnabled !== false;
+  const vis = getDashLayout().filter(w => w.visible && ((w.id !== 'absentList' && w.id !== 'kpiAbsent') || ab));
+  const GAP_X = 1.2, GAP_Y = 14;
+  const overlaps = (a, b) =>
+    a.x < b.x + b.w + GAP_X - 0.1 &&
+    a.x + a.w + GAP_X - 0.1 > b.x &&
+    a.y < b.y + b.h + GAP_Y - 1 &&
+    a.y + a.h + GAP_Y - 1 > b.y;
+
+  const fixed = new Set([activeId]);
+  const queue = [vis.find(w => w.id === activeId)].filter(Boolean);
+  let guard = 0;
+
+  while (queue.length && guard++ < 60) {
+    const a = queue.shift();
+    for (const b of vis) {
+      if (b.id === a.id || fixed.has(b.id)) continue;
+      if (!overlaps(a, b)) continue;
+      const opts = [];
+      // Down (always safe)
+      const dyDown = (a.y + a.h + GAP_Y) - b.y;
+      opts.push({ x: b.x, y: a.y + a.h + GAP_Y, cost: Math.abs(dyDown) });
+      // Up
+      const nyUp = a.y - b.h - GAP_Y;
+      if (nyUp >= 0) opts.push({ x: b.x, y: nyUp, cost: Math.abs(nyUp - b.y) * 1.15 });
+      // Right
+      const nxRight = a.x + a.w + GAP_X;
+      if (nxRight + b.w <= 100.2) opts.push({ x: Math.min(100 - b.w, nxRight), y: b.y, cost: Math.abs(nxRight - b.x) * 6 });
+      // Left
+      const nxLeft = a.x - b.w - GAP_X;
+      if (nxLeft >= -0.2) opts.push({ x: Math.max(0, nxLeft), y: b.y, cost: Math.abs(nxLeft - b.x) * 6 });
+
+      opts.sort((p, q) => p.cost - q.cost);
+      const best = opts[0];
+      b.x = Math.round(best.x * 2) / 2;
+      b.y = Math.max(0, Math.round(best.y / 8) * 8);
+      fixed.add(b.id);
+      queue.push(b);
+    }
+  }
+  // Final safety pass: push any remaining overlap cleanly downward
+  for (let pass = 0; pass < 6; pass++) {
+    let moved = false;
+    for (let i = 0; i < vis.length; i++) {
+      for (let j = i + 1; j < vis.length; j++) {
+        const a = vis[i], b = vis[j];
+        if (!overlaps(a, b)) continue;
+        const mover = b.id === activeId ? a : (a.id === activeId ? b : (a.y <= b.y ? b : a));
+        const stay = mover === a ? b : a;
+        mover.y = Math.round((stay.y + stay.h + GAP_Y) / 8) * 8;
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  // Sync DOM positions smoothly
+  let maxBottom = 620;
+  for (const w of vis) {
+    const el = canvas.querySelector(`.dw[data-wid="${w.id}"]`);
+    if (el && w.id !== activeId) {
+      el.style.left = w.x + '%';
+      el.style.top = w.y + 'px';
+    }
+    maxBottom = Math.max(maxBottom, w.y + w.h + 80);
+  }
+  canvas.style.minHeight = maxBottom + 'px';
+}
 
 document.addEventListener('mousedown', e => {
   if (!ui.editDash || ui.page !== 'dashboard') return;
@@ -639,10 +708,7 @@ document.addEventListener('mousemove', e => {
     s.dw.style.width = nw + '%';
     s.dw.style.height = nh + 'px';
   }
-  const bottom = s.wObj.y + s.wObj.h + 80;
-  if (bottom > parseFloat(s.canvas.style.minHeight || '620')) {
-    s.canvas.style.minHeight = bottom + 'px';
-  }
+  resolveCollisions(s.wObj.id, s.canvas);
 });
 
 document.addEventListener('mouseup', () => {

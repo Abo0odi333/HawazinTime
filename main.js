@@ -20,11 +20,22 @@ const DEFAULT_TG = {
 };
 let mainWin = null, tray = null, isQuitting = false;
 
+function showMainWindow() {
+  if (!mainWin) return;
+  const wasHidden = !mainWin.isVisible();
+  if (mainWin.isMinimized()) mainWin.restore();
+  if (wasHidden) {
+    try { mainWin.webContents.send('app:replaySplash'); } catch {}
+  }
+  mainWin.show();
+  mainWin.focus();
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) { app.quit(); }
 else {
   app.on('second-instance', () => {
-    if (mainWin) { if (mainWin.isMinimized()) mainWin.restore(); mainWin.show(); mainWin.focus(); }
+    showMainWindow();
   });
 }
 
@@ -44,12 +55,12 @@ function ensureTray() {
   tray = new Tray(img);
   tray.setToolTip('HawazinTime — نظام الحضور والانصراف');
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'فتح HawazinTime', click: () => { if (mainWin) { mainWin.show(); mainWin.focus(); } } },
+    { label: 'فتح HawazinTime', click: () => showMainWindow() },
     { type: 'separator' },
     { label: 'إغلاق نهائي', click: () => { isQuitting = true; app.quit(); } }
   ]));
-  tray.on('click', () => { if (mainWin) { mainWin.show(); mainWin.focus(); } });
-  tray.on('double-click', () => { if (mainWin) { mainWin.show(); mainWin.focus(); } });
+  tray.on('click', () => showMainWindow());
+  tray.on('double-click', () => showMainWindow());
   return tray;
 }
 
@@ -675,7 +686,22 @@ ipcMain.handle('update:check', async () => {
       headers: { 'User-Agent': 'HawazinTime-Updater', 'Accept': 'application/vnd.github+json' }
     });
     if (res.status === 404) return { ok: true, current, hasUpdate: false, noRelease: true };
-    if (!res.ok) return { ok: false, current, error: `خطأ من GitHub (${res.status})` };
+    if (!res.ok) {
+      // Fallback via GitHub web redirect (no API rate limit)
+      const webRes = await fetch(`https://github.com/${GITHUB_REPO}/releases/latest`, {
+        headers: { 'User-Agent': 'HawazinTime-Updater' }, redirect: 'follow'
+      });
+      const m = webRes.ok && webRes.url && webRes.url.match(/\/releases\/tag\/v?([\d.]+)/i);
+      if (m) {
+        const latest = m[1];
+        const dlUrl = `https://github.com/${GITHUB_REPO}/releases/download/v${latest}/HawazinTime-Setup.exe`;
+        return {
+          ok: true, current, latest, hasUpdate: cmpVer(latest, current) > 0,
+          notes: '', publishedAt: '', downloadUrl: dlUrl, assetSize: 0, htmlUrl: webRes.url
+        };
+      }
+      return { ok: false, current, error: `خطأ من GitHub (${res.status})` };
+    }
     const rel = await res.json();
     const latest = String(rel.tag_name || '').replace(/^v/i, '');
     const exeAsset = (rel.assets || []).find(a => /\.exe$/i.test(a.name));

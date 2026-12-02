@@ -1,0 +1,65 @@
+name: Build and Release HawazinTime
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Read version from package.json
+        id: ver
+        shell: pwsh
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $tag = "v$($pkg.version)"
+          Write-Output "version=$($pkg.version)" >> $env:GITHUB_OUTPUT
+          Write-Output "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Check if release already exists
+        id: check
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "${{ steps.ver.outputs.tag }}" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Output "exists=true" >> $env:GITHUB_OUTPUT
+            Write-Host "Release ${{ steps.ver.outputs.tag }} already exists. Skipping build."
+          } else {
+            Write-Output "exists=false" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Setup Node.js
+        if: steps.check.outputs.exists == 'false'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        if: steps.check.outputs.exists == 'false'
+        shell: pwsh
+        run: npm install
+
+      - name: Build portable HawazinTime.exe
+        if: steps.check.outputs.exists == 'false'
+        shell: pwsh
+        run: npx --yes electron-builder --win portable
+
+      - name: Publish GitHub Release
+        if: steps.check.outputs.exists == 'false'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.ver.outputs.tag }}" "dist/HawazinTime.exe" `
+            --title "HawazinTime ${{ steps.ver.outputs.tag }}" `
+            --generate-notes

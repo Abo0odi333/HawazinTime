@@ -263,12 +263,12 @@ ipcMain.handle('update:install', async (e, { downloadUrl }) => {
       const pct = total ? Math.min(100, Math.round((downloaded / total) * 100)) : 0;
       if (pct !== lastPct) { lastPct = pct; e.sender.send('update:progress', { pct, downloaded, total }); }
     }
-    await new Promise((resolve, reject) => { out.end(); out.on('finish', resolve); out.on('error', reject); });
+    await new Promise((resolve, reject) => { out.end(); out.on('close', resolve); out.on('error', reject); });
     if (isSetup) {
       const openErr = await shell.openPath(tmpExe);
       if (openErr) return { ok: false, error: openErr };
       isQuitting = true;
-      setTimeout(() => app.quit(), 500);
+      setTimeout(() => app.quit(), 800);
       return { ok: true, restarting: true };
     }
     const targetExe = process.env.PORTABLE_EXECUTABLE_FILE;

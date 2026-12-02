@@ -171,7 +171,8 @@ ipcMain.handle('update:install', async (e, { downloadUrl }) => {
     const res = await fetch(downloadUrl, { headers: { 'User-Agent': 'HawazinTime-Updater' } });
     if (!res.ok || !res.body) return { ok: false, error: `تعذر تحميل التحديث (${res.status})` };
     const total = Number(res.headers.get('content-length') || 0);
-    const tmpExe = path.join(os.tmpdir(), 'HawazinTime-update-' + Date.now() + '.exe');
+    const isSetup = /setup/i.test(downloadUrl);
+    const tmpExe = path.join(os.tmpdir(), (isSetup ? 'HawazinTime-Setup-' : 'HawazinTime-update-') + Date.now() + '.exe');
     const out = fs.createWriteStream(tmpExe);
     const reader = res.body.getReader();
     let downloaded = 0, lastPct = -1;
@@ -184,6 +185,12 @@ ipcMain.handle('update:install', async (e, { downloadUrl }) => {
       if (pct !== lastPct) { lastPct = pct; e.sender.send('update:progress', { pct, downloaded, total }); }
     }
     await new Promise((resolve, reject) => { out.end(); out.on('finish', resolve); out.on('error', reject); });
+    if (isSetup) {
+      const openErr = await shell.openPath(tmpExe);
+      if (openErr) return { ok: false, error: openErr };
+      setTimeout(() => app.quit(), 600);
+      return { ok: true, restarting: true };
+    }
     const targetExe = process.env.PORTABLE_EXECUTABLE_FILE;
     if (targetExe) {
       const batPath = path.join(os.tmpdir(), 'hawazintime-updater.bat');

@@ -194,6 +194,8 @@ function toast(msg, type) { const d = document.createElement('div'); d.className
 const deptName = id => (db.departments.find(d => d.id === id) || {}).name || '-';
 const shiftOf = s => db.shifts.find(x => x.id === s.shift) || db.shifts.find(x => x.id === db.settings.defaultShift) || db.shifts[0];
 const todayStr = () => L.dayKey(Date.now());
+const normDigits = s => String(s ?? '').replace(/[٠-٩]/g, d => '0123456789'['٠١٢٣٤٥٦٧٨٩'.indexOf(d)]).replace(/[۰-۹]/g, d => '0123456789'['۰۱۲۳۴۵۶۷۸۹'.indexOf(d)]).trim();
+const hasFp = s => !!(s && (s.onDevice || s.fromDevice || db.punches.some(p => String(p[0]) === String(s.id))));
 
 // ---------- المزامنة ----------
 async function syncDevice(dev, withUsers) {
@@ -206,14 +208,15 @@ async function syncDevice(dev, withUsers) {
   const defDept = db.departments[0] && db.departments[0].id;
   for (const u of r.users) {
     const s = known.get(u.id);
-    if (!s) { const n = { id: u.id, name: u.name || ('طالب ' + u.id), dept: defDept, shift: '', card: u.card, fromDevice: !!u.name }; db.students.push(n); known.set(u.id, n); addedStudents++; }
-    else if (u.name && s.fromDevice) s.name = u.name;
+    if (!s) { const n = { id: u.id, name: u.name || ('طالب ' + u.id), dept: defDept, shift: '', card: u.card, fromDevice: !!u.name, onDevice: true }; db.students.push(n); known.set(u.id, n); addedStudents++; }
+    else { s.onDevice = true; if (u.name && s.fromDevice) s.name = u.name; }
   }
   for (const [u, t] of r.logs) {
     const k = u + '|' + t; if (keys.has(k)) continue;
     keys.add(k); db.punches.push([u, t, dev.id]); addedLogs++;
     if (t > dev.lastLogTs) dev.lastLogTs = t;
-    if (!known.has(u)) { const n = { id: u, name: 'طالب ' + u, dept: defDept, shift: '', fromDevice: true }; db.students.push(n); known.set(u, n); addedStudents++; }
+    if (!known.has(u)) { const n = { id: u, name: 'طالب ' + u, dept: defDept, shift: '', fromDevice: true, onDevice: true }; db.students.push(n); known.set(u, n); addedStudents++; }
+    else known.get(u).onDevice = true;
   }
   save();
   return { dev, ok: true, addedStudents, addedLogs };
@@ -355,13 +358,15 @@ PAGES.punches = () => {
 };
 
 PAGES.students = () => {
-  const f = ui.f; const q = f.sq || '', dp = f.sd || '';
-  let list = db.students.filter(s => (!dp || s.dept === dp) && (!q || L.matchQuery(s.name + ' ' + s.id, q)));
+  const f = ui.f; const q = f.sq || '', dp = f.sd || '', fp = f.sfp || '';
+  const punchSet = new Set(db.punches.map(p => String(p[0])));
+  const isReg = s => !!(s.onDevice || s.fromDevice || punchSet.has(String(s.id)));
+  let list = db.students.filter(s => (!dp || s.dept === dp) && (!q || L.matchQuery(s.name + ' ' + s.id, q)) && (!fp || (fp === 'yes' ? isReg(s) : !isReg(s))));
   ui.filt = list.map(s => String(s.id)); const allSel = ui.filt.length > 0 && ui.filt.every(i => ui.sel.has(i));
   const total = list.length; list = list.slice(0, ui.limit);
-  return head('الطلاب', `المسجلون في البصمة: ${db.students.length}`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="pullUsers">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
-    `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sd">${deptOptions(dp, true)}</select>${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير الوردية</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div>
-    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الوردية' }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], list.map(s => `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td>${esc(s.name)}</td><td>${esc(deptName(s.dept))}</td><td>${esc(shiftOf(s).name)}</td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
+  return head('الطلاب', `المسجلون في البصمة: ${db.students.length}`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="importStudentsModal">استيراد Excel</button><button class="btn ghost" data-act="pullUsers">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
+    `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select>${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير الوردية</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div>
+    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الوردية' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], list.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td>${esc(s.name)}</td><td>${esc(deptName(s.dept))}</td><td>${esc(shiftOf(s).name)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${reg ? 'مسجلة' : 'غير مسجلة'}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
 };
 
 PAGES.departments = () => head('الأقسام', 'قسّم الطلاب إلى صفوف أو أقسام', `<button class="btn" data-act="addDept">+ إضافة قسم</button>`) +
@@ -557,7 +562,7 @@ PAGES.activity = () => {
 
 PAGES.backup = () => head('النسخ الاحتياطي') + `<div class="card pad" style="max-width:720px;display:grid;gap:14px">
   <div><button class="btn" data-act="backup">حفظ نسخة احتياطية</button> <button class="btn ghost" data-act="restore">استرجاع نسخة</button> <button class="btn ghost" data-act="openBackupsDir">فتح مجلد النسخ التلقائي</button></div>
-  <div class="note" style="margin:0">يتم حفظ نسخة احتياطية تلقائية يومياً (الاحتفاظ بآخر 7 أيام) داخل مجلد <code>Documents\HawazinTime\backups</code>.</div>
+  <div class="note" style="margin:0">يتم حفظ نسخة احتياطية تلقائية يومياً (الاحتفاظ بآخر 7 أيام) داخل مجلد <code dir="ltr">Documents\\HawazinTime\\backups</code>.</div>
   <hr style="border:0;border-top:1px solid var(--line);width:100%">
   <div><b>بيانات تجريبية</b><p class="note">لتجربة البرنامج بدون أجهزة: يضيف 40 طالباً وبصمات آخر 5 أيام.</p><button class="btn ghost" data-act="demo">إضافة بيانات تجريبية</button></div>
   <div><b>حذف البصمات والطلاب</b><p class="note">يحذف كل الطلاب والبصمات المحفوظة في البرنامج فقط (لا يمس الجهاز). الأجهزة والإعدادات تبقى.</p><button class="btn danger" data-act="wipe">حذف البيانات</button></div></div>`;
@@ -726,6 +731,53 @@ const A = {
   bulkShift: () => modal('تغيير وردية ' + ui.sel.size + ' طالب', `<div class="fld"><label>الوردية الجديدة</label><select name="shift"><option value="">الافتراضية</option>${db.shifts.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></div>`, v => { db.students.forEach(s => { if (ui.sel.has(String(s.id))) s.shift = v.shift; }); save(); ui.sel.clear(); render(); toast('تم تغيير الوردية', 'ok'); }),
   bulkDel: () => modal('حذف الطلاب المحددين', 'سيتم حذف ' + ui.sel.size + ' طالب من البرنامج فقط (لا يمس الجهاز). هل أنت متأكد؟', () => { db.students = db.students.filter(s => !ui.sel.has(String(s.id))); ui.sel.clear(); save(); render(); }, 'نعم، احذف'),
   addStudent: () => studentForm(null),
+  importStudentsModal: () => modal('استيراد الطلاب من ملف Excel', `<div style="display:grid;gap:12px;line-height:1.8">
+    <div><b>تنسيق ملف الإكسل المطلوب:</b></div>
+    <div class="card pad" style="background:var(--ghost);font-size:13px;display:grid;gap:6px">
+      <div>• العمود الأول (A): رقم الطالب / الهوية (يقبل الأرقام العربية أو الإنجليزية تلقائياً).</div>
+      <div>• العمود الثاني (B): اسم الطالب.</div>
+      <div>• العمود الثالث (C): اسم القسم (اختياري — يُنشأ القسم تلقائياً إذا لم يكن موجوداً).</div>
+    </div>
+    <div class="note" style="margin:0">ملاحظة: إذا كان رقم الطالب مسجلاً مسبقاً، سيتم تحديث اسمه وقسمه تلقائياً من ملف الإكسل.</div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:4px">
+      <button class="btn" data-act="doImportStudents">اختيار ملف Excel والاستيراد</button>
+      <button class="btn ghost" data-act="dlStudentsTemplate">تحميل نموذج Excel جاهز</button>
+    </div>
+  </div>`, null),
+  dlStudentsTemplate: () => xlsx('نموذج-استيراد-الطلاب.xlsx', [{ name: 'الطلاب', headers: ['رقم الطالب', 'الاسم', 'القسم'], widths: [20, 34, 20], rows: [['1150000001', 'صالح أحمد الزهراني', (db.departments[0] && db.departments[0].name) || 'الصف الأول'], ['1150000002', 'محمد عبدالله العتيبي', (db.departments[0] && db.departments[0].name) || 'الصف الأول']] }]),
+  doImportStudents: async () => {
+    const rows = await window.api.openXlsx();
+    if (!rows) return;
+    let added = 0, updated = 0;
+    const defDept = db.departments[0] ? db.departments[0].id : '';
+    const byId = new Map(db.students.map(s => [normDigits(s.id), s]));
+    for (const r of rows) {
+      const rawId = normDigits(r[0]);
+      const name = String(r[1] || '').trim();
+      const deptStr = String(r[2] || '').trim();
+      if (!rawId || !/^\d+$/.test(rawId) || !name) continue;
+      let deptId = defDept;
+      if (deptStr) {
+        let found = db.departments.find(d => L.matchQuery(d.name, deptStr) && L.matchQuery(deptStr, d.name));
+        if (!found) { found = { id: uid(), name: deptStr }; db.departments.push(found); }
+        deptId = found.id;
+      }
+      const ex = byId.get(rawId);
+      if (ex) {
+        ex.id = rawId; ex.name = name;
+        if (deptStr) ex.dept = deptId;
+        ex.fromDevice = false;
+        updated++;
+      } else {
+        const ns = { id: rawId, name, dept: deptId, shift: '', fromDevice: false, onDevice: false };
+        db.students.push(ns); byId.set(rawId, ns); added++;
+      }
+    }
+    closeModal();
+    addLog('edit', `تم استيراد Excel: إضافة ${added} طالب، تحديث ${updated} طالب`);
+    save(); render();
+    toast(`تم استيراد Excel: إضافة ${added} طالب، تحديث ${updated} طالب`, 'ok');
+  },
   editStudent: el => studentForm(db.students.find(s => String(s.id) === el.dataset.id)),
   delStudent: el => modal('حذف الطالب', 'سيُحذف الطالب من البرنامج فقط.', () => { db.students = db.students.filter(s => String(s.id) !== el.dataset.id); save(); render(); }, 'حذف'),
   addDept: () => nameForm('إضافة قسم', '', v => { db.departments.push({ id: uid(), name: v }); }),
@@ -842,9 +894,10 @@ function deviceForm(d) {
 function studentForm(s) {
   const shifts = db.shifts.map(x => `<option value="${x.id}" ${s && s.shift === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
   modal(s ? 'تعديل الطالب' : 'إضافة طالب', fld('رقم الطالب (نفس رقمه في الجهاز)', 'id', s && s.id, s ? 'readonly' : '') + fld('الاسم', 'name', s && s.name) + `<div class="fld"><label>القسم</label><select name="dept">${deptOptions(s && s.dept)}</select></div><div class="fld"><label>الوردية</label><select name="shift"><option value="">الافتراضية</option>${shifts}</select></div>`, v => {
-    if (!v.id.trim() || !v.name.trim()) { toast('أدخل الرقم والاسم', 'err'); return false; }
-    if (!s && db.students.some(x => String(x.id) === v.id.trim())) { toast('رقم الطالب موجود مسبقاً', 'err'); return false; }
-    const o = s || { id: v.id.trim() }; Object.assign(o, { name: v.name.trim(), dept: v.dept, shift: v.shift, fromDevice: false });
+    const id = normDigits(v.id);
+    if (!id || !v.name.trim()) { toast('أدخل الرقم والاسم', 'err'); return false; }
+    if (!s && db.students.some(x => normDigits(x.id) === id)) { toast('رقم الطالب موجود مسبقاً', 'err'); return false; }
+    const o = s || { id, onDevice: false }; Object.assign(o, { id, name: v.name.trim(), dept: v.dept, shift: v.shift, fromDevice: false });
     if (!s) db.students.push(o); save(); render();
   });
 }

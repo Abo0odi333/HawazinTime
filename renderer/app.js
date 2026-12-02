@@ -8,7 +8,7 @@ const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربع�
 const STATUS = { present: 'حاضر', late: 'متأخر', absent: 'غائب', pending: 'لم يبدأ الدوام' };
 
 let db = null, keys = new Set(), saveT = null, syncing = false;
-const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 200, sel: new Set(), filt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, admsSt: null, locked: false, liveMode: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
+const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 200, sel: new Set(), filt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, admsSt: null, auditRes: null, auditing: false, fixingAudit: false, locked: false, liveMode: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
 
 const DEFAULT_TG = {
   enabled: true,
@@ -138,7 +138,7 @@ function getDashLayout() {
 // ---------- التنقل ----------
 const TABS = {
   home: { name: 'الرئيسية', pages: [['dashboard', '', 'لوحة المعلومات']] },
-  devices: { name: 'الأجهزة', pages: [['devices', '', 'الأجهزة'], ['punches', '', 'سجلات البصمات']] },
+  devices: { name: 'الأجهزة', pages: [['devices', '', 'الأجهزة'], ['adms', '', 'سيرفر ADMS'], ['deviceSettings', '', 'إعدادات الأجهزة'], ['punches', '', 'سجلات البصمات']] },
   students: { name: 'الطلاب', pages: [['students', '', 'الطلاب'], ['departments', '', 'الأقسام']] },
   att: { name: 'الحضور والانصراف', pages: [['shifts', '', 'الورديات ووقت التأخير'], ['daily', '', 'التقرير اليومي'], ['absent', '', 'تقرير الغياب'], ['late', '', 'تقرير التأخير'], ['monthly', '', 'التقرير الشهري']] },
   system: { name: 'النظام', pages: [['settings', '', 'الإعدادات'], ['appearance', '', 'المظهر'], ['telegram', '', 'بوت التيليجرام'], ['activity', '', 'سجل النشاط'], ['backup', '', 'النسخ الاحتياطي'], ['updates', '', 'التحديث']] }
@@ -368,30 +368,132 @@ PAGES.dashboard = () => {
     editHint + presetsBar + restoreBar + `<div class="dash-canvas ${ui.editDash ? 'editing' : ''}" style="min-height:${canvasH}px">${cardsHtml}</div>`;
 };
 
-PAGES.devices = () => {
+PAGES.devices = () => head('الأجهزة', 'أضف الجهاز بعنوان IP أو اربطه مباشرة عبر سيرفر ADMS المدمج', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn ghost" data-act="syncAll" id="syncBtn" ${syncing ? 'disabled' : ''}>${syncing ? 'جاري المزامنة...' : 'مزامنة الأجهزة'}</button>`) +
+  `<div class="card">${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'المنطقة' }, { h: 'عنوان IP' }, { h: 'المنفذ', n: 1 }, { h: 'الحالة' }, { h: 'آخر مزامنة' }, { h: 'الطلاب', n: 1 }, { h: 'البصمات', n: 1 }, { h: '' }],
+    db.devices.map(d => `<tr><td><b>${esc(d.name)}</b></td><td>${esc(d.sn || '-')}</td><td>${esc(d.area || '-')}</td><td dir="ltr" style="text-align:right">${esc(d.ip)}</td><td class="num">${d.port}</td><td><span class="badge b-${d.status === 'online' ? 'online' : d.status === 'offline' ? 'offline' : 'pending'}" title="${esc(d.error || '')}">${d.status === 'online' ? 'متصل' : d.status === 'offline' ? 'غير متصل' : 'لم يتم الاتصال'}</span></td><td>${d.lastSync ? L.dayKey(d.lastSync) + ' ' + L.hm(d.lastSync) : '-'}</td><td class="num">${d.userCount || 0}</td><td class="num">${d.logCount || 0}</td><td><button class="btn sm ghost" data-act="testDevice" data-id="${d.id}">اختبار</button> <button class="btn sm" data-act="pullDevice" data-id="${d.id}">سحب البيانات</button> <button class="btn sm ghost" data-act="restartDevice" data-id="${d.id}">إعادة تشغيل</button> <button class="btn sm ghost" data-act="editDevice" data-id="${d.id}" title="تعديل">تعديل</button><button class="btn sm danger" data-act="delDevice" data-id="${d.id}" title="حذف">حذف</button></td></tr>`), 'لا توجد أجهزة')}</div>
+  <p class="note">يتصل البرنامج بالجهاز مباشرة عبر الشبكة (المنفذ الافتراضي 4370) أو عبر سيرفر ADMS المدمج.</p>`;
+
+PAGES.adms = () => {
   const admsCfg = Object.assign({ enabled: true, port: 80 }, db.settings.adms);
   const ast = ui.admsSt;
-  const ipStr = ast && ast.ips && ast.ips[0] ? ast.ips[0] : '127.0.0.1';
+  const ips = (ast && ast.ips && ast.ips.length) ? ast.ips : ['127.0.0.1'];
+  const ipStr = ips[0];
   const admsBadge = admsCfg.enabled === false ? `<span class="badge b-pending">متوقف</span>`
     : ast && ast.error ? `<span class="badge b-offline">${esc(ast.error)}</span>`
     : ast && ast.running ? `<span class="badge b-online">يعمل — ${ipStr}:${ast.port}</span>`
     : `<span class="badge b-pending">جاري التشغيل...</span>`;
-  return head('الأجهزة', 'أضف الجهاز بعنوان IP أو اربطه مباشرة عبر سيرفر ADMS المدمج', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn ghost" data-act="syncAll" id="syncBtn" ${syncing ? 'disabled' : ''}>${syncing ? 'جاري المزامنة...' : 'مزامنة الأجهزة'}</button><button class="btn ghost" data-act="cloneFingerprints">نسخ البصمات بين الأجهزة</button><button class="btn ghost" data-act="syncDevicesTime">ضبط وقت الأجهزة</button>`) +
-  `<div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:14px">
-    <div>
-      <div style="font-weight:700;display:flex;align-items:center;gap:10px;flex-wrap:wrap">سيرفر ADMS المدمج (مزامنة تلقائية شاملة) ${admsBadge}</div>
-      <div class="note" style="margin:3px 0 0">في جهاز البصمة: الاتصالات ← إعدادات السيرفر السحابي (ADMS) ← أدخل العنوان <b dir="ltr">${ipStr}</b> والمنفذ <b dir="ltr">${admsCfg.port}</b> لتزامن البصمات والصور والأسماء تلقائياً بين كل الأجهزة.</div>
+  const admsDevs = (ast && Array.isArray(ast.devices)) ? ast.devices : [];
+  const devBySn = new Map(db.devices.filter(d => d.sn).map(d => [d.sn, d]));
+  return head('سيرفر ADMS', 'إعدادات سيرفر الدفع السحابي للمزامنة التلقائية الشاملة بين أجهزة البصمة', `<button class="btn" data-act="admsSyncAll">مزامنة شاملة الآن</button>`) +
+  `<div class="grid" style="gap:16px">
+    <div class="card pad" style="display:grid;gap:14px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
+        <div>
+          <div style="font-weight:700;font-size:15.5px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">حالة سيرفر ADMS المدمج ${admsBadge}</div>
+          <div class="note" style="margin:4px 0 0">يزامن الطلاب والأسماء والصور وبصمات الأصابع تلقائياً بين جميع الأجهزة المتصلة ويراقب انقطاع الاتصال لحظياً.</div>
+        </div>
+        <label class="switch"><input type="checkbox" data-act="toggleAdms" ${admsCfg.enabled !== false ? 'checked' : ''}><span></span></label>
+      </div>
+      <div class="grid g2" style="gap:14px;align-items:end">
+        <div class="fld">
+          <label>عنوان السيرفر (IP الكمبيوتر)</label>
+          <input value="${esc(ips.join('  |  '))}" readonly dir="ltr" style="background:var(--ghost);font-weight:600">
+        </div>
+        <div class="fld">
+          <label>منفذ السيرفر (الافتراضي 80)</label>
+          <div style="display:flex;gap:8px">
+            <input type="number" data-adms="port" value="${admsCfg.port}" min="1" max="65535" dir="ltr" style="flex:1">
+            <button class="btn ghost" data-act="saveAdms">حفظ المنفذ</button>
+          </div>
+        </div>
+      </div>
+      <div class="card pad" style="background:var(--ghost);font-size:13px;line-height:1.9">
+        <b>طريقة ربط جهاز البصمة بالسيرفر:</b><br>
+        1. افتح قائمة جهاز البصمة ← <b>الاتصالات (Comm)</b> ← <b>إعدادات السيرفر السحابي (ADMS / Cloud Server)</b>.<br>
+        2. أدخل عنوان السيرفر <b dir="ltr">${esc(ipStr)}</b> والمنفذ <b dir="ltr">${admsCfg.port}</b> (مع إيقاف HTTPS).<br>
+        3. بمجرد اتصال الجهاز سيظهر تلقائياً في القائمة أدناه وتتم مزامنة كل البيانات تلقائياً.
+      </div>
     </div>
-    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-      <input type="number" data-adms="port" value="${admsCfg.port}" style="width:92px;text-align:center" dir="ltr" title="منفذ ADMS">
-      <button class="btn sm ghost" data-act="saveAdms">حفظ المنفذ</button>
-      <button class="btn sm" data-act="admsSyncAll">مزامنة شاملة الآن</button>
-      <label class="switch"><input type="checkbox" data-act="toggleAdms" ${admsCfg.enabled !== false ? 'checked' : ''}><span></span></label>
+    <div class="card">
+      <div style="padding:14px 18px;border-bottom:1px solid var(--line);font-weight:700">الأجهزة المتصلة عبر ADMS (${admsDevs.length})</div>
+      ${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'الحالة' }, { h: 'آخر نبضة اتصال' }, { h: 'أوامر بالانتظار', n: 1 }],
+        admsDevs.map(item => {
+          const d = devBySn.get(item.sn);
+          const name = d ? d.name : ('جهاز ' + item.sn.slice(-4));
+          const stBadge = item.offline ? '<span class="badge b-offline">منقطع</span>' : '<span class="badge b-online">متصل</span>';
+          const last = item.lastSeen ? (L.dayKey(item.lastSeen) + ' ' + L.hm(item.lastSeen)) : '-';
+          return `<tr><td><b>${esc(name)}</b></td><td dir="ltr" style="text-align:right">${esc(item.sn)}</td><td>${stBadge}</td><td>${last}</td><td class="num">${item.pending}</td></tr>`;
+        }), 'لا توجد أجهزة متصلة عبر ADMS حالياً')}
     </div>
-  </div>` +
-  `<div class="card">${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'المنطقة' }, { h: 'عنوان IP' }, { h: 'المنفذ', n: 1 }, { h: 'الحالة' }, { h: 'آخر مزامنة' }, { h: 'الطلاب', n: 1 }, { h: 'البصمات', n: 1 }, { h: '' }],
-    db.devices.map(d => `<tr><td><b>${esc(d.name)}</b></td><td>${esc(d.sn || '-')}</td><td>${esc(d.area || '-')}</td><td dir="ltr" style="text-align:right">${esc(d.ip)}</td><td class="num">${d.port}</td><td><span class="badge b-${d.status === 'online' ? 'online' : d.status === 'offline' ? 'offline' : 'pending'}" title="${esc(d.error || '')}">${d.status === 'online' ? 'متصل' : d.status === 'offline' ? 'غير متصل' : 'لم يتم الاتصال'}</span></td><td>${d.lastSync ? L.dayKey(d.lastSync) + ' ' + L.hm(d.lastSync) : '-'}</td><td class="num">${d.userCount || 0}</td><td class="num">${d.logCount || 0}</td><td><button class="btn sm ghost" data-act="testDevice" data-id="${d.id}">اختبار</button> <button class="btn sm" data-act="pullDevice" data-id="${d.id}">سحب البيانات</button> <button class="btn sm ghost" data-act="restartDevice" data-id="${d.id}">إعادة تشغيل</button> <button class="btn sm ghost" data-act="editDevice" data-id="${d.id}" title="تعديل">تعديل</button><button class="btn sm danger" data-act="delDevice" data-id="${d.id}" title="حذف">حذف</button></td></tr>`), 'لا توجد أجهزة')}</div>
-  <p class="note">يتصل البرنامج بالجهاز مباشرة عبر الشبكة (المنفذ الافتراضي 4370) أو عبر سيرفر ADMS المدمج.</p>`;
+  </div>`;
+};
+
+PAGES.deviceSettings = () => {
+  const audit = ui.auditRes;
+  const hasMissing = audit && audit.results.some(r => r.online && !r.synced);
+  const syncedCount = audit ? audit.results.filter(r => r.online && r.synced).length : 0;
+  return head('إعدادات الأجهزة', 'فحص ومطابقة النواقص وأدوات التحكم والمزامنة لجميع أجهزة البصمة') +
+  `<div class="grid" style="gap:16px">
+    <div class="card pad" style="display:grid;gap:14px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <div>
+          <h3 style="margin:0">فحص ومطابقة النواقص بين الأجهزة</h3>
+          <div class="note" style="margin:4px 0 0">يفحص كل جهاز مباشرة ويقارن الطلاب وبصمات الأصابع الموجودة فيه مع التطبيق وبقية الأجهزة لاكتشاف أي نقص وإصلاحه فوراً.</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn" data-act="runSyncAudit" ${ui.auditing || ui.fixingAudit ? 'disabled' : ''}>${ui.auditing ? 'جاري الفحص...' : 'فحص الأجهزة الآن'}</button>
+          <button class="btn ghost" data-act="fixSyncAudit" ${ui.auditing || ui.fixingAudit || !db.devices.length ? 'disabled' : ''}>${ui.fixingAudit ? 'جاري الإصلاح...' : 'إصلاح ومزامنة النواقص'}</button>
+        </div>
+      </div>
+      ${audit ? `
+        <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:13px">
+          <span class="badge b-pending">إجمالي الطلاب بالتطبيق: ${audit.totalExpectedUsers}</span>
+          <span class="badge b-pending">إجمالي قوالب البصمات: ${audit.totalExpectedTpls}</span>
+          <span class="badge ${hasMissing ? 'b-offline' : 'b-online'}">الأجهزة المتطابقة: ${syncedCount} / ${audit.results.length}</span>
+          <span class="note" style="margin:0;align-self:center">آخر فحص: ${L.hm(audit.checkedAt)}</span>
+        </div>
+        <div style="border:1px solid var(--line);border-radius:12px;overflow:hidden">
+          ${table([{ h: 'اسم الجهاز' }, { h: 'عنوان IP' }, { h: 'الاتصال' }, { h: 'الطلاب بالجهاز', n: 1 }, { h: 'البصمات بالجهاز', n: 1 }, { h: 'طلاب ناقصين', n: 1 }, { h: 'بصمات ناقصة', n: 1 }, { h: 'حالة التطابق' }],
+            audit.results.map(r => {
+              const missList = r.missingUsers.slice(0, 5).map(u => u.name).join('، ') + (r.missingUsers.length > 5 ? ` (+${r.missingUsers.length - 5})` : '');
+              const stHtml = !r.online ? `<span class="badge b-offline" title="${esc(r.error)}">غير متصل</span>`
+                : r.synced ? `<span class="badge b-online">متطابق 100%</span>`
+                : `<span class="badge b-offline">يوجد نواقص</span>`;
+              return `<tr>
+                <td><b>${esc(r.name)}</b></td>
+                <td dir="ltr" style="text-align:right">${esc(r.ip)}</td>
+                <td><span class="badge ${r.online ? 'b-online' : 'b-offline'}">${r.online ? 'متصل' : 'غير متصل'}</span></td>
+                <td class="num">${r.online ? r.userCount : '-'}</td>
+                <td class="num">${r.online ? r.tplCount : '-'}</td>
+                <td class="num" title="${esc(missList)}">${r.online ? (r.missingUsers.length ? `<b style="color:var(--red)">${r.missingUsers.length}</b>` : '0') : '-'}</td>
+                <td class="num">${r.online ? (r.missingTpls ? `<b style="color:var(--red)">${r.missingTpls}</b>` : '0') : '-'}</td>
+                <td>${stHtml}</td>
+              </tr>`;
+            }), 'لا توجد أجهزة للفحص')}
+        </div>
+      ` : `<div class="note" style="margin:0">اضغط «فحص الأجهزة الآن» لعرض تقرير التطابق بين الأجهزة.</div>`}
+    </div>
+
+    <div class="card pad" style="display:grid;gap:14px">
+      <div>
+        <h3 style="margin:0">أدوات التحكم والمزامنة</h3>
+        <div class="note" style="margin:4px 0 0">إجراءات سريعة تطبق على جميع أجهزة البصمة المتصلة.</div>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn ghost" data-act="cloneFingerprints">نسخ البصمات بين الأجهزة</button>
+        <button class="btn ghost" data-act="syncDevicesTime">ضبط وقت الأجهزة</button>
+        <button class="btn ghost" data-act="pushAllStudents">رفع الطلاب للأجهزة</button>
+        <button class="btn ghost" data-act="admsSyncAll">مزامنة شاملة عبر ADMS</button>
+      </div>
+    </div>
+
+    <div class="card pad" style="display:grid;gap:12px">
+      <div class="fld" style="max-width:340px">
+        <label>المزامنة التلقائية مع الأجهزة</label>
+        <select data-set="auto">${[[0, 'متوقفة'], [2, 'كل دقيقتين'], [5, 'كل 5 دقائق'], [15, 'كل 15 دقيقة'], [30, 'كل 30 دقيقة'], [60, 'كل ساعة']].map(([v, l]) => `<option value="${v}" ${(db.settings.autoSyncMin || 0) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      </div>
+    </div>
+  </div>`;
 };
 
 PAGES.punches = () => {
@@ -694,7 +796,7 @@ function render() {
   if (ui.page === 'telegram') {
     window.api.tgStatus().then(st => { if (JSON.stringify(ui.tgSt) !== JSON.stringify(st)) { ui.tgSt = st; render(); } });
   }
-  if (ui.page === 'devices' && window.api.admsStatus) {
+  if ((ui.page === 'devices' || ui.page === 'adms') && window.api.admsStatus) {
     window.api.admsStatus().then(st => { if (JSON.stringify(ui.admsSt) !== JSON.stringify(st)) { ui.admsSt = st; render(); } });
   }
   const topEnd = $('.top-end');
@@ -821,6 +923,47 @@ const A = {
     toast(`تمت جدولة المزامنة الشاملة (الطلاب والصور والبصمات) على ${r.count} جهاز ADMS`, 'ok');
     addLog('sync', `ADMS: جدولة مزامنة شاملة على ${r.count} جهاز`);
     save();
+  },
+  runSyncAudit: async () => {
+    if (!db.devices.length) return toast('أضف جهاز بصمة أولاً', 'err');
+    ui.auditing = true; render();
+    try {
+      const r = await window.api.syncAudit({
+        devices: db.devices.map(d => ({ id: d.id, name: d.name, ip: d.ip, port: d.port, sn: d.sn || '' })),
+        students: db.students.map(s => ({ id: s.id, name: s.name }))
+      });
+      ui.auditRes = r;
+      const missingDevs = r.results.filter(x => x.online && !x.synced).length;
+      toast(missingDevs ? `انتهى الفحص: يوجد نواقص في ${missingDevs} جهاز` : 'انتهى الفحص: جميع الأجهزة المتصلة متطابقة 100%', missingDevs ? 'err' : 'ok');
+      addLog('sync', `فحص تطابق الأجهزة: ${r.results.filter(x => x.online && x.synced).length}/${r.results.length} متطابق`);
+      save();
+    } catch (e) {
+      toast('تعذر إتمام الفحص', 'err');
+    } finally {
+      ui.auditing = false; render();
+    }
+  },
+  fixSyncAudit: async () => {
+    if (!db.devices.length) return toast('أضف جهاز بصمة أولاً', 'err');
+    ui.fixingAudit = true; render();
+    try {
+      toast('جاري إصلاح ومزامنة النواقص بين جميع الأجهزة...', 'ok');
+      const devs = db.devices.map(d => ({ id: d.id, name: d.name, ip: d.ip, port: d.port, sn: d.sn || '' }));
+      if (db.students.length) {
+        await window.api.pushUsers({ devices: devs, users: db.students.map(s => ({ id: s.id, name: s.name })) });
+      }
+      const cr = await window.api.cloneFingerprints({ devices: devs });
+      if (window.api.admsSyncAll) await window.api.admsSyncAll();
+      const audit = await window.api.syncAudit({ devices: devs, students: db.students.map(s => ({ id: s.id, name: s.name })) });
+      ui.auditRes = audit;
+      toast(`تمت مزامنة النواقص: ${cr.pushedUsers || 0} طالب و ${cr.pushedTpls || 0} بصمة إصبع`, 'ok');
+      addLog('sync', `إصلاح نواقص الأجهزة: ${cr.pushedUsers || 0} طالب، ${cr.pushedTpls || 0} بصمة`);
+      save();
+    } catch (e) {
+      toast('حدث خطأ أثناء إصلاح النواقص', 'err');
+    } finally {
+      ui.fixingAudit = false; render();
+    }
   },
   pullUsers: () => syncAll(true),
   toggleAbsence: () => { db.settings.absenceEnabled = db.settings.absenceEnabled === false; save(); render(); toast(db.settings.absenceEnabled ? 'تم تفعيل احتساب الغياب' : 'تم تعطيل الغياب بالكامل', 'ok'); },

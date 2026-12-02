@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld('api', {
   saveFile: (name, content, bom) => ipcRenderer.invoke('file:save', { name, content, bom }),
   saveXlsx: (name, sheets) => ipcRenderer.invoke('file:xlsx', { name, sheets }),
   openFile: () => ipcRenderer.invoke('file:open'),
+  openPhoto: () => ipcRenderer.invoke('file:openPhoto'),
+  pushUserPhoto: opts => ipcRenderer.invoke('device:pushUserPhoto', opts),
   openXlsx: () => ipcRenderer.invoke('file:openXlsx'),
   dataDir: () => ipcRenderer.invoke('app:dataDir'),
   openBackupsDir: () => ipcRenderer.invoke('app:openBackupsDir'),

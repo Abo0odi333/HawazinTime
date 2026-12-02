@@ -221,6 +221,40 @@ ipcMain.handle('device:test', async (_e, { ip, port }) => {
   finally { try { await zk.disconnect(); } catch {} }
 });
 
+// قراءة قوالب بصمات الأصابع الفعلية (FCT_FINGERTMP) من جهاز البصمة
+async function getFingerprintCounts(zk) {
+  const client = zk.connectionType === 'tcp' ? zk.zklibTcp : zk.zklibUdp;
+  if (!client || typeof client.readWithBuffer !== 'function') return { ok: false, counts: new Map() };
+  const reqs = [
+    Buffer.from([0x01, 0x07, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    Buffer.from([0x01, 0x09, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+  ];
+  for (const req of reqs) {
+    try {
+      if (client.socket) { try { await client.freeData(); } catch {} }
+      const res = await withTimeout(client.readWithBuffer(req), 35000, 'fp timeout');
+      if (client.socket) { try { await client.freeData(); } catch {} }
+      if (!res || !res.data || res.data.length < 4) continue;
+      let buf = res.data.subarray(4);
+      const counts = new Map();
+      let offset = 0, parsed = 0;
+      while (offset + 6 <= buf.length) {
+        const size = buf.readUInt16LE(offset);
+        if (size < 6 || offset + size > buf.length) break;
+        const uid = buf.readUInt16LE(offset + 2);
+        const valid = buf[offset + 5];
+        if (valid !== 0) {
+          counts.set(uid, (counts.get(uid) || 0) + 1);
+          parsed++;
+        }
+        offset += size;
+      }
+      if (parsed > 0 || buf.length === 0) return { ok: true, counts };
+    } catch {}
+  }
+  return { ok: false, counts: new Map() };
+}
+
 // سحب الطلاب والبصمات من الجهاز
 ipcMain.handle('device:sync', async (_e, { ip, port, since, withUsers, enc }) => {
   let zk;
@@ -230,7 +264,14 @@ ipcMain.handle('device:sync', async (_e, { ip, port, since, withUsers, enc }) =>
     let users = [];
     if (withUsers) {
       const u = await withTimeout(zk.getUsers(), 60000, 'انتهت مهلة قراءة الطلاب');
-      users = (u.data || []).map(x => ({ id: String(x.userId), name: decodeName(x.nameHex, enc || 'auto'), card: x.cardno || 0, uid: x.uid }));
+      const fp = await getFingerprintCounts(zk);
+      users = (u.data || []).map(x => ({
+        id: String(x.userId),
+        name: decodeName(x.nameHex, enc || 'auto'),
+        card: x.cardno || 0,
+        uid: x.uid,
+        fpCount: fp.ok ? (fp.counts.get(x.uid) || 0) : null
+      }));
     }
     const a = await withTimeout(zk.getAttendances(), 120000, 'انتهت مهلة قراءة البصمات');
     const logs = [];

@@ -51,10 +51,10 @@ jobs:
         shell: pwsh
         run: npm install
 
-      - name: Build portable HawazinTime.exe
+      - name: Build HawazinTime Setup installer
         if: steps.check.outputs.exists == 'false'
         shell: pwsh
-        run: npx --yes electron-builder --win portable
+        run: npx --yes electron-builder --win nsis
 
       - name: Publish GitHub Release
         if: steps.check.outputs.exists == 'false'
@@ -62,6 +62,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${{ steps.ver.outputs.tag }}" "dist/HawazinTime.exe" `
+          gh release create "${{ steps.ver.outputs.tag }}" "dist/HawazinTime-Setup.exe" `
             --title "HawazinTime ${{ steps.ver.outputs.tag }}" `
             --generate-notes

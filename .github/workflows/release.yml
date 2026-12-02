@@ -54,7 +54,7 @@ jobs:
       - name: Build HawazinTime Setup installer
         if: steps.check.outputs.exists == 'false'
         shell: pwsh
-        run: npx --yes electron-builder --win nsis
+        run: npx --yes electron-builder --win nsis --publish never
 
       - name: Publish GitHub Release
         if: steps.check.outputs.exists == 'false'

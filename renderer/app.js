@@ -195,7 +195,7 @@ const deptName = id => (db.departments.find(d => d.id === id) || {}).name || '-'
 const shiftOf = s => db.shifts.find(x => x.id === s.shift) || db.shifts.find(x => x.id === db.settings.defaultShift) || db.shifts[0];
 const todayStr = () => L.dayKey(Date.now());
 const normDigits = s => String(s ?? '').replace(/[٠-٩]/g, d => '0123456789'['٠١٢٣٤٥٦٧٨٩'.indexOf(d)]).replace(/[۰-۹]/g, d => '0123456789'['۰۱۲۳۴۵۶۷۸۹'.indexOf(d)]).trim();
-const hasFp = s => !!(s && (s.onDevice || s.fromDevice || db.punches.some(p => String(p[0]) === String(s.id))));
+const avHtml = (st, fallback, sm) => `<div class="av${sm ? ' sm' : ''}">${st && st.photo ? `<img src="${st.photo}" alt="">` : esc(String(fallback || (st && st.name) || '?').trim().charAt(0))}</div>`;
 
 async function pushUsersBg(users, silent) {
   if (!users || !users.length || !db.devices.length || !window.api.pushUsers) return;
@@ -316,8 +316,8 @@ PAGES.dashboard = () => {
   const on = db.devices.filter(d => d.status === 'online').length, off = db.devices.length - on;
   const dept = db.departments.map(d => { const r = rows.filter(x => x.dept === d.name); const cnt = r.filter(x => x.status === 'present' || x.status === 'late').length; const p = r.length ? Math.round((cnt / r.length) * 1000) / 10 : 0; return { n: d.name, p, cnt, tot: r.length }; });
   const mx = Math.max(1, ...dept.map(d => d.p));
-  const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => { const s = db.students.find(x => String(x.id) === p[0]); const dv = db.devices.find(d => d.id === p[2]); return `<div class="fi"><div class="av">${esc((s ? s.name : p[0]).trim().charAt(0))}</div><div>${esc(s ? s.name : p[0])}<small>${p[0]} — جهاز ${esc(dv ? dv.name : '-')}</small></div><div class="t">${L.hm(p[1])}<small>${L.dayKey(p[1])}</small></div></div>`; }).join('');
-  const lst = (st, title) => { const r = rows.filter(x => x.status === st).slice(0, 8); return `<div class="card pad"><h3>${title} <span class="tag">${rows.filter(x => x.status === st).length}</span></h3><div class="lst-body">${r.length ? r.map(x => `<div class="fi"><div class="av">${esc(x.name.charAt(0))}</div><div>${esc(x.name)}<small>${x.id}</small></div><div class="t">${st === 'late' ? L.fmtMin(x.lateMin) : ''}</div></div>`).join('') : '<div class="empty">لا يوجد</div>'}</div><div class="note"><button class="link" data-go="${st === 'late' ? 'late' : 'absent'}">عرض التقرير الكامل</button></div></div>`; };
+  const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => { const s = db.students.find(x => String(x.id) === p[0]); const dv = db.devices.find(d => d.id === p[2]); return `<div class="fi">${avHtml(s, s ? s.name : p[0])}<div>${esc(s ? s.name : p[0])}<small>${p[0]} — جهاز ${esc(dv ? dv.name : '-')}</small></div><div class="t">${L.hm(p[1])}<small>${L.dayKey(p[1])}</small></div></div>`; }).join('');
+  const lst = (st, title) => { const r = rows.filter(x => x.status === st).slice(0, 8); return `<div class="card pad"><h3>${title} <span class="tag">${rows.filter(x => x.status === st).length}</span></h3><div class="lst-body">${r.length ? r.map(x => { const stObj = db.students.find(s => String(s.id) === String(x.id)); return `<div class="fi">${avHtml(stObj, x.name)}<div>${esc(x.name)}<small>${x.id}</small></div><div class="t">${st === 'late' ? L.fmtMin(x.lateMin) : ''}</div></div>`; }).join('') : '<div class="empty">لا يوجد</div>'}</div><div class="note"><button class="link" data-go="${st === 'late' ? 'late' : 'absent'}">عرض التقرير الكامل</button></div></div>`; };
 
   const widgets = {
     kpiTotal: () => `<div class="card stat"><div><b>${db.students.length}</b><span>إجمالي الطلاب</span></div></div>`,
@@ -400,7 +400,7 @@ PAGES.students = () => {
   const total = list.length; list = list.slice(0, ui.limit);
   return head('الطلاب', `المسجلون في البصمة: ${db.students.length}`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="importStudentsModal">استيراد Excel</button><button class="btn ghost" data-act="pushAllStudents">رفع الطلاب للأجهزة</button><button class="btn ghost" data-act="pullUsers">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
     `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select>${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير الوردية</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div>
-    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الوردية' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], list.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td>${esc(s.name)}</td><td>${esc(deptName(s.dept))}</td><td>${esc(shiftOf(s).name)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
+    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الوردية' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], list.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td><div style="display:flex;align-items:center;gap:10px">${avHtml(s, s.name, true)}<span>${esc(s.name)}</span></div></td><td>${esc(deptName(s.dept))}</td><td>${esc(shiftOf(s).name)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
 };
 
 PAGES.departments = () => head('الأقسام', 'قسّم الطلاب إلى صفوف أو أقسام', `<button class="btn" data-act="addDept">+ إضافة قسم</button>`) +
@@ -948,15 +948,40 @@ function deviceForm(d) {
   });
 }
 function studentForm(s) {
+  let draftPhoto = (s && s.photo) || '';
   const shifts = db.shifts.map(x => `<option value="${x.id}" ${s && s.shift === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
-  modal(s ? 'تعديل الطالب' : 'إضافة طالب', fld('رقم الطالب (نفس رقمه في الجهاز)', 'id', s && s.id, s ? 'readonly' : '') + fld('الاسم', 'name', s && s.name) + `<div class="fld"><label>القسم</label><select name="dept">${deptOptions(s && s.dept)}</select></div><div class="fld"><label>الوردية</label><select name="shift"><option value="">الافتراضية</option>${shifts}</select></div>`, v => {
+  const photoBlock = `<div class="fld"><label>صورة الطالب</label><div class="st-photo-box">
+    <div class="st-photo-prev" id="stPhotoPrev">${draftPhoto ? `<img src="${draftPhoto}" alt="">` : esc((s && s.name ? s.name : '?').trim().charAt(0))}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn sm" id="pickPhotoBtn">اختيار صورة</button>
+      <button type="button" class="btn sm danger" id="clearPhotoBtn" ${draftPhoto ? '' : 'hidden'}>إزالة الصورة</button>
+    </div>
+  </div></div>`;
+  modal(s ? 'تعديل الطالب' : 'إضافة طالب', photoBlock + fld('رقم الطالب (نفس رقمه في الجهاز)', 'id', s && s.id, s ? 'readonly' : '') + fld('الاسم', 'name', s && s.name) + `<div class="fld"><label>القسم</label><select name="dept">${deptOptions(s && s.dept)}</select></div><div class="fld"><label>الوردية</label><select name="shift"><option value="">الافتراضية</option>${shifts}</select></div>`, v => {
     const id = normDigits(v.id);
     if (!id || !v.name.trim()) { toast('أدخل الرقم والاسم', 'err'); return false; }
     if (!s && db.students.some(x => normDigits(x.id) === id)) { toast('رقم الطالب موجود مسبقاً', 'err'); return false; }
-    const o = s || { id, onDevice: false }; Object.assign(o, { id, name: v.name.trim(), dept: v.dept, shift: v.shift, fromDevice: false });
+    const photoChanged = draftPhoto !== ((s && s.photo) || '');
+    const o = s || { id, onDevice: false }; Object.assign(o, { id, name: v.name.trim(), dept: v.dept, shift: v.shift, fromDevice: false, photo: draftPhoto || '' });
     if (!s) db.students.push(o); save(); render();
     pushUsersBg([o], true);
+    if (photoChanged && draftPhoto && db.devices.length && window.api.pushUserPhoto) {
+      window.api.pushUserPhoto({ devices: db.devices.map(d => ({ ip: d.ip, port: d.port })), userId: id, dataUrl: draftPhoto }).catch(() => {});
+    }
   });
+  const pickBtn = $('#pickPhotoBtn'), clrBtn = $('#clearPhotoBtn'), prev = $('#stPhotoPrev');
+  if (pickBtn) pickBtn.onclick = async () => {
+    const dataUrl = await window.api.openPhoto();
+    if (!dataUrl) return;
+    draftPhoto = dataUrl;
+    if (prev) prev.innerHTML = `<img src="${dataUrl}" alt="">`;
+    if (clrBtn) clrBtn.hidden = false;
+  };
+  if (clrBtn) clrBtn.onclick = () => {
+    draftPhoto = '';
+    if (prev) prev.textContent = (s && s.name ? s.name : '?').trim().charAt(0);
+    clrBtn.hidden = true;
+  };
 }
 function nameForm(title, val, apply) { modal(title, fld('الاسم', 'name', val), v => { if (!v.name.trim()) return false; apply(v.name.trim()); save(); render(); }); }
 function shiftForm(s) {

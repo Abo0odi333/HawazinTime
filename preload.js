@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('api', {
   openFile: () => ipcRenderer.invoke('file:open'),
   dataDir: () => ipcRenderer.invoke('app:dataDir'),
   openBackupsDir: () => ipcRenderer.invoke('app:openBackupsDir'),
+  notify: (title, body) => ipcRenderer.invoke('app:notify', { title, body }),
   getAutoLaunch: () => ipcRenderer.invoke('app:getAutoLaunch'),
   setAutoLaunch: enabled => ipcRenderer.invoke('app:setAutoLaunch', enabled),
   tgRestart: () => ipcRenderer.invoke('tg:restart'),

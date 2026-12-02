@@ -91,8 +91,8 @@ function table(cols, rows, empty) {
 }
 function donut(parts, size = 150) {
   const total = parts.reduce((a, p) => a + p.v, 0), r = 56, C = 2 * Math.PI * r; let off = 0;
-  const segs = total ? parts.filter(p => p.v > 0).map(p => { const len = p.v / total * C; const s = `<circle r="${r}" cx="70" cy="70" fill="none" stroke="${p.c}" stroke-width="22" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-off}" transform="rotate(-90 70 70)"/>`; off += len; return s; }).join('') : `<circle r="${r}" cx="70" cy="70" fill="none" stroke="#e5e9e2" stroke-width="22"/>`;
-  return `<div class="donut"><svg width="${size}" height="${size}" viewBox="0 0 140 140">${segs}<text x="70" y="76" text-anchor="middle" font-size="22" font-weight="700" fill="#1f2937">${total}</text></svg><div class="leg">${parts.map(p => `<div><i style="background:${p.c}"></i>${p.l}: <b>${p.v}</b></div>`).join('')}</div></div>`;
+  const segs = total ? parts.filter(p => p.v > 0).map(p => { const len = p.v / total * C; const s = `<circle r="${r}" cx="70" cy="70" fill="none" stroke="${p.c}" stroke-width="22" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-off}" transform="rotate(-90 70 70)"/>`; off += len; return s; }).join('') : `<circle r="${r}" cx="70" cy="70" fill="none" stroke="#E7DFF0" stroke-width="22"/>`;
+  return `<div class="donut"><svg width="${size}" height="${size}" viewBox="0 0 140 140">${segs}<text x="70" y="76" text-anchor="middle" font-size="22" font-weight="700" fill="#1E162B">${total}</text></svg><div class="leg">${parts.map(p => `<div><i style="background:${p.c}"></i>${p.l}: <b>${p.v}</b></div>`).join('')}</div></div>`;
 }
 function head(title, sub, actions) { return `<div class="page-h"><div><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div><div class="bar" style="margin:0">${actions || ''}</div></div>`; }
 function deptOptions(sel, all) { return (all ? `<option value="">كل الأقسام</option>` : '') + db.departments.map(d => `<option value="${d.id}" ${d.id === sel ? 'selected' : ''}>${esc(d.name)}</option>`).join(''); }
@@ -130,8 +130,8 @@ PAGES.dashboard = () => {
     </div>
     <div class="grid g3" style="margin-top:18px">
       <div class="card pad"><h3>آخر البصمات</h3><div class="feed">${feed || '<div class="empty">لا توجد بصمات بعد. اضغط «مزامنة الأجهزة».</div>'}</div></div>
-      <div class="card pad"><h3>حالة الأجهزة</h3>${donut([{ l: 'متصل', v: on, c: '#78be21' }, { l: 'غير متصل', v: off, c: '#e5484d' }])}</div>
-      <div class="card pad"><h3>حضور اليوم</h3>${donut([{ l: 'في الوقت', v: sm.present, c: '#78be21' }, { l: 'متأخر', v: sm.late, c: '#f2a516' }, ...(ab ? [{ l: 'غائب', v: sm.absent, c: '#e5484d' }] : [])])}</div>
+      <div class="card pad"><h3>حالة الأجهزة</h3>${donut([{ l: 'متصل', v: on, c: '#7600C9' }, { l: 'غير متصل', v: off, c: '#e5484d' }])}</div>
+      <div class="card pad"><h3>حضور اليوم</h3>${donut([{ l: 'في الوقت', v: sm.present, c: '#7600C9' }, { l: 'متأخر', v: sm.late, c: '#f2a516' }, ...(ab ? [{ l: 'غائب', v: sm.absent, c: '#e5484d' }] : [])])}</div>
     </div>
     <div class="grid g3" style="margin-top:18px">
       <div class="card pad"><h3>نسبة الحضور حسب القسم</h3><div class="bars">${dept.map(d => `<div style="height:${d.p / mx * 100}%"><span>${d.p}%</span></div>`).join('')}</div><div class="bl">${dept.map(d => `<span>${esc(d.n)}</span>`).join('')}</div></div>
@@ -235,17 +235,17 @@ PAGES.updates = () => {
   if (u.state === 'checking') {
     box = `<div class="note">جاري فحص التحديثات من GitHub...</div>`;
   } else if (u.state === 'uptodate') {
-    box = `<div style="padding:12px 14px;border-radius:10px;background:#eef8e2;color:#2f6b12;font-weight:500">${u.noRelease ? 'لا توجد إصدارات منشورة بعد على GitHub — أنت على الإصدار الحالي' : 'التطبيق محدّث لأحدث إصدار'} (v${esc(u.current)})</div>`;
+    box = `<div style="padding:12px 14px;border-radius:10px;background:#F3E6FF;color:#5A009B;font-weight:500">${u.noRelease ? 'لا توجد إصدارات منشورة بعد على GitHub — أنت على الإصدار الحالي' : 'التطبيق محدّث لأحدث إصدار'} (v${esc(u.current)})</div>`;
   } else if (u.state === 'available') {
-    box = `<div style="padding:14px;border-radius:10px;background:#eef8e2;border:1px solid #c7e6a4;display:grid;gap:10px">
-      <div style="font-weight:700;color:#2f6b12">يتوفر تحديث جديد: v${esc(u.latest)}${mb}</div>
+    box = `<div style="padding:14px;border-radius:10px;background:#F3E6FF;border:1px solid #D9B3FF;display:grid;gap:10px">
+      <div style="font-weight:700;color:#5A009B">يتوفر تحديث جديد: v${esc(u.latest)}${mb}</div>
       ${u.notes ? `<div class="note" style="white-space:pre-wrap;color:#374151">${esc(u.notes)}</div>` : ''}
       <div><button class="btn" data-act="installUpdate">تحميل وتثبيت التحديث الآن</button></div>
     </div>`;
   } else if (u.state === 'downloading') {
     box = `<div style="display:grid;gap:8px">
       <div style="font-weight:600">جاري تحميل التحديث... ${u.pct}%</div>
-      <div style="height:10px;background:#e5e7eb;border-radius:99px;overflow:hidden"><div style="height:100%;width:${u.pct}%;background:#6cb31e;transition:width .2s"></div></div>
+      <div style="height:10px;background:#E7DFF0;border-radius:99px;overflow:hidden"><div style="height:100%;width:${u.pct}%;background:#7600C9;transition:width .2s"></div></div>
       <div class="note">سيتم إغلاق التطبيق وتحديثه وإعادة تشغيله تلقائياً بعد اكتمال التحميل.</div>
     </div>`;
   } else if (u.state === 'error') {

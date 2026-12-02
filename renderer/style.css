@@ -11,7 +11,7 @@ body{font-family:Cairo,'Segoe UI',Tahoma,sans-serif;background:var(--bg);color:v
 button,input,select,textarea{font:inherit;color:inherit}
 .top{background:linear-gradient(90deg,#5A009B,#7600C9 55%,#9B30FF);color:#fff;height:62px;display:flex;align-items:center;gap:24px;padding:0 22px;flex:none;box-shadow:0 2px 14px rgba(118,0,201,.28);position:relative;z-index:5}
 .brand{display:flex;align-items:center;gap:6px;font-size:20px;letter-spacing:.3px;direction:ltr}
-.brand .logo{width:36px;height:36px;border-radius:12px;background:#fff;color:var(--g);display:grid;place-items:center;font-weight:700;font-size:20px;margin-inline-end:8px;box-shadow:0 2px 8px rgba(45,0,85,.2)}
+.brand-logo{height:32px;width:auto;display:block;margin-inline-start:6px}
 .brand-t{font-weight:400;opacity:.92}
 .tabs{display:flex;gap:4px;flex:1}
 .tab{background:none;border:0;color:#fff;padding:9px 18px;border-radius:12px;cursor:pointer;font-weight:500;font-size:15px;opacity:.9;transition:.15s}

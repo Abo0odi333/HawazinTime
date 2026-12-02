@@ -973,7 +973,8 @@ const A = {
   bulkDel: () => modal('حذف الطلاب المحددين', 'سيتم حذف ' + ui.sel.size + ' طالب من البرنامج ومن أجهزة البصمة المتصلة. هل أنت متأكد؟', () => { const ids = [...ui.sel]; db.students = db.students.filter(s => !ui.sel.has(String(s.id))); ui.sel.clear(); save(); render(); deleteUsersBg(ids); }, 'نعم، احذف'),
   addStudent: () => studentForm(null),
   pushAllStudents: () => pushUsersBg(db.students, false),
-  importStudentsModal: () => modal('استيراد الطلاب من ملف Excel', `<div style="display:grid;gap:12px;line-height:1.8">
+  importStudentsModal: () => {
+    modal('استيراد الطلاب من ملف Excel', `<div style="display:grid;gap:12px;line-height:1.8">
     <div><b>تنسيق ملف الإكسل المطلوب:</b></div>
     <div class="card pad" style="background:var(--ghost);font-size:13px;display:grid;gap:6px">
       <div>• العمود الأول (A): رقم الطالب / الهوية (يقبل الأرقام العربية أو الإنجليزية تلقائياً).</div>
@@ -982,11 +983,11 @@ const A = {
     </div>
     <div class="card pad" style="background:var(--ghost);display:grid;gap:8px">
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700">
-        <input type="checkbox" id="impPrefOn" onchange="const b=document.getElementById('impPrefBox');if(b)b.style.display=this.checked?'grid':'none'">
+        <input type="checkbox" id="impPrefOn">
         <span>إضافة بادئة يسار اسم القسم</span>
       </label>
       <div id="impPrefBox" style="display:none;gap:6px">
-        <input id="impPrefVal" placeholder="مثال: 10 (فيتحول 1 إلى 101 و 2 إلى 102)" oninput="const p=document.getElementById('impPrefPrev');if(p)p.textContent=this.value?('معاينة: 1 ← '+this.value+'1  |  2 ← '+this.value+'2  |  3 ← '+this.value+'3'):''">
+        <input id="impPrefVal" placeholder="مثال: 10 (فيتحول 1 إلى 101 و 2 إلى 102)">
         <div id="impPrefPrev" class="note" style="margin:0;color:var(--g);font-weight:600"></div>
       </div>
     </div>
@@ -995,7 +996,21 @@ const A = {
       <button class="btn" data-act="doImportStudents">اختيار ملف Excel والاستيراد</button>
       <button class="btn ghost" data-act="dlStudentsTemplate">تحميل نموذج Excel جاهز</button>
     </div>
-  </div>`, null),
+  </div>`, null);
+    const cb = $('#impPrefOn'), box = $('#impPrefBox'), inp = $('#impPrefVal'), prev = $('#impPrefPrev');
+    if (cb && box) {
+      cb.addEventListener('change', () => {
+        box.style.display = cb.checked ? 'grid' : 'none';
+        if (cb.checked && inp) inp.focus();
+      });
+    }
+    if (inp && prev) {
+      inp.addEventListener('input', () => {
+        const v = inp.value.trim();
+        prev.textContent = v ? (`معاينة: 1 ← ${v}1  |  2 ← ${v}2  |  3 ← ${v}3`) : '';
+      });
+    }
+  },
   dlStudentsTemplate: () => xlsx('نموذج-استيراد-الطلاب.xlsx', [{ name: 'الطلاب', headers: ['رقم الطالب', 'الاسم', 'القسم'], widths: [20, 34, 20], rows: [['1150000001', 'صالح أحمد الزهراني', (db.departments[0] && db.departments[0].name) || 'الصف الأول'], ['1150000002', 'محمد عبدالله العتيبي', (db.departments[0] && db.departments[0].name) || 'الصف الأول']] }]),
   doImportStudents: async () => {
     const prefOn = $('#impPrefOn');

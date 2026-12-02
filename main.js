@@ -1017,7 +1017,7 @@ ipcMain.handle('tg:restart', async () => { await startTelegramBot(); return { ru
 ipcMain.handle('tg:status', () => ({ running: tgState.running, botUsername: tgState.botUsername, error: tgState.error }));
 
 // ---------- سيرفر ADMS (ZKTeco iClock Push) المدمج للمزامنة التلقائية الشاملة ----------
-const admsState = { server: null, running: false, port: 8081, error: '', connectedSns: new Set(), syncedSns: new Set(), queues: new Map(), cmdSeq: 1 };
+const admsState = { server: null, running: false, port: 80, error: '', connectedSns: new Set(), syncedSns: new Set(), lastSeen: new Map(), alertedOffline: new Set(), queues: new Map(), cmdSeq: 1 };
 
 function getLocalIps() {
   const ips = [];
@@ -1180,9 +1180,9 @@ function stopAdmsServer() {
 function startAdmsServer() {
   stopAdmsServer();
   const db = readDbFile();
-  const cfg = (db && db.settings && db.settings.adms) || { enabled: true, port: 8081 };
+  const cfg = (db && db.settings && db.settings.adms) || { enabled: true, port: 80 };
   if (cfg.enabled === false) { admsState.error = ''; return; }
-  const port = Math.max(1024, Math.min(65535, Number(cfg.port) || 8081));
+  const port = Math.max(1, Math.min(65535, Number(cfg.port) || 80));
   admsState.port = port;
   admsState.error = '';
 
@@ -1192,7 +1192,26 @@ function startAdmsServer() {
       const pathname = u.pathname.toLowerCase();
       const sn = u.searchParams.get('SN') || '';
       const table = (u.searchParams.get('table') || '').toUpperCase();
-      if (sn) admsState.connectedSns.add(sn);
+      if (sn) {
+        admsState.connectedSns.add(sn);
+        admsState.lastSeen.set(sn, Date.now());
+        if (admsState.alertedOffline.has(sn)) {
+          admsState.alertedOffline.delete(sn);
+          const curDb = readDbFile();
+          if (curDb) {
+            const dev = touchAdmsDevice(curDb, sn, req.socket.remoteAddress);
+            const nm = dev ? dev.name : sn;
+            appendActivityLog(curDb, 'sync', `ADMS: عودة اتصال جهاز البصمة ${nm} (${sn})`);
+            writeDbFile(curDb);
+            if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
+            showDesktopNotif('عودة اتصال جهاز البصمة', `عاد اتصال الجهاز ${nm} (${sn})`);
+            const tg = getTgConfig(curDb);
+            if (tg.enabled && tg.token && tg.whitelist.length) {
+              for (const wu of tg.whitelist) tgCall(tg.token, 'sendMessage', { chat_id: wu.id, text: `✅ عاد اتصال جهاز البصمة «${nm}» (SN: ${sn})` }).catch(() => {});
+            }
+          }
+        }
+      }
 
       if (pathname === '/iclock/cdata' && req.method === 'GET') {
         const curDb = readDbFile();
@@ -1292,11 +1311,43 @@ ipcMain.handle('adms:syncAll', () => {
   return { ok: true, count: sns.size };
 });
 
+function checkAdmsHeartbeat() {
+  try {
+    if (!admsState.running || !admsState.lastSeen.size) return;
+    const now = Date.now();
+    const db = readDbFile();
+    if (!db) return;
+    let dirty = false;
+    const tg = getTgConfig(db);
+    for (const [sn, ts] of admsState.lastSeen.entries()) {
+      if (now - ts > 90000 && !admsState.alertedOffline.has(sn)) {
+        admsState.alertedOffline.add(sn);
+        const dev = (db.devices || []).find(d => d.sn === sn);
+        const nm = dev ? dev.name : sn;
+        if (dev) { dev.status = 'offline'; dirty = true; }
+        appendActivityLog(db, 'sync', `تنبيه: انقطع اتصال جهاز البصمة ${nm} (${sn})`);
+        dirty = true;
+        showDesktopNotif('انقطاع جهاز بصمة — HawazinTime', `انقطع اتصال الجهاز ${nm} (${sn}) عن السيرفر`);
+        if (tg.enabled && tg.token && tg.whitelist.length) {
+          for (const wu of tg.whitelist) {
+            tgCall(tg.token, 'sendMessage', { chat_id: wu.id, text: `⚠️ تنبيه: انقطع اتصال جهاز البصمة «${nm}» (SN: ${sn}) عن السيرفر!` }).catch(() => {});
+          }
+        }
+      }
+    }
+    if (dirty) {
+      writeDbFile(db);
+      if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
+    }
+  } catch {}
+}
+
 app.whenReady().then(() => {
   createWindow();
   runDailyAutoBackup();
   setInterval(runDailyAutoBackup, 6 * 3600 * 1000);
   startAdmsServer();
+  setInterval(checkAdmsHeartbeat, 20000);
   startTelegramBot();
   setInterval(checkDailyAutoReport, 30000);
 });

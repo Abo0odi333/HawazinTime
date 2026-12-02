@@ -255,6 +255,86 @@ async function getFingerprintCounts(zk) {
   return { ok: false, counts: new Map() };
 }
 
+function encodeUserData72({ uid, role = 0, password = '', name = '', cardno = 0, userId = '' }) {
+  const buf = Buffer.alloc(72, 0);
+  buf.writeUInt16LE(uid & 0xffff, 0);
+  buf.writeUInt8(role & 0xff, 2);
+  Buffer.from(String(password || ''), 'ascii').subarray(0, 8).copy(buf, 3);
+  // Truncate UTF-8 cleanly without splitting multi-byte Arabic chars
+  let nameBuf = Buffer.from(String(name || ''), 'utf8');
+  if (nameBuf.length > 23) {
+    let s = String(name || '');
+    while (Buffer.byteLength(s, 'utf8') > 23 && s.length > 0) s = s.slice(0, -1);
+    nameBuf = Buffer.from(s, 'utf8');
+  }
+  nameBuf.copy(buf, 11);
+  buf.writeUInt32LE((cardno >>> 0) || 0, 35);
+  buf.writeUInt8(1, 39);
+  Buffer.from(String(userId || ''), 'ascii').subarray(0, 23).copy(buf, 48);
+  return buf;
+}
+
+// رفع / تحديث الطلاب على أجهزة البصمة (مزامنة ثنائية الاتجاه)
+ipcMain.handle('device:pushUsers', async (_e, { devices, users }) => {
+  const CMD_USER_WRQ = 8, CMD_REFRESHDATA = 1013;
+  let okCount = 0, failCount = 0;
+  for (const dev of (devices || [])) {
+    let zk;
+    try {
+      zk = await connect(dev.ip, dev.port);
+      const cur = await withTimeout(zk.getUsers(), 45000, 'timeout');
+      const byId = new Map();
+      let maxUid = 0;
+      for (const u of (cur.data || [])) {
+        byId.set(String(u.userId), u);
+        if (u.uid > maxUid) maxUid = u.uid;
+      }
+      for (const st of (users || [])) {
+        const id = String(st.id);
+        const ex = byId.get(id);
+        const uid = ex ? ex.uid : ++maxUid;
+        const pkt = encodeUserData72({
+          uid,
+          role: ex ? (ex.role || 0) : 0,
+          password: ex ? (ex.password || '') : '',
+          name: st.name || id,
+          cardno: ex ? (ex.cardno || 0) : (st.card || 0),
+          userId: id
+        });
+        await withTimeout(zk.executeCmd(CMD_USER_WRQ, pkt), 10000, 'push user timeout');
+      }
+      try { await withTimeout(zk.executeCmd(CMD_REFRESHDATA, ''), 8000, 'refresh'); } catch {}
+      okCount++;
+    } catch { failCount++; }
+    finally { try { if (zk) await zk.disconnect(); } catch {} }
+  }
+  return { ok: okCount > 0, okCount, failCount };
+});
+
+// حذف طلاب من أجهزة البصمة
+ipcMain.handle('device:deleteUsers', async (_e, { devices, userIds }) => {
+  const CMD_DELETE_USER = 18, CMD_REFRESHDATA = 1013;
+  const idSet = new Set((userIds || []).map(String));
+  let okCount = 0, failCount = 0;
+  for (const dev of (devices || [])) {
+    let zk;
+    try {
+      zk = await connect(dev.ip, dev.port);
+      const cur = await withTimeout(zk.getUsers(), 45000, 'timeout');
+      for (const u of (cur.data || [])) {
+        if (!idSet.has(String(u.userId))) continue;
+        const b = Buffer.alloc(2);
+        b.writeUInt16LE(u.uid & 0xffff, 0);
+        await withTimeout(zk.executeCmd(CMD_DELETE_USER, b), 10000, 'del user timeout');
+      }
+      try { await withTimeout(zk.executeCmd(CMD_REFRESHDATA, ''), 8000, 'refresh'); } catch {}
+      okCount++;
+    } catch { failCount++; }
+    finally { try { if (zk) await zk.disconnect(); } catch {} }
+  }
+  return { ok: okCount > 0, okCount, failCount };
+});
+
 // سحب الطلاب والبصمات من الجهاز
 ipcMain.handle('device:sync', async (_e, { ip, port, since, withUsers, enc }) => {
   let zk;

@@ -11,6 +11,19 @@
   const addDays = (s, n) => { const d = parseDay(s); d.setDate(d.getDate() + n); return dayKey(d.getTime()); };
   const fmtMin = m => { m = Math.max(0, Math.round(m)); const h = Math.floor(m / 60), r = m % 60; return h ? h + ' س ' + r + ' د' : r + ' د'; };
 
+  const normAr = s => String(s || '').toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ').trim();
+  const matchQuery = (text, q) => {
+    const nq = normAr(q);
+    if (!nq) return true;
+    const nt = normAr(text);
+    return nq.split(' ').every(tok => nt.includes(tok));
+  };
+
   // فهرس البصمات: userId -> day -> [ms...]
   function indexPunches(punches) {
     const idx = new Map();
@@ -62,12 +75,14 @@
       if (d > lastDay || isOffDay(d, db.settings)) continue;
       for (const s of db.students) {
         if (opts.dept && s.dept !== opts.dept) continue;
-        if (opts.q && !(s.name + ' ' + s.id).includes(opts.q)) continue;
+        if (opts.q && !matchQuery(s.name + ' ' + s.id, opts.q)) continue;
         const shift = shifts[s.shift] || defShift;
         const times = (idx.get(String(s.id)) || new Map()).get(d);
         let r = evalDay(shift, times, d, now, db.settings.minGap, db.settings.absenceEnabled === false);
         if (s.alwaysPresent) {
-          r = { status: 'present', first: r.first || null, last: r.last || null, lateMin: 0, earlyMin: 0, count: r.count || 1 };
+          const [ph, pm] = String(shift.prep || '05:00').split(':').map(Number);
+          const pd = parseDay(d); pd.setHours(ph || 0, pm || 0, 0, 0);
+          r = { status: 'present', first: r.first || pd.getTime(), last: null, lateMin: 0, earlyMin: 0, count: r.count || 1 };
         }
         if (r.status === 'none') continue;
         rows.push(Object.assign({ date: d, id: s.id, name: s.name, dept: depts[s.dept] || '-', shift: shift.name }, r));
@@ -93,5 +108,5 @@
     return [...m.values()];
   }
 
-  return { pad, dayKey, hm, toMin, parseDay, addDays, fmtMin, indexPunches, buildReport, summarize, monthly, isOffDay };
+  return { pad, dayKey, hm, toMin, parseDay, addDays, fmtMin, matchQuery, indexPunches, buildReport, summarize, monthly, isOffDay };
 });

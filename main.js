@@ -205,8 +205,11 @@ ipcMain.handle('update:install', async (e, { downloadUrl }) => {
     }
     await new Promise((resolve, reject) => { out.end(); out.on('finish', resolve); out.on('error', reject); });
     if (isSetup) {
-      const openErr = await shell.openPath(tmpExe);
-      if (openErr) return { ok: false, error: openErr };
+      const psCmd = `Start-Process -FilePath '${tmpExe.replace(/'/g, "''")}' -ArgumentList '/S' -Verb RunAs`;
+      const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], {
+        detached: true, stdio: 'ignore', windowsHide: true
+      });
+      child.unref();
       setTimeout(() => app.quit(), 600);
       return { ok: true, restarting: true };
     }

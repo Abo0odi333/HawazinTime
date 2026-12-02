@@ -8,7 +8,7 @@ const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربع�
 const STATUS = { present: 'حاضر', late: 'متأخر', absent: 'غائب', pending: 'لم يبدأ الدوام' };
 
 let db = null, keys = new Set(), saveT = null, syncing = false;
-const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 200, sel: new Set(), filt: [], editDash: false, editSide: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
+const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 200, sel: new Set(), filt: [], editDash: false, editSide: false, showAlwaysPresent: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
 
 const DEFAULT_DASH = [
   { id: 'kpiTotal', title: 'إجمالي الطلاب', x: 76, y: 0, w: 24, h: 96, visible: true },
@@ -48,9 +48,10 @@ function getHomeSide() {
   return db.settings.homeSide;
 }
 function applyTheme() {
-  const th = Object.assign({ mode: 'light', accent: 'purple' }, db && db.settings && db.settings.theme);
+  const th = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db && db.settings && db.settings.theme);
   document.documentElement.dataset.mode = th.mode;
   document.documentElement.dataset.accent = th.accent;
+  document.documentElement.dataset.grad = th.gradient === false ? 'off' : 'on';
 }
 
 function go(page, keepTab) { ui.sel.clear(); ui.page = page; if (!keepTab) ui.tab = pageTab(page); ui.limit = 200; render(); }
@@ -231,7 +232,7 @@ PAGES.students = () => {
   return head('الطلاب', `المسجلون في البصمة: ${db.students.length}`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="pullUsers">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
     `${ui.sel.size ? `<div class="card pad bulk"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير الوردية</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}
     <div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sd">${deptOptions(dp, true)}</select></div>
-    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الوردية' }, { h: '' }], list.map(s => `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td>${esc(s.name)}</td><td>${esc(deptName(s.dept))}</td><td>${esc(shiftOf(s).name)}</td><td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
+    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الوردية' }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], list.map(s => `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td>${esc(s.name)}</td><td>${esc(deptName(s.dept))}</td><td>${esc(shiftOf(s).name)}</td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
 };
 
 PAGES.departments = () => head('الأقسام', 'قسّم الطلاب إلى صفوف أو أقسام', `<button class="btn" data-act="addDept">+ إضافة قسم</button>`) +
@@ -290,8 +291,9 @@ PAGES.settings = () => { const s = db.settings; return head('الإعدادات'
   <div class="note">مجلد البيانات: <span id="ddir" dir="ltr"></span></div></div>`; };
 
 PAGES.appearance = () => {
-  const th = Object.assign({ mode: 'light', accent: 'purple' }, db.settings.theme);
-  return head('المظهر', 'خصّص وضع الإضاءة ولون التطبيق بما يناسبك') + `<div class="card pad" style="max-width:720px;display:grid;gap:22px">
+  const th = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme);
+  const gradOn = th.gradient !== false;
+  return head('المظهر', 'خصّص وضع الإضاءة ولون التطبيق والتدرّج اللوني بما يناسبك') + `<div class="card pad" style="max-width:760px;display:grid;gap:22px">
     <div class="fld">
       <label style="font-weight:700;color:var(--ink);margin-bottom:10px">وضع المظهر</label>
       <div class="theme-opts">
@@ -304,7 +306,17 @@ PAGES.appearance = () => {
       <div class="theme-opts">
         <button class="theme-opt ${th.accent === 'purple' ? 'on' : ''}" data-act="setAccent" data-val="purple"><span class="swatch" style="background:#7600C9"></span>بنفسجي</button>
         <button class="theme-opt ${th.accent === 'green' ? 'on' : ''}" data-act="setAccent" data-val="green"><span class="swatch" style="background:#6FB51D"></span>أخضر</button>
+        <button class="theme-opt ${th.accent === 'blue' ? 'on' : ''}" data-act="setAccent" data-val="blue"><span class="swatch" style="background:#2563EB"></span>أزرق</button>
+        <button class="theme-opt ${th.accent === 'crimson' ? 'on' : ''}" data-act="setAccent" data-val="crimson"><span class="swatch" style="background:#DC2626"></span>أحمر</button>
+        <button class="theme-opt ${th.accent === 'teal' ? 'on' : ''}" data-act="setAccent" data-val="teal"><span class="swatch" style="background:#0D9488"></span>فيروزي</button>
       </div>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:16px">
+      <div>
+        <div style="font-weight:700">التدرّج اللوني</div>
+        <div class="note" style="margin:2px 0 0">${gradOn ? 'مفعّل: استخدام تدرّجات لونية ناعمة في الشريط العلوي والأزرار.' : 'معطّل: استخدام ألوان ثابتة مسطّحة بدون تدرّج.'}</div>
+      </div>
+      <label class="switch"><input type="checkbox" data-act="toggleGradient" ${gradOn ? 'checked' : ''}><span></span></label>
     </div>
     <hr style="border:0;border-top:1px solid var(--line);width:100%;margin:0">
     <div><button class="btn ghost" data-act="resetTheme">استعادة المظهر الافتراضي</button></div>
@@ -359,6 +371,7 @@ function render() {
   hideTip();
   applyTheme();
   if (ui.page !== 'dashboard') ui.editDash = false;
+  if (ui.page !== 'students') ui.showAlwaysPresent = false;
   if (ui.tab !== 'home') ui.editSide = false;
   if (ui.page === 'absent' && db.settings.absenceEnabled === false) { ui.page = 'daily'; ui.tab = 'att'; }
   const act = document.activeElement; const fk = act && act.dataset && act.dataset.f; const caret = act && act.selectionStart;
@@ -452,9 +465,11 @@ const A = {
   toggleEditSide: () => { ui.editSide = !ui.editSide; render(); },
   addSideItem: el => { const hs = getHomeSide(); const id = el.dataset.sid; if (id && !hs.includes(id)) { hs.push(id); save(); render(); } },
   delSideItem: el => { const id = el.dataset.sid; if (id === 'dashboard') return; db.settings.homeSide = getHomeSide().filter(x => x !== id); if (ui.tab === 'home' && ui.page === id) ui.page = 'dashboard'; save(); render(); },
-  setMode: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple' }, db.settings.theme, { mode: el.dataset.val }); applyTheme(); save(); render(); },
-  setAccent: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple' }, db.settings.theme, { accent: el.dataset.val }); applyTheme(); save(); render(); },
-  resetTheme: () => { db.settings.theme = { mode: 'light', accent: 'purple' }; applyTheme(); save(); toast('تمت استعادة المظهر الافتراضي', 'ok'); render(); },
+  setMode: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme, { mode: el.dataset.val }); applyTheme(); save(); render(); },
+  setAccent: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme, { accent: el.dataset.val }); applyTheme(); save(); render(); },
+  toggleGradient: () => { const cur = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme); cur.gradient = cur.gradient === false; db.settings.theme = cur; applyTheme(); save(); render(); },
+  resetTheme: () => { db.settings.theme = { mode: 'light', accent: 'purple', gradient: true }; applyTheme(); save(); toast('تمت استعادة المظهر الافتراضي', 'ok'); render(); },
+  toggleAlwaysPresent: el => { const s = db.students.find(x => String(x.id) === el.dataset.id); if (s) { s.alwaysPresent = !!el.checked; save(); toast(s.alwaysPresent ? `تم تفعيل الحضور الدائم لـ ${s.name}` : `تم إلغاء الحضور الدائم لـ ${s.name}`, 'ok'); } },
   installUpdate: async () => {
     if (!ui.upd.downloadUrl) return;
     ui.upd.state = 'downloading'; ui.upd.pct = 0; render();
@@ -500,6 +515,13 @@ function demoData() {
     for (const id of ids) { const r = Math.random(); if (r < 0.1) continue; const mins = r < 0.35 ? Math.floor(Math.random() * 40) + 5 : -Math.floor(Math.random() * 25) - 1; const t = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m + mins, Math.floor(Math.random() * 60)).getTime(); if (t > Date.now()) continue; const k = id + '|' + t; if (!keys.has(k)) { keys.add(k); db.punches.push([id, t, dev]); } } }
 }
 
+document.addEventListener('keydown', e => {
+  if (ui.page === 'students' && e.ctrlKey && e.altKey && (e.code === 'KeyH' || (e.key && e.key.toLowerCase() === 'h'))) {
+    e.preventDefault();
+    ui.showAlwaysPresent = !ui.showAlwaysPresent;
+    render();
+  }
+});
 document.addEventListener('click', e => {
   const g = e.target.closest('[data-go]'); if (g) return go(g.dataset.go, g.dataset.home === '1');
   const tb = e.target.closest('[data-tab]'); if (tb) return go(TABS[tb.dataset.tab].pages[0][0]);
@@ -777,7 +799,7 @@ document.addEventListener('dragend', () => {
   setTimeout(() => {
     const sp = $('#splash');
     if (sp) { sp.classList.add('out'); setTimeout(() => sp.remove(), 600); }
-  }, 3400);
-  setTimeout(() => syncAll(false), 3600);
+  }, 3650);
+  setTimeout(() => syncAll(false), 3900);
 })();
 })();

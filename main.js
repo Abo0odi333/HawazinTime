@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell, Tray, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, Tray, nativeImage, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -109,6 +109,22 @@ ipcMain.handle('app:openBackupsDir', () => {
   shell.openPath(bdir);
   return bdir;
 });
+function showDesktopNotif(title, body) {
+  try {
+    const db = readDbFile();
+    if (db && db.settings && db.settings.desktopNotif === false) return false;
+    if (!Notification.isSupported()) return false;
+    new Notification({ title: title || 'HawazinTime', body: body || '', icon: path.join(__dirname, 'assets', 'icon.png') }).show();
+    return true;
+  } catch { return false; }
+}
+function appendActivityLog(db, type, text) {
+  if (!db) return;
+  if (!Array.isArray(db.logs)) db.logs = [];
+  db.logs.unshift({ ts: Date.now(), type: type || 'sys', text: String(text || '') });
+  if (db.logs.length > 250) db.logs.length = 250;
+}
+ipcMain.handle('app:notify', (_e, { title, body }) => showDesktopNotif(title, body));
 ipcMain.handle('app:getAutoLaunch', () => {
   try { return !!app.getLoginItemSettings().openAtLogin; } catch { return false; }
 });
@@ -488,6 +504,8 @@ async function handleTgUpdate(token, upd) {
     if (data === 'rep:summary') {
       await tgCall(token, 'answerCallbackQuery', { callback_query_id: cq.id });
       await tgCall(token, 'sendMessage', { chat_id: chatId, text: buildTodaySummaryText(db) });
+      appendActivityLog(db, 'tg', `تيليجرام: طلب ${cq.from && cq.from.first_name || chatId} ملخص اليوم`);
+      writeDbFile(db); if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
       return;
     }
     if (data === 'rep:monthly') {
@@ -495,6 +513,8 @@ async function handleTgUpdate(token, upd) {
       const res = await buildMonthlyXlsxBuffer(db);
       if (res.empty) await tgCall(token, 'sendMessage', { chat_id: chatId, text: `ℹ️ لا توجد بيانات للشهر (${res.month}).` });
       else await tgSendDoc(token, chatId, res.file, res.buffer, `📅 التقرير الشهري — ${res.month} (${res.count} طالب)`);
+      appendActivityLog(db, 'tg', `تيليجرام: طلب ${cq.from && cq.from.first_name || chatId} التقرير الشهري`);
+      writeDbFile(db); if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
       return;
     }
     if (data.startsWith('rep:')) {
@@ -506,6 +526,8 @@ async function handleTgUpdate(token, upd) {
       } else {
         await tgSendDoc(token, chatId, res.meta.file, res.buffer, `📄 ${res.meta.title} — ${res.today} (${res.count} طالب)`);
       }
+      appendActivityLog(db, 'tg', `تيليجرام: طلب ${cq.from && cq.from.first_name || chatId} ${res.meta.title}`);
+      writeDbFile(db); if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
     }
     return;
   }
@@ -524,7 +546,9 @@ async function handleTgUpdate(token, upd) {
       if (!db.settings.telegram) db.settings.telegram = Object.assign({}, DEFAULT_TG);
       if (!Array.isArray(db.settings.telegram.whitelist)) db.settings.telegram.whitelist = [];
       db.settings.telegram.whitelist.push({ id: chatId, name: fullName, username: from.username || '', addedAt: Date.now() });
+      appendActivityLog(db, 'tg', `تيليجرام: انضمام ${fullName} إلى القائمة البيضاء`);
       writeDbFile(db);
+      showDesktopNotif('بوت التيليجرام — HawazinTime', `انضم ${fullName} إلى القائمة البيضاء`);
       if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
       await tgCall(token, 'sendMessage', { chat_id: chatId, text: '✅ تم وضعك في القائمة البيضاء بنجاح!\n\nالأوامر المتاحة:\n• «الحضور» — ملفات تقارير اليوم\n• «ملخص» — ملخص سريع بالأرقام\n• «تقرير شهري» — ملف Excel الشهري\n• «طالب الاسم» — البحث عن حالة طالب' });
     } else if (tgState.awaitingPass.has(chatId)) {

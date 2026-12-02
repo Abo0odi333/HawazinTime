@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, Menu, shell, Tray, nativeImage, Not
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const http = require('http');
 const { spawn } = require('child_process');
 const ZKLib = require('node-zklib');
 const Logic = require('./renderer/logic.js');
@@ -187,10 +188,14 @@ ipcMain.handle('file:openPhoto', async () => {
   } catch { return null; }
 });
 
-// محاولة رفع صورة الطالب لأجهزة البصمة (للأجهزة الداعمة لرفع الصور عبر المنفذ 4370)
+// محاولة رفع صورة الطالب لأجهزة البصمة (ADMS + المنفذ 4370)
 ipcMain.handle('device:pushUserPhoto', async (_e, { devices, userId, dataUrl }) => {
   if (!userId || !dataUrl || !dataUrl.includes(',')) return { ok: false, okCount: 0 };
-  const jpg = Buffer.from(dataUrl.split(',')[1], 'base64');
+  const b64 = dataUrl.split(',')[1];
+  const jpg = Buffer.from(b64, 'base64');
+  // 1) Queue to all ADMS devices immediately
+  queueAdmsAll(`DATA UPDATE USERPIC PIN=${userId}\tFileName=${userId}.jpg\tSize=${jpg.length}\tContent=${b64}`);
+  // 2) Best-effort TCP 4370 push
   const fname = Buffer.from(`${userId}.jpg\0`, 'ascii');
   const payload = Buffer.concat([fname, jpg]);
   const CMD_PREPARE_DATA = 1500, CMD_DATA = 1501, CMD_REFRESHDATA = 1013;
@@ -208,7 +213,7 @@ ipcMain.handle('device:pushUserPhoto', async (_e, { devices, userId, dataUrl }) 
     } catch {}
     finally { try { if (zk) await zk.disconnect(); } catch {} }
   }
-  return { ok: okCount > 0, okCount };
+  return { ok: true, okCount };
 });
 
 ipcMain.handle('file:openXlsx', async () => {
@@ -315,8 +320,13 @@ function encodeUserData72({ uid, role = 0, password = '', name = '', cardno = 0,
   return buf;
 }
 
-// رفع / تحديث الطلاب على أجهزة البصمة (مزامنة ثنائية الاتجاه)
+// رفع / تحديث الطلاب على أجهزة البصمة (مزامنة ثنائية الاتجاه: ADMS + TCP 4370)
 ipcMain.handle('device:pushUsers', async (_e, { devices, users }) => {
+  for (const st of (users || [])) {
+    const id = String(st.id);
+    const nm = String(st.name || id).replace(/[\t\r\n]/g, ' ');
+    queueAdmsAll(`DATA UPDATE USERINFO PIN=${id}\tName=${nm}\tPri=0\tPasswd=\tCard=${st.card || ''}\tGrp=1\tTZ=0000000100000000`);
+  }
   const CMD_USER_WRQ = 8, CMD_REFRESHDATA = 1013;
   let okCount = 0, failCount = 0;
   for (const dev of (devices || [])) {
@@ -352,8 +362,9 @@ ipcMain.handle('device:pushUsers', async (_e, { devices, users }) => {
   return { ok: okCount > 0, okCount, failCount };
 });
 
-// حذف طلاب من أجهزة البصمة
+// حذف طلاب من أجهزة البصمة (ADMS + TCP 4370)
 ipcMain.handle('device:deleteUsers', async (_e, { devices, userIds }) => {
+  for (const id of (userIds || [])) queueAdmsAll(`DATA DELETE USERINFO PIN=${String(id)}`);
   const CMD_DELETE_USER = 18, CMD_REFRESHDATA = 1013;
   const idSet = new Set((userIds || []).map(String));
   let okCount = 0, failCount = 0;
@@ -1005,12 +1016,289 @@ async function startTelegramBot() {
 ipcMain.handle('tg:restart', async () => { await startTelegramBot(); return { running: tgState.running, botUsername: tgState.botUsername, error: tgState.error }; });
 ipcMain.handle('tg:status', () => ({ running: tgState.running, botUsername: tgState.botUsername, error: tgState.error }));
 
+// ---------- سيرفر ADMS (ZKTeco iClock Push) المدمج للمزامنة التلقائية الشاملة ----------
+const admsState = { server: null, running: false, port: 8081, error: '', connectedSns: new Set(), syncedSns: new Set(), queues: new Map(), cmdSeq: 1 };
+
+function getLocalIps() {
+  const ips = [];
+  const nets = os.networkInterfaces();
+  for (const list of Object.values(nets)) {
+    for (const n of (list || [])) {
+      if (n.family === 'IPv4' && !n.internal) ips.push(n.address);
+    }
+  }
+  return ips.length ? ips : ['127.0.0.1'];
+}
+
+function queueAdmsCmd(sn, cmdBody) {
+  if (!sn || !cmdBody) return;
+  let q = admsState.queues.get(sn);
+  if (!q) admsState.queues.set(sn, q = []);
+  q.push(`C:${admsState.cmdSeq++}:${cmdBody}`);
+  if (q.length > 2000) q.splice(0, q.length - 2000);
+}
+
+function queueAdmsAll(cmdBody, excludeSn) {
+  const db = readDbFile();
+  const sns = new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))]);
+  for (const sn of sns) {
+    if (excludeSn && sn === excludeSn) continue;
+    queueAdmsCmd(sn, cmdBody);
+  }
+}
+
+function queueFullSyncToSn(sn, db) {
+  if (!sn || !db) return;
+  for (const s of (db.students || [])) {
+    const id = String(s.id);
+    const nm = String(s.name || id).replace(/[\t\r\n]/g, ' ');
+    queueAdmsCmd(sn, `DATA UPDATE USERINFO PIN=${id}\tName=${nm}\tPri=0\tPasswd=\tCard=${s.card || ''}\tGrp=1\tTZ=0000000100000000`);
+    if (s.photo && s.photo.includes(',')) {
+      const b64 = s.photo.split(',')[1];
+      const sz = Buffer.from(b64, 'base64').length;
+      queueAdmsCmd(sn, `DATA UPDATE USERPIC PIN=${id}\tFileName=${id}.jpg\tSize=${sz}\tContent=${b64}`);
+    }
+  }
+  const tpls = db.fpTemplates || {};
+  for (const tp of Object.values(tpls)) {
+    if (!tp || !tp.id || !tp.tmp) continue;
+    queueAdmsCmd(sn, `DATA UPDATE FINGERTMP PIN=${tp.id}\tFID=${tp.fid}\tSize=${tp.size || tp.tmp.length}\tValid=1\tTMP=${tp.tmp}`);
+  }
+}
+
+function parseKvLine(line) {
+  const out = {};
+  for (const part of line.split('\t')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) out[part.slice(0, idx).trim()] = part.slice(idx + 1).trim();
+  }
+  return out;
+}
+
+function touchAdmsDevice(db, sn, reqIp) {
+  if (!db || !sn) return null;
+  if (!Array.isArray(db.devices)) db.devices = [];
+  let dev = db.devices.find(d => d.sn === sn);
+  const ip = String(reqIp || '').replace(/^::ffff:/, '');
+  if (!dev) {
+    dev = { id: 'adms-' + sn, name: sn.slice(-4), ip: ip || '0.0.0.0', port: 4370, sn, area: 'ADMS', status: 'online', lastLogTs: 0, lastSync: Date.now(), userCount: 0, logCount: 0 };
+    db.devices.push(dev);
+    appendActivityLog(db, 'sync', `ADMS: اتصال جهاز بصمة جديد (${sn})`);
+  } else {
+    dev.status = 'online';
+    dev.lastSync = Date.now();
+    if (ip && ip !== '127.0.0.1' && dev.ip === '0.0.0.0') dev.ip = ip;
+  }
+  return dev;
+}
+
+function handleAdmsPostData(sn, table, rawBody, reqIp) {
+  const db = readDbFile();
+  if (!db) return;
+  const dev = touchAdmsDevice(db, sn, reqIp);
+  const lines = String(rawBody || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  let dirty = false, newPunches = 0;
+
+  if (table === 'ATTLOG') {
+    const punchKeys = new Set((db.punches || []).map(p => p[0] + '|' + p[1]));
+    const byId = new Map((db.students || []).map(s => [String(s.id), s]));
+    const defDept = db.departments && db.departments[0] ? db.departments[0].id : '';
+    for (const line of lines) {
+      const cols = line.split('\t');
+      if (cols.length < 2) continue;
+      const pin = String(cols[0]).trim();
+      const ts = new Date(cols[1].trim().replace(' ', 'T')).getTime();
+      if (!pin || !isFinite(ts)) continue;
+      const k = pin + '|' + ts;
+      if (punchKeys.has(k)) continue;
+      punchKeys.add(k);
+      if (!Array.isArray(db.punches)) db.punches = [];
+      db.punches.push([pin, ts, dev ? dev.id : sn]);
+      if (!byId.has(pin)) {
+        const ns = { id: pin, name: 'طالب ' + pin, dept: defDept, shift: '', fromDevice: true, onDevice: true };
+        db.students.push(ns); byId.set(pin, ns);
+      } else { byId.get(pin).onDevice = true; }
+      dirty = true; newPunches++;
+      if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('device:rtPunch', { deviceId: dev ? dev.id : sn, userId: pin, timeMs: ts });
+    }
+  } else if (table === 'OPERLOG' || table === 'USER' || table === 'USERINFO' || table === 'FINGERTMP' || table === 'USERPIC') {
+    const byId = new Map((db.students || []).map(s => [String(s.id), s]));
+    const defDept = db.departments && db.departments[0] ? db.departments[0].id : '';
+    if (!db.fpTemplates) db.fpTemplates = {};
+    for (const line of lines) {
+      if (line.startsWith('USER ') || line.startsWith('USERINFO ')) {
+        const kv = parseKvLine(line.replace(/^(USER|USERINFO)\s+/, ''));
+        const pin = kv.PIN;
+        if (!pin) continue;
+        const nm = kv.Name || '';
+        let st = byId.get(pin);
+        if (!st) {
+          st = { id: pin, name: nm || ('طالب ' + pin), dept: defDept, shift: '', card: Number(kv.Card || 0) || 0, fromDevice: true, onDevice: true };
+          db.students.push(st); byId.set(pin, st); dirty = true;
+        } else {
+          st.onDevice = true;
+          if (nm && st.fromDevice && st.name !== nm) { st.name = nm; dirty = true; }
+        }
+        queueAdmsAll(`DATA UPDATE USERINFO PIN=${pin}\tName=${st.name}\tPri=0\tPasswd=\tCard=${st.card || ''}\tGrp=1\tTZ=0000000100000000`, sn);
+      } else if (line.startsWith('FP ') || line.startsWith('FINGERTMP ')) {
+        const kv = parseKvLine(line.replace(/^(FP|FINGERTMP)\s+/, ''));
+        const pin = kv.PIN, fid = kv.FID || '0', tmp = kv.TMP || '';
+        if (!pin || !tmp) continue;
+        const key = pin + '|' + fid;
+        db.fpTemplates[key] = { id: pin, fid, size: Number(kv.Size || tmp.length), valid: 1, tmp };
+        const st = byId.get(pin);
+        if (st) {
+          st.onDevice = true;
+          st.fpCount = Object.values(db.fpTemplates).filter(x => x && String(x.id) === String(pin)).length;
+        }
+        dirty = true;
+        // Broadcast enrolled fingerprint automatically to ALL OTHER devices!
+        queueAdmsAll(`DATA UPDATE FINGERTMP PIN=${pin}\tFID=${fid}\tSize=${kv.Size || tmp.length}\tValid=1\tTMP=${tmp}`, sn);
+      } else if (line.startsWith('USERPIC ')) {
+        const kv = parseKvLine(line.replace(/^USERPIC\s+/, ''));
+        const pin = kv.PIN, content = kv.Content || '';
+        if (!pin || !content) continue;
+        const st = byId.get(pin);
+        if (st) { st.photo = 'data:image/jpeg;base64,' + content; dirty = true; }
+        queueAdmsAll(`DATA UPDATE USERPIC PIN=${pin}\tFileName=${pin}.jpg\tSize=${kv.Size || Buffer.from(content, 'base64').length}\tContent=${content}`, sn);
+      }
+    }
+  }
+
+  if (dirty) {
+    if (newPunches > 0) appendActivityLog(db, 'sync', `ADMS: استلام ${newPunches} بصمة فورية من الجهاز ${dev ? dev.name : sn}`);
+    writeDbFile(db);
+    if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
+  }
+}
+
+function stopAdmsServer() {
+  admsState.running = false;
+  if (admsState.server) { try { admsState.server.close(); } catch {} admsState.server = null; }
+}
+
+function startAdmsServer() {
+  stopAdmsServer();
+  const db = readDbFile();
+  const cfg = (db && db.settings && db.settings.adms) || { enabled: true, port: 8081 };
+  if (cfg.enabled === false) { admsState.error = ''; return; }
+  const port = Math.max(1024, Math.min(65535, Number(cfg.port) || 8081));
+  admsState.port = port;
+  admsState.error = '';
+
+  const srv = http.createServer((req, res) => {
+    try {
+      const u = new URL(req.url || '/', `http://localhost:${port}`);
+      const pathname = u.pathname.toLowerCase();
+      const sn = u.searchParams.get('SN') || '';
+      const table = (u.searchParams.get('table') || '').toUpperCase();
+      if (sn) admsState.connectedSns.add(sn);
+
+      if (pathname === '/iclock/cdata' && req.method === 'GET') {
+        const curDb = readDbFile();
+        if (curDb && sn) {
+          touchAdmsDevice(curDb, sn, req.socket.remoteAddress);
+          writeDbFile(curDb);
+          if (!admsState.syncedSns.has(sn)) {
+            admsState.syncedSns.add(sn);
+            queueFullSyncToSn(sn, curDb);
+          }
+          if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
+        }
+        const reply = [
+          `GET OPTION FROM: ${sn}`,
+          'ATTLOGStamp=0',
+          'OPERLOGStamp=0',
+          'ATTPHOTOStamp=0',
+          'ErrorDelay=30',
+          'Delay=5',
+          'TransTimes=00:00;14:05',
+          'TransInterval=1',
+          'TransFlag=TransData AttLog\tOpLog\tAttPhoto\tEnrollUser\tChgUser\tEnrollFP\tChgFP\tUserPic',
+          'Realtime=1',
+          'Encrypt=0'
+        ].join('\n') + '\n';
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end(reply);
+        return;
+      }
+
+      if (pathname === '/iclock/cdata' && req.method === 'POST') {
+        const chunks = [];
+        req.on('data', c => chunks.push(c));
+        req.on('end', () => {
+          try { handleAdmsPostData(sn, table, Buffer.concat(chunks).toString('utf8'), req.socket.remoteAddress); } catch {}
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          res.end('OK');
+        });
+        return;
+      }
+
+      if (pathname === '/iclock/getrequest' && req.method === 'GET') {
+        const q = admsState.queues.get(sn);
+        if (q && q.length) {
+          const batch = q.splice(0, 15).join('\n') + '\n';
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          res.end(batch);
+        } else {
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          res.end('OK');
+        }
+        return;
+      }
+
+      if (pathname === '/iclock/devicecmd' && req.method === 'POST') {
+        req.on('data', () => {});
+        req.on('end', () => {
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          res.end('OK');
+        });
+        return;
+      }
+
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('HawazinTime ADMS Server Running');
+    } catch {
+      try { res.writeHead(200); res.end('OK'); } catch {}
+    }
+  });
+
+  srv.on('error', err => {
+    admsState.running = false;
+    admsState.error = err.code === 'EADDRINUSE' ? `المنفذ ${port} مستخدم بالفعل` : errText(err);
+  });
+  srv.listen(port, '0.0.0.0', () => {
+    admsState.running = true;
+    admsState.error = '';
+  });
+  admsState.server = srv;
+}
+
+ipcMain.handle('adms:status', () => ({
+  running: admsState.running,
+  port: admsState.port,
+  ips: getLocalIps(),
+  connected: [...admsState.connectedSns],
+  error: admsState.error
+}));
+ipcMain.handle('adms:restart', () => {
+  startAdmsServer();
+  return { running: admsState.running, port: admsState.port, ips: getLocalIps(), connected: [...admsState.connectedSns], error: admsState.error };
+});
+ipcMain.handle('adms:syncAll', () => {
+  const db = readDbFile();
+  const sns = new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))]);
+  for (const sn of sns) queueFullSyncToSn(sn, db);
+  return { ok: true, count: sns.size };
+});
+
 app.whenReady().then(() => {
   createWindow();
   runDailyAutoBackup();
   setInterval(runDailyAutoBackup, 6 * 3600 * 1000);
+  startAdmsServer();
   startTelegramBot();
   setInterval(checkDailyAutoReport, 30000);
 });
-app.on('before-quit', () => { isQuitting = true; stopTelegramBot(); stopRealtimeAll(); });
+app.on('before-quit', () => { isQuitting = true; stopTelegramBot(); stopRealtimeAll(); stopAdmsServer(); });
 app.on('window-all-closed', () => { if (isQuitting) app.quit(); });

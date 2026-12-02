@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('api', {
   pushUsers: opts => ipcRenderer.invoke('device:pushUsers', opts),
   deleteUsers: opts => ipcRenderer.invoke('device:deleteUsers', opts),
   cloneFingerprints: opts => ipcRenderer.invoke('device:cloneFingerprints', opts),
+  syncAudit: opts => ipcRenderer.invoke('device:syncAudit', opts),
   syncDevicesTime: opts => ipcRenderer.invoke('device:syncTime', opts),
   restartDevice: opts => ipcRenderer.invoke('device:restart', opts),
   setRealtime: opts => ipcRenderer.invoke('device:realtime', opts),

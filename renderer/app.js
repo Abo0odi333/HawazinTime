@@ -91,8 +91,14 @@ function table(cols, rows, empty) {
 }
 function donut(parts, size = 150) {
   const total = parts.reduce((a, p) => a + p.v, 0), r = 56, C = 2 * Math.PI * r; let off = 0;
-  const segs = total ? parts.filter(p => p.v > 0).map(p => { const len = p.v / total * C; const s = `<circle r="${r}" cx="70" cy="70" fill="none" stroke="${p.c}" stroke-width="22" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-off}" transform="rotate(-90 70 70)"/>`; off += len; return s; }).join('') : `<circle r="${r}" cx="70" cy="70" fill="none" stroke="#E7DFF0" stroke-width="22"/>`;
-  return `<div class="donut"><svg width="${size}" height="${size}" viewBox="0 0 140 140">${segs}<text x="70" y="76" text-anchor="middle" font-size="22" font-weight="700" fill="#1E162B">${total}</text></svg><div class="leg">${parts.map(p => `<div><i style="background:${p.c}"></i>${p.l}: <b>${p.v}</b></div>`).join('')}</div></div>`;
+  const segs = total ? parts.map((p, i) => {
+    if (p.v <= 0) return '';
+    const len = p.v / total * C;
+    const pct = Math.round((p.v / total) * 1000) / 10;
+    const s = `<circle class="d-seg" data-idx="${i}" data-lbl="${esc(p.l)}" data-val="${p.v}" data-col="${p.c}" data-tip="${esc(p.l)}: ${p.v} (${pct}%)" r="${r}" cx="70" cy="70" fill="none" stroke="${p.c}" stroke-width="22" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-off}" transform="rotate(-90 70 70)"/>`;
+    off += len; return s;
+  }).join('') : `<circle r="${r}" cx="70" cy="70" fill="none" stroke="#E7DFF0" stroke-width="22"/>`;
+  return `<div class="donut" data-total="${total}"><svg width="${size}" height="${size}" viewBox="0 0 140 140">${segs}<text class="d-num" x="70" y="72" text-anchor="middle" font-size="22" font-weight="700" fill="#1E162B">${total}</text><text class="d-sub" x="70" y="89" text-anchor="middle" font-size="11" fill="#6E5F82">الإجمالي</text></svg><div class="leg">${parts.map((p, i) => { const pct = total ? Math.round((p.v / total) * 1000) / 10 : 0; return `<div class="leg-i" data-idx="${i}" data-lbl="${esc(p.l)}" data-val="${p.v}" data-col="${p.c}" data-tip="${esc(p.l)}: ${p.v} (${pct}%)"><i style="background:${p.c}"></i>${p.l}: <b>${p.v}</b></div>`; }).join('')}</div></div>`;
 }
 function head(title, sub, actions) { return `<div class="page-h"><div><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div><div class="bar" style="margin:0">${actions || ''}</div></div>`; }
 function deptOptions(sel, all) { return (all ? `<option value="">كل الأقسام</option>` : '') + db.departments.map(d => `<option value="${d.id}" ${d.id === sel ? 'selected' : ''}>${esc(d.name)}</option>`).join(''); }
@@ -117,24 +123,24 @@ PAGES.dashboard = () => {
   const t = todayStr();
   const rows = L.buildReport(db, t, t, {}); const sm = L.summarize(rows);
   const on = db.devices.filter(d => d.status === 'online').length, off = db.devices.length - on;
-  const dept = db.departments.map(d => { const r = rows.filter(x => x.dept === d.name); const p = r.length ? Math.round((r.filter(x => x.status === 'present' || x.status === 'late').length / r.length) * 1000) / 10 : 0; return { n: d.name, p }; });
+  const dept = db.departments.map(d => { const r = rows.filter(x => x.dept === d.name); const cnt = r.filter(x => x.status === 'present' || x.status === 'late').length; const p = r.length ? Math.round((cnt / r.length) * 1000) / 10 : 0; return { n: d.name, p, cnt, tot: r.length }; });
   const mx = Math.max(1, ...dept.map(d => d.p));
   const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => { const s = db.students.find(x => String(x.id) === p[0]); const dv = db.devices.find(d => d.id === p[2]); return `<div class="fi"><div class="av">${esc((s ? s.name : p[0]).trim().charAt(0))}</div><div>${esc(s ? s.name : p[0])}<small>${p[0]} — جهاز ${esc(dv ? dv.name : '-')}</small></div><div class="t">${L.hm(p[1])}<small>${L.dayKey(p[1])}</small></div></div>`; }).join('');
   const lst = (st, title) => { const r = rows.filter(x => x.status === st).slice(0, 8); return `<div class="card pad"><h3>${title} <span class="tag">${rows.filter(x => x.status === st).length}</span></h3>${r.length ? r.map(x => `<div class="fi"><div class="av">${esc(x.name.charAt(0))}</div><div>${esc(x.name)}<small>${x.id}</small></div><div class="t">${st === 'late' ? L.fmtMin(x.lateMin) : ''}</div></div>`).join('') : '<div class="empty">لا يوجد</div>'}<div class="note"><button class="link" data-go="${st === 'late' ? 'late' : 'absent'}">عرض التقرير الكامل</button></div></div>`; };
   return head('لوحة المعلومات', 'اليوم — ' + DAYS[new Date().getDay()] + ' ' + t) +
     `<div class="grid g4" style="grid-template-columns:repeat(${ab ? 4 : 3},1fr)">
       <div class="card stat"><div><b>${db.students.length}</b><span>إجمالي الطلاب</span></div></div>
-      <div class="card stat"><div><b>${sm.present + sm.late}</b><span>حضروا اليوم</span></div></div>
+      <div class="card stat green"><div><b>${sm.present + sm.late}</b><span>حضروا اليوم</span></div></div>
       <div class="card stat amb"><div><b>${sm.late}</b><span>متأخرون</span></div></div>
       ${ab ? `<div class="card stat red"><div><b>${sm.absent}</b><span>غائبون</span></div></div>` : ''}
     </div>
     <div class="grid g3" style="margin-top:18px">
       <div class="card pad"><h3>آخر البصمات</h3><div class="feed">${feed || '<div class="empty">لا توجد بصمات بعد. اضغط «مزامنة الأجهزة».</div>'}</div></div>
-      <div class="card pad"><h3>حالة الأجهزة</h3>${donut([{ l: 'متصل', v: on, c: '#7600C9' }, { l: 'غير متصل', v: off, c: '#e5484d' }])}</div>
-      <div class="card pad"><h3>حضور اليوم</h3>${donut([{ l: 'في الوقت', v: sm.present, c: '#7600C9' }, { l: 'متأخر', v: sm.late, c: '#f2a516' }, ...(ab ? [{ l: 'غائب', v: sm.absent, c: '#e5484d' }] : [])])}</div>
+      <div class="card pad"><h3>حالة الأجهزة</h3>${donut([{ l: 'متصل', v: on, c: '#16A34A' }, { l: 'غير متصل', v: off, c: '#E5484D' }])}</div>
+      <div class="card pad"><h3>حضور اليوم</h3>${donut([{ l: 'في الوقت', v: sm.present, c: '#16A34A' }, { l: 'متأخر', v: sm.late, c: '#F2A516' }, ...(ab ? [{ l: 'غائب', v: sm.absent, c: '#E5484D' }] : [])])}</div>
     </div>
     <div class="grid g3" style="margin-top:18px">
-      <div class="card pad"><h3>نسبة الحضور حسب القسم</h3><div class="bars">${dept.map(d => `<div style="height:${d.p / mx * 100}%"><span>${d.p}%</span></div>`).join('')}</div><div class="bl">${dept.map(d => `<span>${esc(d.n)}</span>`).join('')}</div></div>
+      <div class="card pad"><h3>نسبة الحضور حسب القسم</h3><div class="bars">${dept.map(d => `<div class="bar-i" data-col="#16A34A" data-tip="${esc(d.n)} — نسبة الحضور: ${d.p}% (${d.cnt} من ${d.tot})" style="height:${d.p / mx * 100}%"><span>${d.p}%</span></div>`).join('')}</div><div class="bl">${dept.map(d => `<span>${esc(d.n)}</span>`).join('')}</div></div>
       ${lst('late', 'المتأخرون اليوم')}${ab ? lst('absent', 'الغائبون اليوم') : ''}
     </div>`;
 };
@@ -195,7 +201,7 @@ function reportPage(kind) {
     `<div class="bar">${kind === 'daily' ? `<input type="date" data-f="rfrom" value="${from}">` : `<label>من</label><input type="date" data-f="rfrom" value="${from}"><label>إلى</label><input type="date" data-f="rto" value="${to}">`}
       ${kind === 'daily' ? `<select data-f="rst"><option value="">كل الحالات</option>${['present', 'late', ...(ab ? ['absent'] : [])].map(k => `<option value="${k}" ${st === k ? 'selected' : ''}>${STATUS[k]}</option>`).join('')}</select>` : ''}
       <select data-f="rd">${deptOptions(dp, true)}</select><input data-f="rq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"></div>
-    <div class="grid g4" style="margin-bottom:14px;grid-template-columns:repeat(${ab ? 4 : 3},1fr)"><div class="card stat"><div><b>${sm.present}</b><span>حضور في الوقت</span></div></div><div class="card stat amb"><div><b>${sm.late}</b><span>تأخير</span></div></div>${ab ? `<div class="card stat red"><div><b>${sm.absent}</b><span>غياب</span></div></div>` : ''}<div class="card stat blue"><div><b>${sm.early}</b><span>خروج مبكر</span></div></div></div>
+    <div class="grid g4" style="margin-bottom:14px;grid-template-columns:repeat(${ab ? 4 : 3},1fr)"><div class="card stat green"><div><b>${sm.present}</b><span>حضور في الوقت</span></div></div><div class="card stat amb"><div><b>${sm.late}</b><span>تأخير</span></div></div>${ab ? `<div class="card stat red"><div><b>${sm.absent}</b><span>غياب</span></div></div>` : ''}<div class="card stat blue"><div><b>${sm.early}</b><span>خروج مبكر</span></div></div></div>
     <div class="card">${table([{ h: 'التاريخ' }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الدخول', n: 1 }, { h: 'الخروج', n: 1 }, { h: 'التأخير', n: 1 }, { h: 'الخروج المبكر', n: 1 }, { h: 'الحالة' }],
       shown.map(r => `<tr><td>${r.date} <small style="color:#6b7280">${DAYS[L.parseDay(r.date).getDay()]}</small></td><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td class="num" dir="ltr">${r.first ? L.hm(r.first) : '-'}</td><td class="num" dir="ltr">${r.last ? L.hm(r.last) : '-'}</td><td class="num">${r.lateMin ? L.fmtMin(r.lateMin) : '-'}</td><td class="num">${r.earlyMin ? L.fmtMin(r.earlyMin) : '-'}</td><td>${statusBadge(r.status)}</td></tr>`), 'لا توجد نتائج')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
 }
@@ -264,13 +270,16 @@ PAGES.updates = () => {
 };
 
 // ---------- العرض ----------
+let lastPage = '';
 function render() {
   if (!db) return;
   if (ui.page === 'absent' && db.settings.absenceEnabled === false) { ui.page = 'daily'; ui.tab = 'att'; }
   const act = document.activeElement; const fk = act && act.dataset && act.dataset.f; const caret = act && act.selectionStart;
   $('#tabs').innerHTML = Object.entries(TABS).map(([k, t]) => `<button class="tab ${k === ui.tab ? 'on' : ''}" data-tab="${k}">${t.name}</button>`).join('');
   $('#side').innerHTML = `<h4>${TABS[ui.tab].name}</h4>` + TABS[ui.tab].pages.filter(p => p[0] !== 'absent' || db.settings.absenceEnabled !== false).map(p => `<button class="nav ${p[0] === ui.page ? 'on' : ''}" data-go="${p[0]}">${p[2]}</button>`).join('');
-  $('#main').innerHTML = PAGES[ui.page]();
+  const mainEl = $('#main');
+  mainEl.innerHTML = PAGES[ui.page]();
+  if (ui.page !== lastPage) { lastPage = ui.page; mainEl.classList.remove('page-in'); void mainEl.offsetWidth; mainEl.classList.add('page-in'); }
   if (ui.page === 'settings') window.api.dataDir().then(d => { const e = $('#ddir'); if (e) e.textContent = d; });
   if (fk) { const e = document.querySelector(`[data-f="${fk}"]`); if (e) { e.focus(); try { e.setSelectionRange(caret, caret); } catch {} } }
 }
@@ -392,6 +401,52 @@ document.addEventListener('change', e => {
   if (t.dataset && t.dataset.sel !== undefined) { t.checked ? ui.sel.add(t.dataset.sel) : ui.sel.delete(t.dataset.sel); return render(); }
   if (t.hasAttribute && t.hasAttribute('data-selall')) { ui.filt.forEach(i => t.checked ? ui.sel.add(i) : ui.sel.delete(i)); return render(); }
   onField(e);
+});
+
+// ---------- تفاعل الإحصائيات (Tooltip + Donut) ----------
+const tipEl = document.createElement('div');
+tipEl.className = 'chart-tip';
+tipEl.hidden = true;
+document.body.appendChild(tipEl);
+
+function resetDonut(d) {
+  if (!d) return;
+  d.classList.remove('dim');
+  d.querySelectorAll('.hi').forEach(x => x.classList.remove('hi'));
+  const num = d.querySelector('.d-num'), sub = d.querySelector('.d-sub');
+  if (num) { num.textContent = d.dataset.total || '0'; num.setAttribute('fill', '#1E162B'); }
+  if (sub) sub.textContent = 'الإجمالي';
+}
+document.addEventListener('mouseover', e => {
+  const el = e.target.closest('[data-tip]');
+  if (!el) return;
+  const col = el.dataset.col || '#7600C9';
+  tipEl.innerHTML = `<i style="background:${col}"></i><span>${esc(el.dataset.tip)}</span>`;
+  tipEl.hidden = false;
+  const d = el.closest('.donut');
+  if (d && el.dataset.idx !== undefined) {
+    d.classList.add('dim');
+    d.querySelectorAll('.hi').forEach(x => x.classList.remove('hi'));
+    d.querySelectorAll(`[data-idx="${el.dataset.idx}"]`).forEach(x => x.classList.add('hi'));
+    const num = d.querySelector('.d-num'), sub = d.querySelector('.d-sub');
+    if (num) { num.textContent = el.dataset.val; num.setAttribute('fill', col); }
+    if (sub) sub.textContent = el.dataset.lbl;
+  }
+});
+document.addEventListener('mousemove', e => {
+  if (tipEl.hidden) return;
+  const x = Math.min(window.innerWidth - tipEl.offsetWidth - 12, e.clientX + 14);
+  const y = Math.max(12, e.clientY - tipEl.offsetHeight - 12);
+  tipEl.style.left = x + 'px';
+  tipEl.style.top = y + 'px';
+});
+document.addEventListener('mouseout', e => {
+  const el = e.target.closest('[data-tip]');
+  if (!el) return;
+  if (e.relatedTarget && el.contains(e.relatedTarget)) return;
+  tipEl.hidden = true;
+  const d = el.closest('.donut');
+  if (d && (!e.relatedTarget || !d.contains(e.relatedTarget) || !e.relatedTarget.closest('[data-tip]'))) resetDonut(d);
 });
 
 // ---------- تشغيل ----------

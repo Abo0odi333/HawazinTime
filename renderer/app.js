@@ -773,6 +773,10 @@ document.addEventListener('dragend', () => {
     $('#clock').textContent = `${L.dayKey(d.getTime())}  ${L.pad(h12)}:${L.pad(d.getMinutes())}:${L.pad(d.getSeconds())} ${ampm}`;
   };
   tick(); setInterval(tick, 1000);
-  setTimeout(() => syncAll(false), 1500);
+  setTimeout(() => {
+    const sp = $('#splash');
+    if (sp) { sp.classList.add('out'); setTimeout(() => sp.remove(), 500); }
+  }, 2150);
+  setTimeout(() => syncAll(false), 2400);
 })();
 })();

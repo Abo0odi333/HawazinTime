@@ -8,7 +8,23 @@ const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربع�
 const STATUS = { present: 'حاضر', late: 'متأخر', absent: 'غائب', pending: 'لم يبدأ الدوام' };
 
 let db = null, keys = new Set(), saveT = null, syncing = false;
-const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 200, sel: new Set(), filt: [], editDash: false, editSide: false, showAlwaysPresent: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
+const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 200, sel: new Set(), filt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
+
+const DEFAULT_TG = {
+  enabled: true,
+  password: 'HA20ZN30',
+  token: '9054534536:AAG0HQ0gqwVaEZukWPDlQqoNOIneJxSUzYs',
+  whitelist: []
+};
+function getTg() {
+  if (!db.settings.telegram) db.settings.telegram = Object.assign({}, DEFAULT_TG, { whitelist: [] });
+  const t = db.settings.telegram;
+  if (t.enabled === undefined) t.enabled = true;
+  if (t.password === undefined) t.password = DEFAULT_TG.password;
+  if (t.token === undefined) t.token = DEFAULT_TG.token;
+  if (!Array.isArray(t.whitelist)) t.whitelist = [];
+  return t;
+}
 
 const DEFAULT_DASH = [
   { id: 'kpiTotal', title: 'إجمالي الطلاب', x: 76, y: 0, w: 24, h: 96, visible: true },
@@ -71,6 +87,36 @@ const DASH_PRESETS = {
       { id: 'lateList', title: 'المتأخرون اليوم', x: 33.8, y: 738, w: 32.4, h: 300, visible: false },
       { id: 'absentList', title: 'الغائبون اليوم', x: 0, y: 738, w: 32.4, h: 300, visible: false }
     ]
+  },
+  sideKpi1: {
+    label: 'عمودي 1',
+    items: [
+      { id: 'kpiTotal', title: 'إجمالي الطلاب', x: 76, y: 0, w: 24, h: 88, visible: true },
+      { id: 'kpiPresent', title: 'حضروا اليوم', x: 76, y: 102, w: 24, h: 88, visible: true },
+      { id: 'kpiLate', title: 'متأخرون', x: 76, y: 204, w: 24, h: 88, visible: true },
+      { id: 'kpiAbsent', title: 'غائبون', x: 76, y: 306, w: 24, h: 88, visible: true },
+      { id: 'today', title: 'حضور اليوم', x: 28, y: 0, w: 46.5, h: 394, visible: true },
+      { id: 'dept', title: 'نسبة الحضور حسب القسم', x: 0, y: 0, w: 26.5, h: 394, visible: true },
+      { id: 'devices', title: 'حالة الأجهزة', x: 67.5, y: 410, w: 32.5, h: 270, visible: true },
+      { id: 'feed', title: 'آخر البصمات', x: 33.8, y: 410, w: 32.4, h: 270, visible: true },
+      { id: 'absentList', title: 'الغائبون اليوم', x: 0, y: 410, w: 32.5, h: 270, visible: true },
+      { id: 'lateList', title: 'المتأخرون اليوم', x: 33.8, y: 696, w: 32.4, h: 270, visible: false }
+    ]
+  },
+  sideKpi2: {
+    label: 'عمودي 2',
+    items: [
+      { id: 'kpiTotal', title: 'إجمالي الطلاب', x: 76, y: 0, w: 24, h: 88, visible: true },
+      { id: 'kpiLate', title: 'متأخرون', x: 76, y: 102, w: 24, h: 88, visible: true },
+      { id: 'kpiAbsent', title: 'غائبون', x: 76, y: 204, w: 24, h: 88, visible: true },
+      { id: 'kpiPresent', title: 'حضروا اليوم', x: 76, y: 306, w: 24, h: 88, visible: true },
+      { id: 'today', title: 'حضور اليوم', x: 47.5, y: 0, w: 27, h: 394, visible: true },
+      { id: 'devices', title: 'حالة الأجهزة', x: 19, y: 0, w: 27, h: 394, visible: true },
+      { id: 'dept', title: 'نسبة الحضور حسب القسم', x: 0, y: 0, w: 17.5, h: 394, visible: true },
+      { id: 'feed', title: 'آخر البصمات', x: 67.5, y: 410, w: 32.5, h: 280, visible: true },
+      { id: 'lateList', title: 'المتأخرون اليوم', x: 33.8, y: 410, w: 32.4, h: 280, visible: true },
+      { id: 'absentList', title: 'الغائبون اليوم', x: 0, y: 410, w: 32.5, h: 280, visible: true }
+    ]
   }
 };
 function getDashLayout() {
@@ -88,7 +134,7 @@ const TABS = {
   devices: { name: 'الأجهزة', pages: [['devices', '', 'الأجهزة'], ['punches', '', 'سجلات البصمات']] },
   students: { name: 'الطلاب', pages: [['students', '', 'الطلاب'], ['departments', '', 'الأقسام']] },
   att: { name: 'الحضور والانصراف', pages: [['shifts', '', 'الورديات ووقت التأخير'], ['daily', '', 'التقرير اليومي'], ['absent', '', 'تقرير الغياب'], ['late', '', 'تقرير التأخير'], ['monthly', '', 'التقرير الشهري']] },
-  system: { name: 'النظام', pages: [['settings', '', 'الإعدادات'], ['appearance', '', 'المظهر'], ['backup', '', 'النسخ الاحتياطي'], ['updates', '', 'التحديث']] }
+  system: { name: 'النظام', pages: [['settings', '', 'الإعدادات'], ['appearance', '', 'المظهر'], ['telegram', '', 'بوت التيليجرام'], ['backup', '', 'النسخ الاحتياطي'], ['updates', '', 'التحديث']] }
 };
 const ALL_PAGES = Object.values(TABS).flatMap(t => t.pages);
 const pageMeta = id => ALL_PAGES.find(p => p[0] === id);
@@ -262,7 +308,7 @@ PAGES.dashboard = () => {
     editHint + presetsBar + restoreBar + `<div class="dash-canvas ${ui.editDash ? 'editing' : ''}" style="min-height:${canvasH}px">${cardsHtml}</div>`;
 };
 
-PAGES.devices = () => head('الأجهزة', 'أضف الجهاز بعنوان IP ثم اضغط سحب البيانات', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn ghost" data-act="syncAll">مزامنة الكل</button>`) +
+PAGES.devices = () => head('الأجهزة', 'أضف الجهاز بعنوان IP ثم اضغط سحب البيانات', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn ghost" data-act="syncAll" id="syncBtn" ${syncing ? 'disabled' : ''}>${syncing ? 'جاري المزامنة...' : 'مزامنة الأجهزة'}</button>`) +
   `<div class="card">${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'المنطقة' }, { h: 'عنوان IP' }, { h: 'المنفذ', n: 1 }, { h: 'الحالة' }, { h: 'آخر مزامنة' }, { h: 'الطلاب', n: 1 }, { h: 'البصمات', n: 1 }, { h: '' }],
     db.devices.map(d => `<tr><td><b>${esc(d.name)}</b></td><td>${esc(d.sn || '-')}</td><td>${esc(d.area || '-')}</td><td dir="ltr" style="text-align:right">${esc(d.ip)}</td><td class="num">${d.port}</td><td><span class="badge b-${d.status === 'online' ? 'online' : d.status === 'offline' ? 'offline' : 'pending'}" title="${esc(d.error || '')}">${d.status === 'online' ? 'متصل' : d.status === 'offline' ? 'غير متصل' : 'لم يتم الاتصال'}</span></td><td>${d.lastSync ? L.dayKey(d.lastSync) + ' ' + L.hm(d.lastSync) : '-'}</td><td class="num">${d.userCount || 0}</td><td class="num">${d.logCount || 0}</td><td><button class="btn sm ghost" data-act="testDevice" data-id="${d.id}">اختبار</button> <button class="btn sm" data-act="pullDevice" data-id="${d.id}">سحب البيانات</button> <button class="btn sm ghost" data-act="editDevice" data-id="${d.id}" title="تعديل">تعديل</button><button class="btn sm danger" data-act="delDevice" data-id="${d.id}" title="حذف">حذف</button></td></tr>`), 'لا توجد أجهزة')}</div>
   <p class="note">يتصل البرنامج بالجهاز مباشرة عبر الشبكة (المنفذ الافتراضي 4370). تأكد أن الجهاز والكمبيوتر على نفس الشبكة.</p>`;
@@ -341,6 +387,13 @@ PAGES.settings = () => { const s = db.settings; return head('الإعدادات'
   <div class="fld"><label>الإجازات الرسمية (تاريخ في كل سطر بصيغة 2026-12-25)</label><textarea data-set="hol" rows="3">${esc(s.holidays.join('\n'))}</textarea></div>
   <div class="fld"><label>المزامنة التلقائية مع الأجهزة</label><select data-set="auto">${[[0, 'متوقفة'], [30, 'كل 30 ثانية'], [60, 'كل دقيقة'], [300, 'كل 5 دقائق']].map(([v, l]) => `<option value="${v}" ${s.autoSyncSec === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
   <div class="fld"><label>ترميز أسماء الطلاب القادمة من الجهاز (غيّره إذا ظهرت الأسماء مشوهة ثم اضغط «سحب الطلاب»)</label><select data-set="enc">${[['auto','تلقائي'],['windows-1256','Windows-1256 (عربي)'],['utf-8','UTF-8'],['utf-16le','UTF-16'],['iso-8859-6','ISO-8859-6']].map(([v,l])=>`<option value="${v}" ${(s.nameEnc||'auto')===v?'selected':''}>${l}</option>`).join('')}</select></div>
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:16px">
+    <div>
+      <div style="font-weight:700">التشغيل التلقائي مع الجهاز</div>
+      <div class="note" style="margin:2px 0 0">عند التفعيل يبدأ HawazinTime تلقائياً بمجرد تشغيل ويندوز.</div>
+    </div>
+    <label class="switch"><input type="checkbox" data-act="toggleAutoLaunch" ${ui.autoLaunch ? 'checked' : ''}><span></span></label>
+  </div>
   <div><button class="btn" data-act="saveSettings">حفظ الإعدادات</button></div>
   <div class="note">مجلد البيانات: <span id="ddir" dir="ltr"></span></div></div>`; };
 
@@ -374,6 +427,46 @@ PAGES.appearance = () => {
     </div>
     <hr style="border:0;border-top:1px solid var(--line);width:100%;margin:0">
     <div><button class="btn ghost" data-act="resetTheme">استعادة المظهر الافتراضي</button></div>
+  </div>`;
+};
+
+PAGES.telegram = () => {
+  const tg = getTg();
+  const on = tg.enabled !== false;
+  const st = ui.tgSt;
+  const stBadge = !on ? `<span class="badge b-pending">متوقف</span>`
+    : st && st.running ? `<span class="badge b-online">يعمل${st.botUsername ? ' (@' + esc(st.botUsername) + ')' : ''}</span>`
+    : st && st.error ? `<span class="badge b-offline">${esc(st.error)}</span>`
+    : `<span class="badge b-pending">جاري الاتصال...</span>`;
+  return head('بوت التيليجرام', 'استقبال طلبات التقارير وإرسال ملفات Excel تلقائياً عبر تيليجرام') + `<div class="card pad" style="max-width:780px;display:grid;gap:20px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:16px">
+      <div>
+        <div style="font-weight:700;display:flex;align-items:center;gap:10px">تفعيل بوت التيليجرام ${stBadge}</div>
+        <div class="note" style="margin:2px 0 0">${on ? 'البوت يعمل تلقائياً مع تشغيل التطبيق.' : 'البوت متوقف — فعّله لتعديل الإعدادات وتشغيله.'}</div>
+      </div>
+      <label class="switch"><input type="checkbox" data-act="toggleTg" ${on ? 'checked' : ''}><span></span></label>
+    </div>
+    <div class="${on ? '' : 'tg-disabled'}" style="display:grid;gap:18px">
+      <div class="fld"><label>كلمة مرور البوت</label><input data-tg="pass" value="${esc(tg.password)}" dir="ltr" style="text-align:right"></div>
+      <div class="fld"><label>توكن البوت (Bot Token)</label><input data-tg="token" value="${esc(tg.token)}" dir="ltr" style="text-align:right"></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn" data-act="saveTg">حفظ إعدادات البوت</button>
+        <button class="btn ghost" data-act="resetTg">استعادة الإعدادات الافتراضية</button>
+      </div>
+      <hr style="border:0;border-top:1px solid var(--line);width:100%;margin:0">
+      <div style="display:grid;gap:10px">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <b>القائمة البيضاء (${tg.whitelist.length})</b>
+          <div style="display:flex;gap:8px">
+            <button class="btn sm ghost" data-act="addTgUser">+ إضافة معرّف يدوياً</button>
+            ${tg.whitelist.length ? `<button class="btn sm danger" data-act="clearTgWhite">مسح القائمة</button>` : ''}
+          </div>
+        </div>
+        ${tg.whitelist.length
+          ? `<div class="card">${table([{ h: 'الاسم' }, { h: 'المعرّف (Chat ID)' }, { h: 'اسم المستخدم' }, { h: '' }], tg.whitelist.map(u => `<tr><td><b>${esc(u.name || '-')}</b></td><td dir="ltr" style="text-align:right">${esc(u.id)}</td><td dir="ltr" style="text-align:right">${u.username ? '@' + esc(u.username) : '-'}</td><td><button class="btn sm danger" data-act="delTgUser" data-uid="${esc(u.id)}">إزالة</button></td></tr>`))}</div>`
+          : `<div class="note">لا يوجد مستخدمون في القائمة البيضاء بعد. أي شخص يرسل كلمة المرور الصحيحة للبوت يُضاف هنا تلقائياً.</div>`}
+      </div>
+    </div>
   </div>`;
 };
 
@@ -448,7 +541,13 @@ function render() {
   const mainEl = $('#main');
   mainEl.innerHTML = PAGES[ui.page]();
   if (ui.page !== lastPage) { lastPage = ui.page; mainEl.classList.remove('page-in'); void mainEl.offsetWidth; mainEl.classList.add('page-in'); }
-  if (ui.page === 'settings') window.api.dataDir().then(d => { const e = $('#ddir'); if (e) e.textContent = d; });
+  if (ui.page === 'settings') {
+    window.api.dataDir().then(d => { const e = $('#ddir'); if (e) e.textContent = d; });
+    window.api.getAutoLaunch().then(v => { if (ui.autoLaunch !== v) { ui.autoLaunch = v; render(); } });
+  }
+  if (ui.page === 'telegram') {
+    window.api.tgStatus().then(st => { if (JSON.stringify(ui.tgSt) !== JSON.stringify(st)) { ui.tgSt = st; render(); } });
+  }
   if (fk) { const e = document.querySelector(`[data-f="${fk}"]`); if (e) { e.focus(); try { e.setSelectionRange(caret, caret); } catch {} } }
 }
 
@@ -525,6 +624,17 @@ const A = {
   toggleGradient: () => { const cur = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme); cur.gradient = cur.gradient === false; db.settings.theme = cur; applyTheme(); save(); render(); },
   resetTheme: () => { db.settings.theme = { mode: 'light', accent: 'purple', gradient: true }; applyTheme(); save(); toast('تمت استعادة المظهر الافتراضي', 'ok'); render(); },
   toggleAlwaysPresent: el => { const s = db.students.find(x => String(x.id) === el.dataset.id); if (s) { s.alwaysPresent = !!el.checked; save(); toast(s.alwaysPresent ? `تم تفعيل الحضور الدائم لـ ${s.name}` : `تم إلغاء الحضور الدائم لـ ${s.name}`, 'ok'); } },
+  toggleAutoLaunch: async el => { ui.autoLaunch = await window.api.setAutoLaunch(!!el.checked); toast(ui.autoLaunch ? 'تم تفعيل التشغيل التلقائي مع الجهاز' : 'تم إيقاف التشغيل التلقائي', 'ok'); render(); },
+  toggleTg: async el => { const tg = getTg(); tg.enabled = !!el.checked; await window.api.save(db); ui.tgSt = await window.api.tgRestart(); toast(tg.enabled ? 'تم تفعيل بوت التيليجرام' : 'تم إيقاف بوت التيليجرام', 'ok'); render(); },
+  saveTg: async () => { const tg = getTg(); tg.password = $('[data-tg=pass]').value.trim(); tg.token = $('[data-tg=token]').value.trim(); await window.api.save(db); ui.tgSt = await window.api.tgRestart(); toast('تم حفظ إعدادات البوت', 'ok'); render(); },
+  resetTg: async () => { const wl = getTg().whitelist; db.settings.telegram = Object.assign({}, DEFAULT_TG, { whitelist: wl }); await window.api.save(db); ui.tgSt = await window.api.tgRestart(); toast('تمت استعادة إعدادات البوت الافتراضية', 'ok'); render(); },
+  addTgUser: () => modal('إضافة مستخدم للقائمة البيضاء', fld('معرّف المستخدم (Chat ID)', 'id', '', 'dir="ltr"') + fld('الاسم (اختياري)', 'name', ''), async v => {
+    const id = v.id.trim(); if (!id) { toast('أدخل المعرّف', 'err'); return false; }
+    const tg = getTg(); if (!tg.whitelist.some(u => String(u.id) === id)) tg.whitelist.push({ id, name: v.name.trim() || id, username: '', addedAt: Date.now() });
+    await window.api.save(db); toast('تمت الإضافة للقائمة البيضاء', 'ok'); render();
+  }),
+  delTgUser: async el => { const tg = getTg(); tg.whitelist = tg.whitelist.filter(u => String(u.id) !== el.dataset.uid); await window.api.save(db); toast('تمت الإزالة من القائمة البيضاء', 'ok'); render(); },
+  clearTgWhite: () => modal('مسح القائمة البيضاء', 'سيتم إزالة جميع المستخدمين من القائمة البيضاء وسيحتاجون لإدخال كلمة المرور مجدداً. هل أنت متأكد؟', async () => { getTg().whitelist = []; await window.api.save(db); toast('تم مسح القائمة البيضاء', 'ok'); render(); }, 'نعم، امسح'),
   installUpdate: async () => {
     if (!ui.upd.downloadUrl) return;
     ui.upd.state = 'downloading'; ui.upd.pct = 0; render();
@@ -837,10 +947,13 @@ document.addEventListener('dragend', () => {
 // ---------- تشغيل ----------
 (async function init() {
   try { ui.upd.current = await window.api.version(); } catch {}
+  try { ui.autoLaunch = await window.api.getAutoLaunch(); } catch {}
   if (window.api.onUpdateProgress) window.api.onUpdateProgress(d => { ui.upd.pct = d.pct || 0; if (ui.page === 'updates') render(); });
+  if (window.api.onDbReload) window.api.onDbReload(async () => { const fresh = await window.api.load(); if (fresh) { db = fresh; indexKeys(); render(); } });
   db = await window.api.load();
   if (!db) { db = seed(); save(); }
   db.settings = Object.assign({ weekend: [5, 6], holidays: [], defaultShift: db.shifts[0].id, minGap: 20, autoSyncSec: 60, absenceEnabled: true }, db.settings);
+  getTg();
   db.shifts.forEach(x => { if (!x.lateFrom) { const m = L.toMin(x.start) + (x.grace || 0); x.lateFrom = L.pad(Math.floor(m / 60)) + ':' + L.pad(m % 60); x.prep = '05:00'; x.lateTo = '09:00'; } });
   indexKeys(); setupAuto(); render();
   const tick = () => {

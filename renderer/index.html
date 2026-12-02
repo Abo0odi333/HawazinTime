@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:">
+<title>HawazinTime</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">H</span><b>Hawazin</b><span class="brand-t">Time</span></div>
+  <nav id="tabs" class="tabs"></nav>
+  <div class="top-end">
+    <span id="clock" class="clock"></span>
+    <button class="btn light sm" data-act="syncAll" id="syncBtn">مزامنة الأجهزة</button>
+  </div>
+</header>
+<div class="shell">
+  <aside class="side" id="side"></aside>
+  <main class="main" id="main"></main>
+</div>
+<div id="modal" class="modal-wrap" hidden></div>
+<div id="toasts" class="toasts"></div>
+<script src="logic.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

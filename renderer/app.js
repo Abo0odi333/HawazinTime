@@ -1,0 +1,410 @@
+(() => {
+'use strict';
+const L = window.Logic;
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+const STATUS = { present: 'حاضر', late: 'متأخر', absent: 'غائب', pending: 'لم يبدأ الدوام' };
+
+let db = null, keys = new Set(), saveT = null, syncing = false;
+const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 200, sel: new Set(), filt: [], upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
+
+// ---------- التنقل ----------
+const TABS = {
+  home: { name: 'الرئيسية', pages: [['dashboard', '', 'لوحة المعلومات']] },
+  devices: { name: 'الأجهزة', pages: [['devices', '', 'الأجهزة'], ['punches', '', 'سجلات البصمات']] },
+  students: { name: 'الطلاب', pages: [['students', '', 'الطلاب'], ['departments', '', 'الأقسام']] },
+  att: { name: 'الحضور والانصراف', pages: [['shifts', '', 'الورديات ووقت التأخير'], ['daily', '', 'التقرير اليومي'], ['absent', '', 'تقرير الغياب'], ['late', '', 'تقرير التأخير'], ['monthly', '', 'التقرير الشهري']] },
+  system: { name: 'النظام', pages: [['settings', '', 'الإعدادات'], ['backup', '', 'النسخ الاحتياطي'], ['updates', '', 'التحديث']] }
+};
+const pageTab = p => Object.keys(TABS).find(t => TABS[t].pages.some(x => x[0] === p));
+
+function go(page) { ui.sel.clear(); ui.page = page; ui.tab = pageTab(page); ui.limit = 200; render(); }
+
+// ---------- البيانات ----------
+function seed() {
+  return {
+    v: 1,
+    settings: { weekend: [5, 6], holidays: [], defaultShift: 's1', minGap: 20, autoSyncSec: 60, absenceEnabled: true },
+    shifts: [{ id: 's1', name: 'الدوام الصباحي', prep: '05:00', lateFrom: '07:00', lateTo: '09:00', start: '07:00', end: '13:00', grace: 0, earlyLeave: 0 }],
+    departments: [{ id: 'd1', name: 'Decider' }],
+    devices: [
+      ['201', 'CGDQ203260209'], ['202', 'CGDQ203260098'], ['203', 'CGDQ203260083'], ['204', 'CGDQ203360120']
+    ].map(([n, sn]) => ({ id: uid() + n, name: n, ip: '192.168.0.' + n, port: 4370, sn, area: 'Clever', status: 'new', lastLogTs: 0, userCount: 0, logCount: 0 })),
+    students: [], punches: []
+  };
+}
+function indexKeys() { keys = new Set(db.punches.map(p => p[0] + '|' + p[1])); }
+function save() { clearTimeout(saveT); saveT = setTimeout(() => window.api.save(db), 700); }
+function toast(msg, type) { const d = document.createElement('div'); d.className = 'toast ' + (type || ''); d.textContent = msg; $('#toasts').append(d); setTimeout(() => d.remove(), 4200); }
+const deptName = id => (db.departments.find(d => d.id === id) || {}).name || '-';
+const shiftOf = s => db.shifts.find(x => x.id === s.shift) || db.shifts.find(x => x.id === db.settings.defaultShift) || db.shifts[0];
+const todayStr = () => L.dayKey(Date.now());
+
+// ---------- المزامنة ----------
+async function syncDevice(dev, withUsers) {
+  const r = await window.api.syncDevice({ ip: dev.ip, port: dev.port, since: dev.lastLogTs || 0, withUsers, enc: db.settings.nameEnc || 'auto' });
+  if (!r.ok) { dev.status = 'offline'; dev.error = r.error; return { dev, ok: false, error: r.error }; }
+  dev.status = 'online'; dev.error = ''; dev.lastSync = Date.now();
+  if (r.info) { dev.userCount = r.info.userCounts ?? dev.userCount; dev.logCount = r.info.logCounts ?? dev.logCount; }
+  let addedStudents = 0, addedLogs = 0;
+  const known = new Map(db.students.map(s => [String(s.id), s]));
+  const defDept = db.departments[0] && db.departments[0].id;
+  for (const u of r.users) {
+    const s = known.get(u.id);
+    if (!s) { const n = { id: u.id, name: u.name || ('طالب ' + u.id), dept: defDept, shift: '', card: u.card, fromDevice: !!u.name }; db.students.push(n); known.set(u.id, n); addedStudents++; }
+    else if (u.name && s.fromDevice) s.name = u.name;
+  }
+  for (const [u, t] of r.logs) {
+    const k = u + '|' + t; if (keys.has(k)) continue;
+    keys.add(k); db.punches.push([u, t, dev.id]); addedLogs++;
+    if (t > dev.lastLogTs) dev.lastLogTs = t;
+    if (!known.has(u)) { const n = { id: u, name: 'طالب ' + u, dept: defDept, shift: '', fromDevice: true }; db.students.push(n); known.set(u, n); addedStudents++; }
+  }
+  save();
+  return { dev, ok: true, addedStudents, addedLogs };
+}
+
+async function syncAll(manual) {
+  if (syncing) return; syncing = true;
+  const btn = $('#syncBtn'); if (btn) { btn.disabled = true; btn.textContent = 'جاري المزامنة...'; }
+  let st = 0, lg = 0, fail = 0;
+  for (const dev of db.devices) {
+    const withUsers = manual || !dev.lastUsersTs || Date.now() - dev.lastUsersTs > 30 * 60000;
+    const r = await syncDevice(dev, withUsers);
+    if (r.ok) { st += r.addedStudents; lg += r.addedLogs; if (withUsers) dev.lastUsersTs = Date.now(); } else fail++;
+  }
+  syncing = false;
+  if (btn) { btn.disabled = false; btn.textContent = 'مزامنة الأجهزة'; }
+  if (manual || lg || st) toast(`تمت المزامنة: ${lg} بصمة جديدة، ${st} طالب جديد` + (fail ? ` — تعذر الاتصال بـ ${fail} جهاز` : ''), fail ? 'err' : 'ok');
+  render();
+}
+let autoT = null;
+function setupAuto() { clearInterval(autoT); const s = db.settings.autoSyncSec; if (s > 0) autoT = setInterval(() => syncAll(false), s * 1000); }
+
+// ---------- أدوات الواجهة ----------
+function statusBadge(s) { return `<span class="badge b-${s}">${STATUS[s]}</span>`; }
+function table(cols, rows, empty) {
+  if (!rows.length) return `<div class="empty">${empty || 'لا توجد بيانات'}</div>`;
+  return `<div class="tw"><table><thead><tr>${cols.map(c => `<th class="${c.n ? 'num' : ''}">${c.h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+}
+function donut(parts, size = 150) {
+  const total = parts.reduce((a, p) => a + p.v, 0), r = 56, C = 2 * Math.PI * r; let off = 0;
+  const segs = total ? parts.filter(p => p.v > 0).map(p => { const len = p.v / total * C; const s = `<circle r="${r}" cx="70" cy="70" fill="none" stroke="${p.c}" stroke-width="22" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-off}" transform="rotate(-90 70 70)"/>`; off += len; return s; }).join('') : `<circle r="${r}" cx="70" cy="70" fill="none" stroke="#e5e9e2" stroke-width="22"/>`;
+  return `<div class="donut"><svg width="${size}" height="${size}" viewBox="0 0 140 140">${segs}<text x="70" y="76" text-anchor="middle" font-size="22" font-weight="700" fill="#1f2937">${total}</text></svg><div class="leg">${parts.map(p => `<div><i style="background:${p.c}"></i>${p.l}: <b>${p.v}</b></div>`).join('')}</div></div>`;
+}
+function head(title, sub, actions) { return `<div class="page-h"><div><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div><div class="bar" style="margin:0">${actions || ''}</div></div>`; }
+function deptOptions(sel, all) { return (all ? `<option value="">كل الأقسام</option>` : '') + db.departments.map(d => `<option value="${d.id}" ${d.id === sel ? 'selected' : ''}>${esc(d.name)}</option>`).join(''); }
+function modal(title, body, onSave, saveLabel) {
+  const w = $('#modal'); w.hidden = false;
+  w.innerHTML = `<div class="modal"><header>${title}</header><div class="body">${body}</div><footer>${onSave ? `<button class="btn" id="mSave">${saveLabel || 'حفظ'}</button>` : ''}<button class="btn ghost" id="mCancel">إغلاق</button></footer></div>`;
+  $('#mCancel').onclick = closeModal;
+  if (onSave) $('#mSave').onclick = () => { const v = {}; w.querySelectorAll('[name]').forEach(e => v[e.name] = e.type === 'checkbox' ? e.checked : e.value); if (onSave(v) !== false) closeModal(); };
+  const first = w.querySelector('input,select'); if (first) first.focus();
+}
+function closeModal() { const w = $('#modal'); w.hidden = true; w.innerHTML = ''; }
+const fld = (label, name, val, attrs) => `<div class="fld"><label>${label}</label><input name="${name}" value="${esc(val ?? '')}" ${attrs || ''}></div>`;
+function xlsx(name, sheets) {
+  window.api.saveXlsx(name, sheets).then(p => p && toast('تم حفظ ملف Excel: ' + p, 'ok')).catch(e => toast('تعذر حفظ الملف: ' + e.message, 'err'));
+}
+
+// ---------- الصفحات ----------
+const PAGES = {};
+
+PAGES.dashboard = () => {
+  const ab = db.settings.absenceEnabled !== false;
+  const t = todayStr();
+  const rows = L.buildReport(db, t, t, {}); const sm = L.summarize(rows);
+  const on = db.devices.filter(d => d.status === 'online').length, off = db.devices.length - on;
+  const dept = db.departments.map(d => { const r = rows.filter(x => x.dept === d.name); const p = r.length ? Math.round((r.filter(x => x.status === 'present' || x.status === 'late').length / r.length) * 1000) / 10 : 0; return { n: d.name, p }; });
+  const mx = Math.max(1, ...dept.map(d => d.p));
+  const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => { const s = db.students.find(x => String(x.id) === p[0]); const dv = db.devices.find(d => d.id === p[2]); return `<div class="fi"><div class="av">${esc((s ? s.name : p[0]).trim().charAt(0))}</div><div>${esc(s ? s.name : p[0])}<small>${p[0]} — جهاز ${esc(dv ? dv.name : '-')}</small></div><div class="t">${L.hm(p[1])}<small>${L.dayKey(p[1])}</small></div></div>`; }).join('');
+  const lst = (st, title) => { const r = rows.filter(x => x.status === st).slice(0, 8); return `<div class="card pad"><h3>${title} <span class="tag">${rows.filter(x => x.status === st).length}</span></h3>${r.length ? r.map(x => `<div class="fi"><div class="av">${esc(x.name.charAt(0))}</div><div>${esc(x.name)}<small>${x.id}</small></div><div class="t">${st === 'late' ? L.fmtMin(x.lateMin) : ''}</div></div>`).join('') : '<div class="empty">لا يوجد</div>'}<div class="note"><button class="link" data-go="${st === 'late' ? 'late' : 'absent'}">عرض التقرير الكامل</button></div></div>`; };
+  return head('لوحة المعلومات', 'اليوم — ' + DAYS[new Date().getDay()] + ' ' + t) +
+    `<div class="grid g4" style="grid-template-columns:repeat(${ab ? 4 : 3},1fr)">
+      <div class="card stat"><div><b>${db.students.length}</b><span>إجمالي الطلاب</span></div></div>
+      <div class="card stat"><div><b>${sm.present + sm.late}</b><span>حضروا اليوم</span></div></div>
+      <div class="card stat amb"><div><b>${sm.late}</b><span>متأخرون</span></div></div>
+      ${ab ? `<div class="card stat red"><div><b>${sm.absent}</b><span>غائبون</span></div></div>` : ''}
+    </div>
+    <div class="grid g3" style="margin-top:18px">
+      <div class="card pad"><h3>آخر البصمات</h3><div class="feed">${feed || '<div class="empty">لا توجد بصمات بعد. اضغط «مزامنة الأجهزة».</div>'}</div></div>
+      <div class="card pad"><h3>حالة الأجهزة</h3>${donut([{ l: 'متصل', v: on, c: '#78be21' }, { l: 'غير متصل', v: off, c: '#e5484d' }])}</div>
+      <div class="card pad"><h3>حضور اليوم</h3>${donut([{ l: 'في الوقت', v: sm.present, c: '#78be21' }, { l: 'متأخر', v: sm.late, c: '#f2a516' }, ...(ab ? [{ l: 'غائب', v: sm.absent, c: '#e5484d' }] : [])])}</div>
+    </div>
+    <div class="grid g3" style="margin-top:18px">
+      <div class="card pad"><h3>نسبة الحضور حسب القسم</h3><div class="bars">${dept.map(d => `<div style="height:${d.p / mx * 100}%"><span>${d.p}%</span></div>`).join('')}</div><div class="bl">${dept.map(d => `<span>${esc(d.n)}</span>`).join('')}</div></div>
+      ${lst('late', 'المتأخرون اليوم')}${ab ? lst('absent', 'الغائبون اليوم') : ''}
+    </div>`;
+};
+
+PAGES.devices = () => head('الأجهزة', 'أضف الجهاز بعنوان IP ثم اضغط سحب البيانات', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn ghost" data-act="syncAll">مزامنة الكل</button>`) +
+  `<div class="card">${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'المنطقة' }, { h: 'عنوان IP' }, { h: 'المنفذ', n: 1 }, { h: 'الحالة' }, { h: 'آخر مزامنة' }, { h: 'الطلاب', n: 1 }, { h: 'البصمات', n: 1 }, { h: '' }],
+    db.devices.map(d => `<tr><td><b>${esc(d.name)}</b></td><td>${esc(d.sn || '-')}</td><td>${esc(d.area || '-')}</td><td dir="ltr" style="text-align:right">${esc(d.ip)}</td><td class="num">${d.port}</td><td><span class="badge b-${d.status === 'online' ? 'online' : d.status === 'offline' ? 'offline' : 'pending'}" title="${esc(d.error || '')}">${d.status === 'online' ? 'متصل' : d.status === 'offline' ? 'غير متصل' : 'لم يتم الاتصال'}</span></td><td>${d.lastSync ? L.dayKey(d.lastSync) + ' ' + L.hm(d.lastSync) : '-'}</td><td class="num">${d.userCount || 0}</td><td class="num">${d.logCount || 0}</td><td><button class="btn sm ghost" data-act="testDevice" data-id="${d.id}">اختبار</button> <button class="btn sm" data-act="pullDevice" data-id="${d.id}">سحب البيانات</button> <button class="btn sm ghost" data-act="editDevice" data-id="${d.id}" title="تعديل">تعديل</button><button class="btn sm danger" data-act="delDevice" data-id="${d.id}" title="حذف">حذف</button></td></tr>`), 'لا توجد أجهزة')}</div>
+  <p class="note">يتصل البرنامج بالجهاز مباشرة عبر الشبكة (المنفذ الافتراضي 4370). تأكد أن الجهاز والكمبيوتر على نفس الشبكة.</p>`;
+
+PAGES.punches = () => {
+  const f = ui.f; const day = f.pday || '', q = f.pq || '';
+  let list = db.punches; if (day) list = list.filter(p => L.dayKey(p[1]) === day);
+  const names = new Map(db.students.map(s => [String(s.id), s.name]));
+  if (q) list = list.filter(p => p[0].includes(q) || (names.get(p[0]) || '').includes(q));
+  const total = list.length; list = list.slice().sort((a, b) => b[1] - a[1]).slice(0, ui.limit);
+  const dv = new Map(db.devices.map(d => [d.id, d.name]));
+  return head('سجلات البصمات', `إجمالي ${total} بصمة`, `<button class="btn ghost" data-act="expPunches">تصدير Excel</button>`) +
+    `<div class="bar"><input type="date" data-f="pday" value="${day}"><input data-f="pq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"></div>
+    <div class="card">${table([{ h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'التاريخ' }, { h: 'الوقت' }, { h: 'الجهاز' }], list.map(p => `<tr><td>${p[0]}</td><td>${esc(names.get(p[0]) || '-')}</td><td>${L.dayKey(p[1])}</td><td dir="ltr" style="text-align:right">${L.hm(p[1])}</td><td>${esc(dv.get(p[2]) || '-')}</td></tr>`), 'لا توجد بصمات')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
+};
+
+PAGES.students = () => {
+  const f = ui.f; const q = f.sq || '', dp = f.sd || '';
+  let list = db.students.filter(s => (!dp || s.dept === dp) && (!q || (s.name + ' ' + s.id).includes(q)));
+  ui.filt = list.map(s => String(s.id)); const allSel = ui.filt.length > 0 && ui.filt.every(i => ui.sel.has(i));
+  const total = list.length; list = list.slice(0, ui.limit);
+  return head('الطلاب', `المسجلون في البصمة: ${db.students.length}`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="pullUsers">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
+    `${ui.sel.size ? `<div class="card pad bulk"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير الوردية</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}
+    <div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sd">${deptOptions(dp, true)}</select></div>
+    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الوردية' }, { h: '' }], list.map(s => `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td>${esc(s.name)}</td><td>${esc(deptName(s.dept))}</td><td>${esc(shiftOf(s).name)}</td><td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
+};
+
+PAGES.departments = () => head('الأقسام', 'قسّم الطلاب إلى صفوف أو أقسام', `<button class="btn" data-act="addDept">+ إضافة قسم</button>`) +
+  `<div class="card">${table([{ h: 'اسم القسم' }, { h: 'عدد الطلاب', n: 1 }, { h: '' }], db.departments.map(d => `<tr><td><b>${esc(d.name)}</b></td><td class="num">${db.students.filter(s => s.dept === d.id).length}</td><td><button class="btn sm ghost" data-act="editDept" data-id="${d.id}">تعديل</button><button class="btn sm danger" data-act="delDept" data-id="${d.id}">حذف</button></td></tr>`))}</div>`;
+
+PAGES.shifts = () => {
+  const ab = db.settings.absenceEnabled !== false;
+  return head('الورديات ووقت التأخير', 'حدد وقت بدء التحضير، ووقت بداية التأخير، ووقت انتهائه', `<button class="btn" data-act="addShift">+ إضافة وردية</button>`) +
+  `<div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px"><div><b>احتساب الغياب</b><div class="note" style="margin:2px 0 0">${ab ? 'مفعّل: من لم يبصم قبل انتهاء وقت التأخير يُحسب غائباً.' : 'معطّل بالكامل: لا يظهر الغياب في أي شاشة أو تقرير أو ملف Excel، ومن بصم بعد انتهاء التأخير يُحسب متأخراً.'}</div></div><label class="switch"><input type="checkbox" data-act="toggleAbsence" ${ab ? 'checked' : ''}><span></span></label></div>
+  <div class="card">${table([{ h: 'اسم الوردية' }, { h: 'بدء التحضير', n: 1 }, { h: 'بداية التأخير', n: 1 }, { h: 'انتهاء التأخير', n: 1 }, { h: 'نهاية الدوام', n: 1 }, { h: '' }], db.shifts.map(s => `<tr><td><b>${esc(s.name)}</b>${s.id === db.settings.defaultShift ? '<span class="tag">الافتراضية</span>' : ''}</td><td class="num">${s.prep}</td><td class="num">${s.lateFrom}</td><td class="num">${s.lateTo}</td><td class="num">${s.end}</td><td>${s.id !== db.settings.defaultShift ? `<button class="btn sm ghost" data-act="defShift" data-id="${s.id}">جعلها افتراضية</button> ` : ''}<button class="btn sm ghost" data-act="editShift" data-id="${s.id}">تعديل</button>${db.shifts.length > 1 ? `<button class="btn sm danger" data-act="delShift" data-id="${s.id}">حذف</button>` : ''}</td></tr>`))}</div>
+  <div class="card pad" style="margin-top:16px;line-height:2"><b>كيف تُحسب البصمة؟</b><br>قبل «بدء التحضير»: لا تُعتبر دخولاً.<br>من «بدء التحضير» إلى «بداية التأخير»: حضور في الوقت.<br>من «بداية التأخير» إلى «انتهاء التأخير»: متأخر، وتُحسب المدة من بداية التأخير.<br>${ab ? 'بعد «انتهاء التأخير»: غائب.' : 'بعد «انتهاء التأخير»: متأخر (الغياب معطّل).'}</div>`;
+};
+
+function reportPage(kind) {
+  const f = ui.f; const t = todayStr(); const ab = db.settings.absenceEnabled !== false;
+  const titles = { daily: 'التقرير اليومي', absent: 'تقرير الغياب', late: 'تقرير التأخير' };
+  const from = f.rfrom || (kind === 'daily' ? t : L.addDays(t, -6)), to = kind === 'daily' ? from : (f.rto || t);
+  const st = f.rst || '', dp = f.rd || '', q = f.rq || '';
+  let rows = L.buildReport(db, from, to, { dept: dp, q });
+  const sm = L.summarize(rows);
+  if (kind === 'absent') rows = rows.filter(r => r.status === 'absent');
+  else if (kind === 'late') rows = rows.filter(r => r.status === 'late');
+  else if (st) rows = rows.filter(r => r.status === st);
+  rows.sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name, 'ar'));
+  ui.rep = { kind, rows };
+  const total = rows.length; const shown = rows.slice(0, ui.limit);
+  return head(titles[kind], kind === 'daily' ? from : `من ${from} إلى ${to}`, `<button class="btn ghost" data-act="expReport">تصدير Excel</button><button class="btn ghost" data-act="print">طباعة</button>`) +
+    `<div class="bar">${kind === 'daily' ? `<input type="date" data-f="rfrom" value="${from}">` : `<label>من</label><input type="date" data-f="rfrom" value="${from}"><label>إلى</label><input type="date" data-f="rto" value="${to}">`}
+      ${kind === 'daily' ? `<select data-f="rst"><option value="">كل الحالات</option>${['present', 'late', ...(ab ? ['absent'] : [])].map(k => `<option value="${k}" ${st === k ? 'selected' : ''}>${STATUS[k]}</option>`).join('')}</select>` : ''}
+      <select data-f="rd">${deptOptions(dp, true)}</select><input data-f="rq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"></div>
+    <div class="grid g4" style="margin-bottom:14px;grid-template-columns:repeat(${ab ? 4 : 3},1fr)"><div class="card stat"><div><b>${sm.present}</b><span>حضور في الوقت</span></div></div><div class="card stat amb"><div><b>${sm.late}</b><span>تأخير</span></div></div>${ab ? `<div class="card stat red"><div><b>${sm.absent}</b><span>غياب</span></div></div>` : ''}<div class="card stat blue"><div><b>${sm.early}</b><span>خروج مبكر</span></div></div></div>
+    <div class="card">${table([{ h: 'التاريخ' }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الدخول', n: 1 }, { h: 'الخروج', n: 1 }, { h: 'التأخير', n: 1 }, { h: 'الخروج المبكر', n: 1 }, { h: 'الحالة' }],
+      shown.map(r => `<tr><td>${r.date} <small style="color:#6b7280">${DAYS[L.parseDay(r.date).getDay()]}</small></td><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td class="num" dir="ltr">${r.first ? L.hm(r.first) : '-'}</td><td class="num" dir="ltr">${r.last ? L.hm(r.last) : '-'}</td><td class="num">${r.lateMin ? L.fmtMin(r.lateMin) : '-'}</td><td class="num">${r.earlyMin ? L.fmtMin(r.earlyMin) : '-'}</td><td>${statusBadge(r.status)}</td></tr>`), 'لا توجد نتائج')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
+}
+PAGES.daily = () => reportPage('daily'); PAGES.absent = () => reportPage('absent'); PAGES.late = () => reportPage('late');
+
+PAGES.monthly = () => {
+  const ab = db.settings.absenceEnabled !== false; const f = ui.f; const month = f.rm || todayStr().slice(0, 7);
+  const [y, m] = month.split('-').map(Number); const from = month + '-01', to = month + '-' + L.pad(new Date(y, m, 0).getDate());
+  const q = f.rq || '', dp = f.rd || '';
+  const rows = L.monthly(L.buildReport(db, from, to, { dept: dp, q })).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  ui.rep = { kind: 'monthly', rows };
+  return head('التقرير الشهري', 'ملخص الحضور والتأخير والغياب لكل طالب', `<button class="btn ghost" data-act="expReport">تصدير Excel</button><button class="btn ghost" data-act="print">طباعة</button>`) +
+    `<div class="bar"><input type="month" data-f="rm" value="${month}"><select data-f="rd">${deptOptions(dp, true)}</select><input data-f="rq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"></div>
+    <div class="card">${table([{ h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'أيام الحضور', n: 1 }, { h: 'أيام التأخير', n: 1 }, { h: 'مجموع التأخير', n: 1 }, ...(ab ? [{ h: 'أيام الغياب', n: 1 }] : []), { h: 'الخروج المبكر', n: 1 }],
+      rows.slice(0, ui.limit).map(r => `<tr><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td class="num">${r.present}</td><td class="num">${r.late}</td><td class="num">${r.lateMin ? L.fmtMin(r.lateMin) : '-'}</td>${ab ? `<td class="num">${r.absent ? `<span class="badge b-absent">${r.absent}</span>` : 0}</td>` : ''}<td class="num">${r.earlyMin ? L.fmtMin(r.earlyMin) : '-'}</td></tr>`), 'لا توجد بيانات')}</div>${rows.length > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button></p>` : ''}`;
+};
+
+PAGES.settings = () => { const s = db.settings; return head('الإعدادات') + `<div class="card pad" style="max-width:720px;display:grid;gap:18px">
+  <div class="fld"><label>أيام الإجازة الأسبوعية</label><div class="chk">${DAYS.map((d, i) => `<label><input type="checkbox" data-set="wk" value="${i}" ${s.weekend.includes(i) ? 'checked' : ''}>${d}</label>`).join('')}</div></div>
+  <div class="fld"><label>الإجازات الرسمية (تاريخ في كل سطر بصيغة 2026-12-25)</label><textarea data-set="hol" rows="3">${esc(s.holidays.join('\n'))}</textarea></div>
+  <div class="fld"><label>المزامنة التلقائية مع الأجهزة</label><select data-set="auto">${[[0, 'متوقفة'], [30, 'كل 30 ثانية'], [60, 'كل دقيقة'], [300, 'كل 5 دقائق']].map(([v, l]) => `<option value="${v}" ${s.autoSyncSec === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+  <div class="fld"><label>أقل فرق بين الدخول والخروج لاعتبار البصمة الأخيرة خروجاً (دقيقة)</label><input type="number" min="1" data-set="gap" value="${s.minGap}"></div>
+  <div class="fld"><label>ترميز أسماء الطلاب القادمة من الجهاز (غيّره إذا ظهرت الأسماء مشوهة ثم اضغط «سحب الطلاب»)</label><select data-set="enc">${[['auto','تلقائي'],['windows-1256','Windows-1256 (عربي)'],['utf-8','UTF-8'],['utf-16le','UTF-16'],['iso-8859-6','ISO-8859-6']].map(([v,l])=>`<option value="${v}" ${(s.nameEnc||'auto')===v?'selected':''}>${l}</option>`).join('')}</select></div>
+  <div><button class="btn" data-act="saveSettings">حفظ الإعدادات</button></div>
+  <div class="note">مجلد البيانات: <span id="ddir" dir="ltr"></span></div></div>`; };
+
+PAGES.backup = () => head('النسخ الاحتياطي') + `<div class="card pad" style="max-width:720px;display:grid;gap:14px">
+  <div><button class="btn" data-act="backup">حفظ نسخة احتياطية</button> <button class="btn ghost" data-act="restore">استرجاع نسخة</button></div>
+  <hr style="border:0;border-top:1px solid var(--line);width:100%">
+  <div><b>بيانات تجريبية</b><p class="note">لتجربة البرنامج بدون أجهزة: يضيف 40 طالباً وبصمات آخر 5 أيام.</p><button class="btn ghost" data-act="demo">إضافة بيانات تجريبية</button></div>
+  <div><b>حذف البصمات والطلاب</b><p class="note">يحذف كل الطلاب والبصمات المحفوظة في البرنامج فقط (لا يمس الجهاز). الأجهزة والإعدادات تبقى.</p><button class="btn danger" data-act="wipe">حذف البيانات</button></div></div>`;
+
+PAGES.updates = () => {
+  const u = ui.upd;
+  const mb = u.assetSize ? ` (${(u.assetSize / 1048576).toFixed(1)} MB)` : '';
+  let box = '';
+  if (u.state === 'checking') {
+    box = `<div class="note">جاري فحص التحديثات من GitHub...</div>`;
+  } else if (u.state === 'uptodate') {
+    box = `<div style="padding:12px 14px;border-radius:10px;background:#eef8e2;color:#2f6b12;font-weight:500">${u.noRelease ? 'لا توجد إصدارات منشورة بعد على GitHub — أنت على الإصدار الحالي' : 'التطبيق محدّث لأحدث إصدار'} (v${esc(u.current)})</div>`;
+  } else if (u.state === 'available') {
+    box = `<div style="padding:14px;border-radius:10px;background:#eef8e2;border:1px solid #c7e6a4;display:grid;gap:10px">
+      <div style="font-weight:700;color:#2f6b12">يتوفر تحديث جديد: v${esc(u.latest)}${mb}</div>
+      ${u.notes ? `<div class="note" style="white-space:pre-wrap;color:#374151">${esc(u.notes)}</div>` : ''}
+      <div><button class="btn" data-act="installUpdate">تحميل وتثبيت التحديث الآن</button></div>
+    </div>`;
+  } else if (u.state === 'downloading') {
+    box = `<div style="display:grid;gap:8px">
+      <div style="font-weight:600">جاري تحميل التحديث... ${u.pct}%</div>
+      <div style="height:10px;background:#e5e7eb;border-radius:99px;overflow:hidden"><div style="height:100%;width:${u.pct}%;background:#6cb31e;transition:width .2s"></div></div>
+      <div class="note">سيتم إغلاق التطبيق وتحديثه وإعادة تشغيله تلقائياً بعد اكتمال التحميل.</div>
+    </div>`;
+  } else if (u.state === 'error') {
+    box = `<div style="padding:12px 14px;border-radius:10px;background:#fde8e8;color:#991b1b">${esc(u.err)}</div>`;
+  }
+  return head('التحديث', 'فحص وتثبيت التحديثات الجديدة تلقائياً من GitHub') + `<div class="card pad" style="max-width:720px;display:grid;gap:16px">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
+      <div>
+        <div class="note" style="margin:0">الإصدار الحالي من التطبيق</div>
+        <div style="font-size:22px;font-weight:700;margin-top:4px" dir="ltr">v${esc(u.current)}</div>
+      </div>
+      <button class="btn" data-act="checkUpdate" ${u.state === 'checking' || u.state === 'downloading' ? 'disabled' : ''}>فحص وجود تحديثات</button>
+    </div>
+    ${box}
+  </div>`;
+};
+
+// ---------- العرض ----------
+function render() {
+  if (!db) return;
+  if (ui.page === 'absent' && db.settings.absenceEnabled === false) { ui.page = 'daily'; ui.tab = 'att'; }
+  const act = document.activeElement; const fk = act && act.dataset && act.dataset.f; const caret = act && act.selectionStart;
+  $('#tabs').innerHTML = Object.entries(TABS).map(([k, t]) => `<button class="tab ${k === ui.tab ? 'on' : ''}" data-tab="${k}">${t.name}</button>`).join('');
+  $('#side').innerHTML = `<h4>${TABS[ui.tab].name}</h4>` + TABS[ui.tab].pages.filter(p => p[0] !== 'absent' || db.settings.absenceEnabled !== false).map(p => `<button class="nav ${p[0] === ui.page ? 'on' : ''}" data-go="${p[0]}">${p[2]}</button>`).join('');
+  $('#main').innerHTML = PAGES[ui.page]();
+  if (ui.page === 'settings') window.api.dataDir().then(d => { const e = $('#ddir'); if (e) e.textContent = d; });
+  if (fk) { const e = document.querySelector(`[data-f="${fk}"]`); if (e) { e.focus(); try { e.setSelectionRange(caret, caret); } catch {} } }
+}
+
+// ---------- الأحداث ----------
+const A = {
+  syncAll: () => syncAll(true),
+  more: () => { ui.limit += 300; render(); },
+  print: () => window.print(),
+  addDevice: () => deviceForm(null),
+  editDevice: el => deviceForm(db.devices.find(d => d.id === el.dataset.id)),
+  delDevice: el => modal('حذف الجهاز', 'هل تريد حذف هذا الجهاز من البرنامج؟ (لن تُحذف البصمات المحفوظة)', () => { db.devices = db.devices.filter(d => d.id !== el.dataset.id); save(); render(); }, 'حذف'),
+  testDevice: async el => { const d = db.devices.find(x => x.id === el.dataset.id); el.disabled = true; el.textContent = '...'; const r = await window.api.testDevice({ ip: d.ip, port: d.port }); d.status = r.ok ? 'online' : 'offline'; d.error = r.error || ''; if (r.ok && r.info) { d.userCount = r.info.userCounts ?? d.userCount; d.logCount = r.info.logCounts ?? d.logCount; } save(); toast(r.ok ? `تم الاتصال بالجهاز ${d.name} بنجاح` : `تعذر الاتصال بـ ${d.ip}: ${r.error}`, r.ok ? 'ok' : 'err'); render(); },
+  pullDevice: async el => { const d = db.devices.find(x => x.id === el.dataset.id); el.disabled = true; el.textContent = 'جاري السحب...'; const r = await syncDevice(d, true); if (r.ok) d.lastUsersTs = Date.now(); toast(r.ok ? `جهاز ${d.name}: ${r.addedStudents} طالب جديد، ${r.addedLogs} بصمة جديدة` : `تعذر الاتصال بـ ${d.ip}: ${r.error}`, r.ok ? 'ok' : 'err'); render(); },
+  pullUsers: () => syncAll(true),
+  toggleAbsence: () => { db.settings.absenceEnabled = db.settings.absenceEnabled === false; save(); render(); toast(db.settings.absenceEnabled ? 'تم تفعيل احتساب الغياب' : 'تم تعطيل الغياب بالكامل', 'ok'); },
+  clearSel: () => { ui.sel.clear(); render(); },
+  bulkDept: () => modal('تغيير قسم ' + ui.sel.size + ' طالب', `<div class="fld"><label>القسم الجديد</label><select name="dept">${deptOptions('')}</select></div>`, v => { db.students.forEach(s => { if (ui.sel.has(String(s.id))) s.dept = v.dept; }); save(); ui.sel.clear(); render(); toast('تم تغيير القسم', 'ok'); }),
+  bulkShift: () => modal('تغيير وردية ' + ui.sel.size + ' طالب', `<div class="fld"><label>الوردية الجديدة</label><select name="shift"><option value="">الافتراضية</option>${db.shifts.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></div>`, v => { db.students.forEach(s => { if (ui.sel.has(String(s.id))) s.shift = v.shift; }); save(); ui.sel.clear(); render(); toast('تم تغيير الوردية', 'ok'); }),
+  bulkDel: () => modal('حذف الطلاب المحددين', 'سيتم حذف ' + ui.sel.size + ' طالب من البرنامج فقط (لا يمس الجهاز). هل أنت متأكد؟', () => { db.students = db.students.filter(s => !ui.sel.has(String(s.id))); ui.sel.clear(); save(); render(); }, 'نعم، احذف'),
+  addStudent: () => studentForm(null),
+  editStudent: el => studentForm(db.students.find(s => String(s.id) === el.dataset.id)),
+  delStudent: el => modal('حذف الطالب', 'سيُحذف الطالب من البرنامج فقط.', () => { db.students = db.students.filter(s => String(s.id) !== el.dataset.id); save(); render(); }, 'حذف'),
+  addDept: () => nameForm('إضافة قسم', '', v => { db.departments.push({ id: uid(), name: v }); }),
+  editDept: el => { const d = db.departments.find(x => x.id === el.dataset.id); nameForm('تعديل القسم', d.name, v => { d.name = v; }); },
+  delDept: el => { if (db.departments.length < 2) return toast('يجب أن يبقى قسم واحد على الأقل', 'err'); modal('حذف القسم', 'سيُنقل طلاب هذا القسم إلى أول قسم متبقٍّ.', () => { const id = el.dataset.id; db.departments = db.departments.filter(d => d.id !== id); db.students.forEach(s => { if (s.dept === id) s.dept = db.departments[0].id; }); save(); render(); }, 'حذف'); },
+  addShift: () => shiftForm(null),
+  editShift: el => shiftForm(db.shifts.find(s => s.id === el.dataset.id)),
+  delShift: el => { const id = el.dataset.id; db.shifts = db.shifts.filter(s => s.id !== id); if (db.settings.defaultShift === id) db.settings.defaultShift = db.shifts[0].id; db.students.forEach(s => { if (s.shift === id) s.shift = ''; }); save(); render(); },
+  defShift: el => { db.settings.defaultShift = el.dataset.id; save(); render(); },
+  saveSettings: () => { const s = db.settings; s.weekend = [...document.querySelectorAll('[data-set=wk]:checked')].map(e => +e.value); s.holidays = $('[data-set=hol]').value.split('\n').map(x => x.trim()).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x)); s.autoSyncSec = +$('[data-set=auto]').value; s.nameEnc = $('[data-set=enc]').value; s.minGap = Math.max(1, +$('[data-set=gap]').value || 20); save(); setupAuto(); toast('تم حفظ الإعدادات', 'ok'); },
+  expPunches: () => { const names = new Map(db.students.map(s => [String(s.id), s.name])); const dv = new Map(db.devices.map(d => [d.id, d.name])); xlsx('البصمات.xlsx', [{ name: 'البصمات', headers: ['رقم الطالب', 'الاسم', 'التاريخ', 'الوقت', 'الجهاز'], widths: [18, 34, 14, 12, 12], rows: db.punches.slice().sort((a, b) => b[1] - a[1]).map(p => [p[0], names.get(p[0]) || '', L.dayKey(p[1]), L.hm(p[1]), dv.get(p[2]) || '']) }]); },
+  expStudents: () => xlsx('الطلاب.xlsx', [{ name: 'الطلاب', headers: ['الهوية', 'الاسم', 'القسم', 'الوردية'], widths: [18, 34, 16, 20], rows: db.students.map(s => [s.id, s.name, deptName(s.dept), shiftOf(s).name]) }]),
+  expReport: () => {
+    const r = ui.rep; if (!r) return; const ab = db.settings.absenceEnabled !== false;
+    if (r.kind === 'monthly') return xlsx('التقرير-الشهري.xlsx', [{ name: 'الشهري', headers: ['الهوية', 'الاسم', 'أيام الحضور', 'أيام التأخير', 'مجموع التأخير', ...(ab ? ['أيام الغياب'] : [])], widths: [18, 34, 14, 14, 16, 14], rows: r.rows.map(x => [x.id, x.name, x.present, x.late, x.lateMin ? L.fmtMin(x.lateMin) : '', ...(ab ? [x.absent] : [])]) }]);
+    const byDay = new Map();
+    for (const x of r.rows) { if (x.status === 'pending') continue; if (!byDay.has(x.date)) byDay.set(x.date, []); byDay.get(x.date).push(x); }
+    const sheets = [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([d, list]) => ({
+      name: d, headers: ['الهوية', 'الاسم', 'حضور في الوقت', 'حضور متأخر', ...(ab ? ['غياب'] : [])], widths: [18, 34, 16, 20, 12], colors: [null, null, 'FFE4F5D0', 'FFFDF0CF', 'FFFDE4E4'],
+      rows: list.map(x => [x.id, x.name, x.status === 'present' ? '✓' : '', x.status === 'late' ? L.fmtMin(x.lateMin) : '', ...(ab ? [x.status === 'absent' ? '✓' : ''] : [])])
+    }));
+    if (!sheets.length) return toast('لا توجد بيانات للتصدير', 'err');
+    xlsx('الحضور-' + (ui.f.rfrom || todayStr()) + '.xlsx', sheets);
+  },
+  backup: async () => { const p = await window.api.saveFile('HawazinTime-backup-' + todayStr() + '.json', JSON.stringify(db), false); if (p) toast('تم حفظ النسخة الاحتياطية', 'ok'); },
+  restore: async () => { const t = await window.api.openFile(); if (!t) return; try { const d = JSON.parse(t); if (!d.students || !d.devices) throw 0; db = d; indexKeys(); save(); setupAuto(); toast('تم استرجاع النسخة', 'ok'); render(); } catch { toast('ملف النسخة غير صالح', 'err'); } },
+  demo: () => { demoData(); save(); toast('تمت إضافة البيانات التجريبية', 'ok'); go('dashboard'); },
+  wipe: () => modal('تأكيد الحذف', 'سيتم حذف كل الطلاب والبصمات من البرنامج. هل أنت متأكد؟', () => { db.students = []; db.punches = []; db.devices.forEach(d => { d.lastLogTs = 0; d.lastUsersTs = 0; }); keys.clear(); save(); render(); }, 'نعم، احذف'),
+  checkUpdate: async () => {
+    ui.upd = Object.assign(ui.upd, { state: 'checking', err: '', pct: 0 });
+    render();
+    const r = await window.api.checkUpdate();
+    if (!r.ok) { ui.upd.state = 'error'; ui.upd.err = r.error || 'حدث خطأ أثناء الفحص'; toast(ui.upd.err, 'err'); return render(); }
+    ui.upd.current = r.current || ui.upd.current;
+    if (r.hasUpdate) {
+      Object.assign(ui.upd, { state: 'available', latest: r.latest, notes: r.notes || '', downloadUrl: r.downloadUrl, assetSize: r.assetSize || 0, noRelease: false });
+      toast('يتوفر تحديث جديد v' + r.latest, 'ok');
+    } else {
+      Object.assign(ui.upd, { state: 'uptodate', latest: r.latest || r.current, noRelease: !!r.noRelease });
+      toast('التطبيق على أحدث إصدار', 'ok');
+    }
+    render();
+  },
+  installUpdate: async () => {
+    if (!ui.upd.downloadUrl) return;
+    ui.upd.state = 'downloading'; ui.upd.pct = 0; render();
+    const r = await window.api.installUpdate(ui.upd.downloadUrl);
+    if (!r.ok) { ui.upd.state = 'error'; ui.upd.err = r.error || 'فشل تحميل التحديث'; toast(ui.upd.err, 'err'); return render(); }
+    if (r.manual) { ui.upd.state = 'idle'; toast('تم تحميل التحديث في مجلد التنزيلات', 'ok'); render(); }
+  }
+};
+
+function deviceForm(d) {
+  modal(d ? 'تعديل الجهاز' : 'إضافة جهاز', fld('اسم الجهاز', 'name', d && d.name) + fld('عنوان IP', 'ip', d ? d.ip : '192.168.0.', 'dir="ltr"') + fld('المنفذ', 'port', d ? d.port : 4370, 'type="number"') + fld('الرقم التسلسلي (اختياري)', 'sn', d && d.sn) + fld('المنطقة', 'area', d ? d.area : 'Clever'), v => {
+    if (!v.name.trim() || !/^\d{1,3}(\.\d{1,3}){3}$/.test(v.ip.trim())) { toast('أدخل اسماً وعنوان IP صحيحاً', 'err'); return false; }
+    const o = d || { id: uid(), status: 'new', lastLogTs: 0, userCount: 0, logCount: 0 };
+    Object.assign(o, { name: v.name.trim(), ip: v.ip.trim(), port: +v.port || 4370, sn: v.sn.trim(), area: v.area.trim() });
+    if (!d) db.devices.push(o); save(); render();
+  });
+}
+function studentForm(s) {
+  const shifts = db.shifts.map(x => `<option value="${x.id}" ${s && s.shift === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+  modal(s ? 'تعديل الطالب' : 'إضافة طالب', fld('رقم الطالب (نفس رقمه في الجهاز)', 'id', s && s.id, s ? 'readonly' : '') + fld('الاسم', 'name', s && s.name) + `<div class="fld"><label>القسم</label><select name="dept">${deptOptions(s && s.dept)}</select></div><div class="fld"><label>الوردية</label><select name="shift"><option value="">الافتراضية</option>${shifts}</select></div>`, v => {
+    if (!v.id.trim() || !v.name.trim()) { toast('أدخل الرقم والاسم', 'err'); return false; }
+    if (!s && db.students.some(x => String(x.id) === v.id.trim())) { toast('رقم الطالب موجود مسبقاً', 'err'); return false; }
+    const o = s || { id: v.id.trim() }; Object.assign(o, { name: v.name.trim(), dept: v.dept, shift: v.shift, fromDevice: false });
+    if (!s) db.students.push(o); save(); render();
+  });
+}
+function nameForm(title, val, apply) { modal(title, fld('الاسم', 'name', val), v => { if (!v.name.trim()) return false; apply(v.name.trim()); save(); render(); }); }
+function shiftForm(s) {
+  modal(s ? 'تعديل الوردية' : 'إضافة وردية', fld('اسم الوردية', 'name', s && s.name) + fld('وقت بدء التحضير', 'prep', s ? s.prep : '05:00', 'type="time"') + fld('وقت بداية احتساب التأخير', 'lateFrom', s ? s.lateFrom : '07:00', 'type="time"') + fld('وقت انتهاء التأخير', 'lateTo', s ? s.lateTo : '09:00', 'type="time"') + fld('نهاية الدوام (لحساب الخروج المبكر)', 'end', s ? s.end : '13:00', 'type="time"'), v => {
+    if (!v.name.trim() || !v.prep || !v.lateFrom || !v.lateTo || !v.end) { toast('أكمل كل الحقول', 'err'); return false; }
+    if (!(v.prep < v.lateFrom && v.lateFrom < v.lateTo)) { toast('الترتيب الصحيح: بدء التحضير ثم بداية التأخير ثم انتهاء التأخير', 'err'); return false; }
+    const o = s || { id: uid() }; Object.assign(o, { name: v.name.trim(), prep: v.prep, lateFrom: v.lateFrom, lateTo: v.lateTo, start: v.lateFrom, end: v.end, grace: 0, earlyLeave: 0 });
+    if (!s) db.shifts.push(o); save(); render();
+  });
+}
+
+function demoData() {
+  const N = ['محمد', 'عبدالله', 'أحمد', 'خالد', 'سعود', 'فهد', 'ناصر', 'سلطان', 'يوسف', 'عبدالرحمن'], M = ['العتيبي', 'القحطاني', 'الدوسري', 'الشمري', 'الغامدي', 'الحربي', 'المطيري', 'الزهراني'];
+  const dev = db.devices[0] ? db.devices[0].id : 'demo'; const dept = db.departments[0].id; const sh = db.shifts.find(s => s.id === db.settings.defaultShift) || db.shifts[0];
+  const [h, m] = (sh.lateFrom || sh.start).split(':').map(Number); const ids = [];
+  for (let i = 0; i < 40; i++) { const id = String(1150000000 + i * 137); ids.push(id); if (!db.students.some(s => String(s.id) === id)) db.students.push({ id, name: N[i % 10] + ' ' + N[(i * 3 + 1) % 10] + ' ' + M[i % 8], dept, shift: '' }); }
+  for (let d = 0; d < 5; d++) { const day = new Date(); day.setDate(day.getDate() - d); if (L.isOffDay(L.dayKey(day.getTime()), db.settings)) continue;
+    for (const id of ids) { const r = Math.random(); if (r < 0.1) continue; const mins = r < 0.35 ? Math.floor(Math.random() * 40) + 5 : -Math.floor(Math.random() * 25) - 1; const t = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m + mins, Math.floor(Math.random() * 60)).getTime(); if (t > Date.now()) continue; const k = id + '|' + t; if (!keys.has(k)) { keys.add(k); db.punches.push([id, t, dev]); } } }
+}
+
+document.addEventListener('click', e => {
+  const g = e.target.closest('[data-go]'); if (g) return go(g.dataset.go);
+  const tb = e.target.closest('[data-tab]'); if (tb) return go(TABS[tb.dataset.tab].pages[0][0]);
+  const a = e.target.closest('[data-act]'); if (a && A[a.dataset.act]) A[a.dataset.act](a);
+});
+function onField(e) { const k = e.target.dataset && e.target.dataset.f; if (!k) return; ui.f[k] = e.target.value; ui.limit = 200; render(); }
+document.addEventListener('input', e => { if (e.target.type === 'text' || e.target.tagName === 'INPUT' && !e.target.type) onField(e); });
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset && t.dataset.sel !== undefined) { t.checked ? ui.sel.add(t.dataset.sel) : ui.sel.delete(t.dataset.sel); return render(); }
+  if (t.hasAttribute && t.hasAttribute('data-selall')) { ui.filt.forEach(i => t.checked ? ui.sel.add(i) : ui.sel.delete(i)); return render(); }
+  onField(e);
+});
+
+// ---------- تشغيل ----------
+(async function init() {
+  try { ui.upd.current = await window.api.version(); } catch {}
+  if (window.api.onUpdateProgress) window.api.onUpdateProgress(d => { ui.upd.pct = d.pct || 0; if (ui.page === 'updates') render(); });
+  db = await window.api.load();
+  if (!db) { db = seed(); save(); }
+  db.settings = Object.assign({ weekend: [5, 6], holidays: [], defaultShift: db.shifts[0].id, minGap: 20, autoSyncSec: 60, absenceEnabled: true }, db.settings);
+  db.shifts.forEach(x => { if (!x.lateFrom) { const m = L.toMin(x.start) + (x.grace || 0); x.lateFrom = L.pad(Math.floor(m / 60)) + ':' + L.pad(m % 60); x.prep = '05:00'; x.lateTo = '09:00'; } });
+  indexKeys(); setupAuto(); render();
+  const tick = () => { const d = new Date(); $('#clock').textContent = L.dayKey(d.getTime()) + '  ' + L.hm(d.getTime()); };
+  tick(); setInterval(tick, 1000);
+  setTimeout(() => syncAll(false), 1500);
+})();
+})();

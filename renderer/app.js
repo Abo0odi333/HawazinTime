@@ -154,9 +154,12 @@ function getHomeSide() {
 }
 function applyTheme() {
   const th = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db && db.settings && db.settings.theme);
+  const lang = (db && db.settings && db.settings.lang) === 'en' ? 'en' : 'ar';
   document.documentElement.dataset.mode = th.mode;
   document.documentElement.dataset.accent = th.accent;
   document.documentElement.dataset.grad = th.gradient === false ? 'off' : 'on';
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === 'en' ? 'ltr' : 'rtl';
 }
 
 function go(page, keepTab) { ui.sel.clear(); ui.page = page; if (!keepTab) ui.tab = pageTab(page); ui.limit = 200; render(); }
@@ -261,6 +264,7 @@ function deptOptions(sel, all) { return (all ? `<option value="">كل الأقس
 function modal(title, body, onSave, saveLabel) {
   const w = $('#modal'); w.hidden = false;
   w.innerHTML = `<div class="modal"><header>${title}</header><div class="body">${body}</div><footer>${onSave ? `<button class="btn" id="mSave">${saveLabel || 'حفظ'}</button>` : ''}<button class="btn ghost" id="mCancel">إغلاق</button></footer></div>`;
+  if (db && db.settings && db.settings.lang === 'en' && window.I18N) window.I18N.translateDOM(w);
   $('#mCancel').onclick = closeModal;
   if (onSave) $('#mSave').onclick = () => { const v = {}; w.querySelectorAll('[name]').forEach(e => v[e.name] = e.type === 'checkbox' ? e.checked : e.value); if (onSave(v) !== false) closeModal(); };
   const first = w.querySelector('input,select'); if (first) first.focus();
@@ -305,7 +309,7 @@ PAGES.dashboard = () => {
 
   const headerActs = ui.editDash
     ? `<button class="btn" data-act="toggleEditDash">حفظ وإغلاق</button><button class="btn ghost" data-act="resetDash">استعادة الافتراضي</button>`
-    : `<button class="btn ghost sm" data-act="openLive">العرض المباشر</button><button class="btn ghost sm" data-act="toggleEditDash">تعديل الواجهة</button>`;
+    : `<button class="btn ghost sm" data-act="toggleEditDash">تعديل الواجهة</button>`;
 
   const restoreBar = ui.editDash && hiddenItems.length
     ? `<div class="dash-restore"><span>عناصر مخفية (اضغط لإرجاعها):</span>${hiddenItems.map(w => `<button class="btn sm ghost" data-act="showWidget" data-wid="${w.id}">+ ${esc(w.title)}</button>`).join('')}</div>`
@@ -356,8 +360,7 @@ PAGES.students = () => {
   ui.filt = list.map(s => String(s.id)); const allSel = ui.filt.length > 0 && ui.filt.every(i => ui.sel.has(i));
   const total = list.length; list = list.slice(0, ui.limit);
   return head('الطلاب', `المسجلون في البصمة: ${db.students.length}`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="pullUsers">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
-    `${ui.sel.size ? `<div class="card pad bulk"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير الوردية</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}
-    <div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sd">${deptOptions(dp, true)}</select></div>
+    `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sd">${deptOptions(dp, true)}</select>${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير الوردية</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div>
     <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الوردية' }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], list.map(s => `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td>${esc(s.name)}</td><td>${esc(deptName(s.dept))}</td><td>${esc(shiftOf(s).name)}</td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
 };
 
@@ -407,7 +410,14 @@ PAGES.monthly = () => {
       rows.slice(0, ui.limit).map(r => `<tr><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td class="num">${r.present}</td><td class="num">${r.late}</td><td class="num">${r.lateMin ? L.fmtMin(r.lateMin) : '-'}</td>${ab ? `<td class="num">${r.absent ? `<span class="badge b-absent">${r.absent}</span>` : 0}</td>` : ''}</tr>`), 'لا توجد بيانات')}</div>${rows.length > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button></p>` : ''}`;
 };
 
-PAGES.settings = () => { const s = db.settings; return head('الإعدادات') + `<div class="card pad" style="max-width:720px;display:grid;gap:18px">
+PAGES.settings = () => { const s = db.settings; const curLang = s.lang === 'en' ? 'en' : 'ar'; return head('الإعدادات') + `<div class="card pad" style="max-width:720px;display:grid;gap:18px">
+  <div class="fld">
+    <label>لغة التطبيق</label>
+    <div class="theme-opts">
+      <button class="theme-opt ${curLang === 'ar' ? 'on' : ''}" data-act="setLang" data-val="ar">العربية</button>
+      <button class="theme-opt ${curLang === 'en' ? 'on' : ''}" data-act="setLang" data-val="en">English</button>
+    </div>
+  </div>
   <div class="fld"><label>أيام الإجازة الأسبوعية</label><div class="chk">${DAYS.map((d, i) => `<label><input type="checkbox" data-set="wk" value="${i}" ${s.weekend.includes(i) ? 'checked' : ''}>${d}</label>`).join('')}</div></div>
   <div class="fld"><label>الإجازات الرسمية (تاريخ في كل سطر بصيغة 2026-12-25)</label><textarea data-set="hol" rows="3">${esc(s.holidays.join('\n'))}</textarea></div>
   <div class="fld"><label>المزامنة التلقائية مع الأجهزة</label><select data-set="auto">${[[0, 'متوقفة'], [30, 'كل 30 ثانية'], [60, 'كل دقيقة'], [300, 'كل 5 دقائق']].map(([v, l]) => `<option value="${v}" ${s.autoSyncSec === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
@@ -631,11 +641,17 @@ function render() {
     let lb = $('#lockBtn');
     if (lkOn && !lb) {
       lb = document.createElement('button');
-      lb.id = 'lockBtn'; lb.className = 'btn light sm'; lb.dataset.act = 'lockNow'; lb.textContent = '🔒 قفل';
+      lb.id = 'lockBtn'; lb.className = 'btn light sm'; lb.dataset.act = 'lockNow'; lb.textContent = 'قفل';
       topEnd.appendChild(lb);
     } else if (!lkOn && lb) lb.remove();
   }
   renderOverlays();
+  if (db.settings.lang === 'en' && window.I18N) {
+    window.I18N.translateDOM($('.top'));
+    window.I18N.translateDOM($('#side'));
+    window.I18N.translateDOM($('#main'));
+    const lk = $('#lockScreen'); if (lk) window.I18N.translateDOM(lk);
+  }
   if (fk) { const e = document.querySelector(`[data-f="${fk}"]`); if (e) { e.focus(); try { e.setSelectionRange(caret, caret); } catch {} } }
 }
 
@@ -774,6 +790,7 @@ const A = {
   addSideItem: el => { const hs = getHomeSide(); const id = el.dataset.sid; if (id && !hs.includes(id)) { hs.push(id); save(); render(); } },
   delSideItem: el => { const id = el.dataset.sid; if (id === 'dashboard') return; db.settings.homeSide = getHomeSide().filter(x => x !== id); if (ui.tab === 'home' && ui.page === id) ui.page = 'dashboard'; save(); render(); },
   setMode: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme, { mode: el.dataset.val }); applyTheme(); save(); render(); },
+  setLang: el => { db.settings.lang = el.dataset.val === 'en' ? 'en' : 'ar'; applyTheme(); save(); render(); },
   setAccent: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme, { accent: el.dataset.val }); applyTheme(); save(); render(); },
   toggleGradient: () => { const cur = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme); cur.gradient = cur.gradient === false; db.settings.theme = cur; applyTheme(); save(); render(); },
   resetTheme: () => { db.settings.theme = { mode: 'light', accent: 'purple', gradient: true }; applyTheme(); save(); toast('تمت استعادة المظهر الافتراضي', 'ok'); render(); },
@@ -1132,7 +1149,8 @@ document.addEventListener('dragend', () => {
   const tick = () => {
     const d = new Date();
     const h24 = d.getHours();
-    const ampm = h24 >= 12 ? 'م' : 'ص';
+    const isEn = db && db.settings && db.settings.lang === 'en';
+    const ampm = h24 >= 12 ? (isEn ? 'PM' : 'م') : (isEn ? 'AM' : 'ص');
     const h12 = h24 % 12 || 12;
     const txt = `${L.dayKey(d.getTime())}  ${L.pad(h12)}:${L.pad(d.getMinutes())}:${L.pad(d.getSeconds())} ${ampm}`;
     $('#clock').textContent = txt;

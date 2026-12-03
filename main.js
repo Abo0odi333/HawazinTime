@@ -1327,6 +1327,13 @@ function stopAdmsServer() {
 function startAdmsServer() {
   stopAdmsServer();
   const db = readDbFile();
+  if (db && Array.isArray(db.devices) && db.devices.length) {
+    let ch = false;
+    for (const d of db.devices) {
+      if (d.status !== 'offline') { d.status = 'offline'; ch = true; }
+    }
+    if (ch) writeDbFile(db);
+  }
   const cfg = (db && db.settings && db.settings.adms) || { enabled: true, port: 80 };
   if (cfg.enabled === false) { admsState.error = ''; return; }
   const port = Math.max(1, Math.min(65535, Number(cfg.port) || 80));
@@ -1468,26 +1475,34 @@ function startAdmsServer() {
 }
 
 function getAdmsStatusPayload() {
+  const now = Date.now();
   const sns = new Set([...admsState.connectedSns, ...admsState.lastSeen.keys(), ...admsState.queues.keys()]);
   let totalPending = 0;
   const devices = [...sns].map(sn => {
+    const lastSeen = admsState.lastSeen.get(sn) || 0;
+    const online = lastSeen > 0 && (now - lastSeen) <= 90000 && !admsState.alertedOffline.has(sn);
     const pend = (admsState.queues.get(sn) || []).filter(x => x.status === 'pending').length;
+    const recentSent = admsState.cmdLog.some(x => x.sn === sn && x.status === 'sent' && (now - x.sentAt) <= 15000);
+    const transferring = online && (pend > 0 || recentSent || now < admsState.pullUntil);
     totalPending += pend;
     return {
       sn,
-      lastSeen: admsState.lastSeen.get(sn) || 0,
+      lastSeen,
       pending: pend,
-      offline: admsState.alertedOffline.has(sn)
+      online,
+      transferring,
+      state: !online ? 'offline' : (transferring ? 'transferring' : 'online'),
+      offline: !online
     };
   });
   return {
     running: admsState.running,
     port: admsState.port,
     ips: getLocalIps(),
-    connected: [...admsState.connectedSns],
+    connected: devices.filter(x => x.online).map(x => x.sn),
     devices,
     totalPending,
-    pullActive: Date.now() < admsState.pullUntil,
+    pullActive: now < admsState.pullUntil,
     cmdLog: admsState.cmdLog.slice(0, 120).map(x => ({
       id: x.id, sn: x.sn, label: x.label, status: x.status,
       createdAt: x.createdAt, sentAt: x.sentAt, doneAt: x.doneAt

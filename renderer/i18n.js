@@ -477,6 +477,15 @@ const EXACT = {
   'حضور': 'Attendance',
   'تحديث': 'Update',
   'مشاركة': 'Share',
+  'بحث...': 'SEARCH...',
+  'وقت التحضير': 'Attendance Time',
+  'اسم وقت التحضير': 'Attendance Time Name',
+  '+ إضافة وقت تحضير': '+ Add Attendance Time',
+  'إضافة وقت تحضير': 'Add Attendance Time',
+  'تعديل وقت التحضير': 'Edit Attendance Time',
+  'تغيير وقت التحضير': 'Change Attendance Time',
+  'وقت التحضير الجديد': 'New Attendance Time',
+  'الافتراضي': 'Default',
   'طالب': 'Student'
 };
 

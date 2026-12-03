@@ -113,8 +113,67 @@ function writeDbFile(db) {
   fs.renameSync(tmp, dbFile);
 }
 
-ipcMain.handle('db:load', () => readDbFile());
-ipcMain.handle('db:save', (_e, db) => { writeDbFile(db); return true; });
+const SHARE_HTTP_PORT = 47821;
+const SHARE_UDP_PORT = 47822;
+const connectFile = path.join(dataDir, 'connect.json');
+const crypto = require('crypto');
+const dgram = require('dgram');
+
+function readConnectCfg() {
+  try {
+    const c = JSON.parse(fs.readFileSync(connectFile, 'utf8'));
+    if (!c.clientId) { c.clientId = crypto.randomBytes(8).toString('hex'); writeConnectCfg(c); }
+    return c;
+  } catch {
+    const c = { enabled: false, hostIp: '', hostPort: SHARE_HTTP_PORT, hostName: '', token: '', clientId: crypto.randomBytes(8).toString('hex') };
+    writeConnectCfg(c);
+    return c;
+  }
+}
+function writeConnectCfg(cfg) {
+  try { fs.writeFileSync(connectFile, JSON.stringify(cfg, null, 2), 'utf8'); } catch {}
+}
+
+ipcMain.handle('db:load', async () => {
+  const c = readConnectCfg();
+  if (c.enabled && c.hostIp && c.token) {
+    try {
+      const res = await fetch(`http://${c.hostIp}:${c.hostPort || SHARE_HTTP_PORT}/share/db`, {
+        headers: { 'x-share-token': c.token }
+      });
+      if (res.status === 401) {
+        c.token = '';
+        writeConnectCfg(c);
+        if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:revoked');
+        return readDbFile();
+      }
+      if (res.ok) return await res.json();
+    } catch {}
+  }
+  return readDbFile();
+});
+
+ipcMain.handle('db:save', async (_e, db) => {
+  const c = readConnectCfg();
+  if (c.enabled && c.hostIp && c.token) {
+    try {
+      const res = await fetch(`http://${c.hostIp}:${c.hostPort || SHARE_HTTP_PORT}/share/db`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-share-token': c.token },
+        body: JSON.stringify(db)
+      });
+      if (res.status === 401) {
+        c.token = '';
+        writeConnectCfg(c);
+        if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:revoked');
+        return false;
+      }
+      return res.ok;
+    } catch { return false; }
+  }
+  writeDbFile(db);
+  return true;
+});
 ipcMain.handle('app:dataDir', () => dataDir);
 ipcMain.handle('app:openBackupsDir', () => {
   const bdir = path.join(dataDir, 'backups');
@@ -1701,16 +1760,301 @@ function checkAdmsHeartbeat() {
   } catch {}
 }
 
+// ---------- مشاركة الصلاحية عبر الشبكة المحلية (LAN Share + UDP Discovery) ----------
+const shareState = {
+  httpSrv: null,
+  udpSock: null,
+  hostId: crypto.randomBytes(6).toString('hex'),
+  requests: new Map(), // clientId -> { clientId, clientName, ip, status, pin, token, createdAt }
+  peers: new Map(),    // hostId -> { hostId, hostName, ip, port, lastSeen }
+  bcastTimer: null
+};
+
+function notifyShareUpdate() {
+  if (mainWin && !mainWin.isDestroyed()) {
+    try { mainWin.webContents.send('share:update', getShareStatusPayload()); } catch {}
+  }
+}
+
+function getShareStatusPayload() {
+  const db = readDbFile();
+  const now = Date.now();
+  const c = readConnectCfg();
+  const clients = (db && db.settings && Array.isArray(db.settings.sharedClients)) ? db.settings.sharedClients : [];
+  const peers = [];
+  for (const [hid, p] of shareState.peers.entries()) {
+    if (now - p.lastSeen > 15000) { shareState.peers.delete(hid); continue; }
+    if (hid === shareState.hostId) continue;
+    peers.push(p);
+  }
+  const requests = [...shareState.requests.values()]
+    .filter(r => r.status === 'pending' || r.status === 'pin_ready')
+    .sort((a, b) => b.createdAt - a.createdAt);
+  return {
+    hostName: os.hostname(),
+    ips: getLocalIps(),
+    port: SHARE_HTTP_PORT,
+    connectMode: c,
+    peers,
+    requests,
+    clients: clients.map(x => ({ clientId: x.clientId, clientName: x.clientName, ip: x.ip, approvedAt: x.approvedAt }))
+  };
+}
+
+function isHostActivated(db) {
+  return Boolean(db && db.settings && db.settings.license && db.settings.license.expiresAt && db.settings.license.expiresAt > Date.now());
+}
+
+function startShareServer() {
+  if (!shareState.httpSrv) {
+    const srv = http.createServer((req, res) => {
+      const sendJson = (code, obj) => {
+        res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(obj));
+      };
+      try {
+        const u = new URL(req.url || '/', `http://localhost:${SHARE_HTTP_PORT}`);
+        const p = u.pathname;
+        const reqIp = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+
+        if (p === '/share/info' && req.method === 'GET') {
+          const db = readDbFile();
+          return sendJson(200, { ok: true, hostId: shareState.hostId, hostName: os.hostname(), port: SHARE_HTTP_PORT, activated: isHostActivated(db), ips: getLocalIps() });
+        }
+
+        if (p === '/share/status' && req.method === 'GET') {
+          const cid = u.searchParams.get('clientId') || '';
+          const r = shareState.requests.get(cid);
+          if (!r) {
+            const db = readDbFile();
+            const ex = (db && db.settings && Array.isArray(db.settings.sharedClients)) ? db.settings.sharedClients.find(x => x.clientId === cid) : null;
+            if (ex) return sendJson(200, { status: 'approved', token: ex.token, hostName: os.hostname() });
+            return sendJson(200, { status: 'none' });
+          }
+          return sendJson(200, { status: r.status, hostName: os.hostname(), token: r.status === 'approved' ? r.token : undefined });
+        }
+
+        if (p === '/share/db' && req.method === 'GET') {
+          const token = req.headers['x-share-token'] || '';
+          const db = readDbFile();
+          const ok = token && db && db.settings && Array.isArray(db.settings.sharedClients) && db.settings.sharedClients.some(x => x.token === token);
+          if (!ok) return sendJson(401, { ok: false, error: 'Unauthorized' });
+          return sendJson(200, db);
+        }
+
+        if (req.method === 'POST') {
+          const chunks = [];
+          req.on('data', c => chunks.push(c));
+          req.on('end', () => {
+            try {
+              const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+              if (p === '/share/request') {
+                const cid = String(body.clientId || '').trim();
+                const cname = String(body.clientName || 'جهاز').trim();
+                if (!cid) return sendJson(400, { ok: false });
+                const entry = { clientId: cid, clientName: cname, ip: reqIp, status: 'pending', pin: '', token: '', createdAt: Date.now() };
+                shareState.requests.set(cid, entry);
+                notifyShareUpdate();
+                showDesktopNotif('طلب مشاركة صلاحية — HawazinTime', `الجهاز «${cname}» (${reqIp}) يطلب الاتصال بلوحة النظام`);
+                return sendJson(200, { ok: true, status: 'pending', hostName: os.hostname() });
+              }
+              if (p === '/share/verify') {
+                const cid = String(body.clientId || '').trim();
+                const pin = String(body.pin || '').trim();
+                const r = shareState.requests.get(cid);
+                if (!r || r.status !== 'pin_ready' || !r.pin || r.pin !== pin) {
+                  return sendJson(400, { ok: false, error: 'الرمز غير صحيح' });
+                }
+                const token = crypto.randomBytes(24).toString('hex');
+                r.status = 'approved';
+                r.token = token;
+                const db = readDbFile();
+                if (db) {
+                  if (!db.settings) db.settings = {};
+                  if (!Array.isArray(db.settings.sharedClients)) db.settings.sharedClients = [];
+                  db.settings.sharedClients = db.settings.sharedClients.filter(x => x.clientId !== cid);
+                  db.settings.sharedClients.push({ clientId: cid, clientName: r.clientName, ip: r.ip, token, approvedAt: Date.now() });
+                  appendActivityLog(db, 'sys', `مشاركة الصلاحية: تم ربط الجهاز «${r.clientName}» (${r.ip})`);
+                  writeDbFile(db);
+                  if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
+                }
+                notifyShareUpdate();
+                return sendJson(200, { ok: true, token, hostName: os.hostname() });
+              }
+              if (p === '/share/db') {
+                const token = req.headers['x-share-token'] || '';
+                const cur = readDbFile();
+                const ok = token && cur && cur.settings && Array.isArray(cur.settings.sharedClients) && cur.settings.sharedClients.some(x => x.token === token);
+                if (!ok) return sendJson(401, { ok: false, error: 'Unauthorized' });
+                if (body && body.students && body.devices) {
+                  body.settings = body.settings || {};
+                  if (cur.settings && cur.settings.license) body.settings.license = cur.settings.license;
+                  if (cur.settings && cur.settings.sharedClients) body.settings.sharedClients = cur.settings.sharedClients;
+                  writeDbFile(body);
+                  if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
+                }
+                return sendJson(200, { ok: true });
+              }
+              sendJson(404, { ok: false });
+            } catch { sendJson(400, { ok: false }); }
+          });
+          return;
+        }
+        sendJson(404, { ok: false });
+      } catch { sendJson(500, { ok: false }); }
+    });
+    srv.on('error', () => {});
+    srv.listen(SHARE_HTTP_PORT, '0.0.0.0');
+    shareState.httpSrv = srv;
+  }
+
+  if (!shareState.udpSock) {
+    try {
+      const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      sock.on('error', () => {});
+      sock.on('message', (msg, rinfo) => {
+        try {
+          const data = JSON.parse(msg.toString('utf8'));
+          if (data && data.type === 'hawazin-host' && data.hostId && data.hostId !== shareState.hostId) {
+            shareState.peers.set(data.hostId, {
+              hostId: data.hostId,
+              hostName: data.hostName || rinfo.address,
+              ip: rinfo.address,
+              port: data.port || SHARE_HTTP_PORT,
+              lastSeen: Date.now()
+            });
+          }
+        } catch {}
+      });
+      sock.bind(SHARE_UDP_PORT, () => {
+        try { sock.setBroadcast(true); } catch {}
+      });
+      shareState.udpSock = sock;
+      shareState.bcastTimer = setInterval(() => {
+        try {
+          const c = readConnectCfg();
+          const db = readDbFile();
+          // بث فقط إذا كان هذا الجهاز في الوضع الرئيسي ومفعّل
+          if (c.enabled || !isHostActivated(db)) return;
+          const pkt = Buffer.from(JSON.stringify({
+            type: 'hawazin-host',
+            hostId: shareState.hostId,
+            hostName: os.hostname(),
+            port: SHARE_HTTP_PORT
+          }));
+          sock.send(pkt, 0, pkt.length, SHARE_UDP_PORT, '255.255.255.255', () => {});
+        } catch {}
+      }, 3000);
+    } catch {}
+  }
+}
+
+function stopShareServer() {
+  if (shareState.bcastTimer) { clearInterval(shareState.bcastTimer); shareState.bcastTimer = null; }
+  if (shareState.httpSrv) { try { shareState.httpSrv.close(); } catch {} shareState.httpSrv = null; }
+  if (shareState.udpSock) { try { shareState.udpSock.close(); } catch {} shareState.udpSock = null; }
+}
+
+ipcMain.handle('share:status', () => getShareStatusPayload());
+ipcMain.handle('share:acceptReq', (_e, { clientId }) => {
+  const r = shareState.requests.get(String(clientId || ''));
+  if (!r) return { ok: false };
+  r.pin = String(Math.floor(100000 + Math.random() * 900000));
+  r.status = 'pin_ready';
+  notifyShareUpdate();
+  return { ok: true, pin: r.pin };
+});
+ipcMain.handle('share:rejectReq', (_e, { clientId }) => {
+  const r = shareState.requests.get(String(clientId || ''));
+  if (r) { r.status = 'rejected'; notifyShareUpdate(); }
+  return { ok: true };
+});
+ipcMain.handle('share:revokeClient', (_e, { clientId }) => {
+  const db = readDbFile();
+  if (db && db.settings && Array.isArray(db.settings.sharedClients)) {
+    const target = db.settings.sharedClients.find(x => x.clientId === clientId);
+    db.settings.sharedClients = db.settings.sharedClients.filter(x => x.clientId !== clientId);
+    if (target) appendActivityLog(db, 'sys', `مشاركة الصلاحية: تم إلغاء صلاحية الجهاز «${target.clientName}»`);
+    writeDbFile(db);
+  }
+  shareState.requests.delete(String(clientId || ''));
+  notifyShareUpdate();
+  return { ok: true };
+});
+ipcMain.handle('share:setConnectMode', (_e, { enabled }) => {
+  const c = readConnectCfg();
+  c.enabled = !!enabled;
+  if (!c.enabled) { c.token = ''; c.hostIp = ''; c.hostName = ''; }
+  writeConnectCfg(c);
+  notifyShareUpdate();
+  return c;
+});
+ipcMain.handle('share:requestConnect', async (_e, { ip, port }) => {
+  const c = readConnectCfg();
+  const hostPort = Number(port) || SHARE_HTTP_PORT;
+  try {
+    const res = await fetch(`http://${ip}:${hostPort}/share/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: c.clientId, clientName: os.hostname() })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) return { ok: false, error: 'تعذر إرسال الطلب للجهاز الرئيسي' };
+    c.enabled = true; c.hostIp = ip; c.hostPort = hostPort; c.hostName = data.hostName || ip; c.token = '';
+    writeConnectCfg(c);
+    return { ok: true, status: 'pending', hostName: c.hostName, clientId: c.clientId };
+  } catch {
+    return { ok: false, error: 'تعذر الاتصال بالجهاز الرئيسي، تأكد من أنه على نفس الشبكة' };
+  }
+});
+ipcMain.handle('share:pollConnect', async () => {
+  const c = readConnectCfg();
+  if (!c.hostIp) return { ok: false, status: 'none' };
+  try {
+    const res = await fetch(`http://${c.hostIp}:${c.hostPort || SHARE_HTTP_PORT}/share/status?clientId=${encodeURIComponent(c.clientId)}`);
+    const data = await res.json();
+    if (data.status === 'approved' && data.token) {
+      c.token = data.token;
+      c.hostName = data.hostName || c.hostName;
+      writeConnectCfg(c);
+    }
+    return { ok: true, ...data };
+  } catch {
+    return { ok: false, status: 'error' };
+  }
+});
+ipcMain.handle('share:verifyPin', async (_e, { pin }) => {
+  const c = readConnectCfg();
+  if (!c.hostIp) return { ok: false, error: 'لم يتم تحديد الجهاز الرئيسي' };
+  try {
+    const res = await fetch(`http://${c.hostIp}:${c.hostPort || SHARE_HTTP_PORT}/share/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: c.clientId, pin: String(pin || '').trim() })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) return { ok: false, error: data.error || 'الرمز غير صحيح' };
+    c.enabled = true;
+    c.token = data.token;
+    c.hostName = data.hostName || c.hostName;
+    writeConnectCfg(c);
+    return { ok: true, connectMode: c };
+  } catch {
+    return { ok: false, error: 'تعذر التحقق من الرمز' };
+  }
+});
+
 app.whenReady().then(() => {
   createWindow();
   runDailyAutoBackup();
   setInterval(runDailyAutoBackup, 6 * 3600 * 1000);
   startAdmsServer();
+  startShareServer();
   setInterval(checkAdmsHeartbeat, 20000);
   startTelegramBot();
   setInterval(checkDailyAutoReport, 30000);
   setTimeout(checkLicenseExpiryAlert, 12000);
   setInterval(checkLicenseExpiryAlert, 6 * 3600 * 1000);
 });
-app.on('before-quit', () => { isQuitting = true; stopTelegramBot(); stopRealtimeAll(); stopAdmsServer(); });
+app.on('before-quit', () => { isQuitting = true; stopTelegramBot(); stopRealtimeAll(); stopAdmsServer(); stopShareServer(); });
 app.on('window-all-closed', () => { if (isQuitting) app.quit(); });

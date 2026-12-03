@@ -109,7 +109,14 @@ function readDbFile() {
 function writeDbFile(db) {
   const tmp = dbFile + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(db));
-  if (fs.existsSync(dbFile)) fs.copyFileSync(dbFile, dbFile + '.bak');
+  try {
+    if (fs.existsSync(dbFile)) {
+      const old = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+      if (old && Array.isArray(old.students) && old.students.length > 0) {
+        fs.copyFileSync(dbFile, dbFile + '.bak');
+      }
+    }
+  } catch {}
   fs.renameSync(tmp, dbFile);
   if (typeof broadcastShareDbChanged === 'function') broadcastShareDbChanged();
 }
@@ -140,8 +147,15 @@ ipcMain.handle('db:load', async () => {
   if (c.enabled && c.hostIp && c.token) {
     try {
       const res = await fetch(`http://${c.hostIp}:${c.hostPort || SHARE_HTTP_PORT}/share/db`, {
-        headers: { 'x-share-token': c.token }
+        headers: { 'x-share-token': c.token, 'x-app-version': app.getVersion() }
       });
+      if (res.status === 426) {
+        const j = await res.json().catch(() => ({}));
+        if (mainWin && !mainWin.isDestroyed()) {
+          mainWin.webContents.send('share:versionMismatch', { hostVersion: j.hostVersion || '', clientVersion: app.getVersion() });
+        }
+        return { _versionMismatch: true, hostVersion: j.hostVersion || '' };
+      }
       if (res.status === 401) {
         c.token = '';
         writeConnectCfg(c);
@@ -150,6 +164,7 @@ ipcMain.handle('db:load', async () => {
       }
       if (res.ok) return await res.json();
     } catch {}
+    return { _remoteOffline: true };
   }
   return readDbFile();
 });
@@ -157,12 +172,20 @@ ipcMain.handle('db:load', async () => {
 ipcMain.handle('db:save', async (_e, db) => {
   const c = readConnectCfg();
   if (c.enabled && c.hostIp && c.token) {
+    if (!db || db._remoteOffline || db._versionMismatch) return false;
     try {
       const res = await fetch(`http://${c.hostIp}:${c.hostPort || SHARE_HTTP_PORT}/share/db`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-share-token': c.token },
+        headers: { 'Content-Type': 'application/json', 'x-share-token': c.token, 'x-app-version': app.getVersion() },
         body: JSON.stringify(db)
       });
+      if (res.status === 426) {
+        const j = await res.json().catch(() => ({}));
+        if (mainWin && !mainWin.isDestroyed()) {
+          mainWin.webContents.send('share:versionMismatch', { hostVersion: j.hostVersion || '', clientVersion: app.getVersion() });
+        }
+        return false;
+      }
       if (res.status === 401) {
         c.token = '';
         writeConnectCfg(c);
@@ -1792,9 +1815,22 @@ function startClientSyncStream() {
   stopClientSyncStream();
   const c = readConnectCfg();
   if (!c.enabled || !c.hostIp || !c.token) return;
-  const url = `http://${c.hostIp}:${c.hostPort || SHARE_HTTP_PORT}/share/events?token=${encodeURIComponent(c.token)}`;
+  const url = `http://${c.hostIp}:${c.hostPort || SHARE_HTTP_PORT}/share/events?token=${encodeURIComponent(c.token)}&ver=${encodeURIComponent(app.getVersion())}`;
   try {
     const req = http.get(url, res => {
+      if (res.statusCode === 426) {
+        const ch = [];
+        res.on('data', d => ch.push(d));
+        res.on('end', () => {
+          let hv = '';
+          try { hv = JSON.parse(Buffer.concat(ch).toString('utf8')).hostVersion || ''; } catch {}
+          if (mainWin && !mainWin.isDestroyed()) {
+            mainWin.webContents.send('share:versionMismatch', { hostVersion: hv, clientVersion: app.getVersion() });
+          }
+        });
+        stopClientSyncStream();
+        return;
+      }
       if (res.statusCode === 401) {
         c.token = '';
         writeConnectCfg(c);
@@ -1911,11 +1947,14 @@ function startShareServer() {
 
         if (p === '/share/events' && req.method === 'GET') {
           const token = u.searchParams.get('token') || req.headers['x-share-token'] || '';
+          const cVer = u.searchParams.get('ver') || req.headers['x-app-version'] || '';
+          const hVer = app.getVersion();
+          if (cVer && cVer !== hVer) return sendJson(426, { ok: false, error: 'version_mismatch', hostVersion: hVer, clientVersion: cVer });
           const db = readDbFile();
           const client = token && db && db.settings && Array.isArray(db.settings.sharedClients) && db.settings.sharedClients.find(x => x.token === token);
           if (!client) return sendJson(401, { ok: false, error: 'Unauthorized' });
           res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' });
-          res.write(`data: ${JSON.stringify({ type: 'hello', rev: shareState.rev })}\n\n`);
+          res.write(`data: ${JSON.stringify({ type: 'hello', rev: shareState.rev, hostVersion: hVer })}\n\n`);
           shareState.sseClients.set(res, { token, clientId: client.clientId });
           req.on('close', () => shareState.sseClients.delete(res));
           return;
@@ -1923,6 +1962,9 @@ function startShareServer() {
 
         if (p === '/share/db' && req.method === 'GET') {
           const token = req.headers['x-share-token'] || '';
+          const cVer = req.headers['x-app-version'] || '';
+          const hVer = app.getVersion();
+          if (cVer && cVer !== hVer) return sendJson(426, { ok: false, error: 'version_mismatch', hostVersion: hVer, clientVersion: cVer });
           const db = readDbFile();
           const ok = token && db && db.settings && Array.isArray(db.settings.sharedClients) && db.settings.sharedClients.some(x => x.token === token);
           if (!ok) return sendJson(401, { ok: false, error: 'Unauthorized' });
@@ -1970,10 +2012,18 @@ function startShareServer() {
               }
               if (p === '/share/db') {
                 const token = req.headers['x-share-token'] || '';
+                const cVer = req.headers['x-app-version'] || '';
+                const hVer = app.getVersion();
+                if (cVer && cVer !== hVer) return sendJson(426, { ok: false, error: 'version_mismatch', hostVersion: hVer, clientVersion: cVer });
                 const cur = readDbFile();
                 const ok = token && cur && cur.settings && Array.isArray(cur.settings.sharedClients) && cur.settings.sharedClients.some(x => x.token === token);
                 if (!ok) return sendJson(401, { ok: false, error: 'Unauthorized' });
-                if (body && body.students && body.devices) {
+                if (body && Array.isArray(body.students) && Array.isArray(body.devices)) {
+                  // حماية قصوى: منع أي جهاز تابع من مسح طلاب المضيف بقاعدة بيانات فاضية
+                  if (cur && Array.isArray(cur.students) && cur.students.length > 0 && body.students.length === 0 && !body._explicitWipe) {
+                    return sendJson(409, { ok: false, error: 'Blocked empty student overwrite' });
+                  }
+                  delete body._explicitWipe;
                   body.settings = body.settings || {};
                   if (cur.settings && cur.settings.license) body.settings.license = cur.settings.license;
                   if (cur.settings && cur.settings.sharedClients) body.settings.sharedClients = cur.settings.sharedClients;

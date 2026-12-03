@@ -8,7 +8,7 @@ const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربع�
 const STATUS = { present: 'حاضر', late: 'متأخر', absent: 'غائب', pending: 'لم يبدأ الدوام' };
 
 let db = null, keys = new Set(), saveT = null, syncing = false;
-const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 80, sel: new Set(), deptSel: new Set(), filt: [], deptFilt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, admsSt: null, netInfo: null, shareSt: null, versionLock: null, hostOffline: false, connectFlow: { open: false, step: 'pick', hostIp: '', hostName: '', err: '' }, admsTransfer: { active: false, mode: '', total: 0, remaining: 0, startedAt: 0 }, auditRes: null, auditing: false, fixingAudit: false, locked: false, liveMode: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
+const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 80, sel: new Set(), deptSel: new Set(), filt: [], deptFilt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, admsSt: null, netInfo: null, shareSt: null, backups: null, quickSearch: false, qsQuery: '', versionLock: null, hostOffline: false, connectFlow: { open: false, step: 'pick', hostIp: '', hostName: '', err: '' }, admsTransfer: { active: false, mode: '', total: 0, remaining: 0, startedAt: 0 }, locked: false, liveMode: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', readyFile: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
 
 function gradeOfDeptName(nm) {
   const s = String(nm || '').trim();
@@ -71,7 +71,7 @@ function admsTransferBanner() {
 }
 
 const DEFAULT_TG = {
-  enabled: true,
+  enabled: false,
   password: 'HA20ZN30',
   token: '',
   whitelist: [],
@@ -83,7 +83,7 @@ const DEFAULT_TG = {
 function getTg() {
   if (!db.settings.telegram) db.settings.telegram = Object.assign({}, DEFAULT_TG, { whitelist: [] });
   const t = db.settings.telegram;
-  if (t.enabled === undefined) t.enabled = true;
+  if (t.enabled === undefined) t.enabled = false;
   if (t.password === undefined) t.password = DEFAULT_TG.password;
   if (t.token === undefined) t.token = DEFAULT_TG.token;
   if (!Array.isArray(t.whitelist)) t.whitelist = [];
@@ -198,9 +198,9 @@ function getDashLayout() {
 // ---------- التنقل ----------
 const TABS = {
   home: { name: 'الرئيسية', pages: [['dashboard', '', 'لوحة المعلومات']] },
-  devices: { name: 'الأجهزة', pages: [['devices', '', 'الأجهزة'], ['adms', '', 'سيرفر ADMS'], ['deviceSettings', '', 'إعدادات الأجهزة'], ['punches', '', 'سجلات البصمات']] },
+  devices: { name: 'الأجهزة', pages: [['devices', '', 'الأجهزة'], ['areas', '', 'المناطق'], ['adms', '', 'إعدادات السيرفر'], ['cmdLog', '', 'سجل الأوامر'], ['punches', '', 'سجلات البصمات']] },
   students: { name: 'الطلاب', pages: [['students', '', 'الطلاب'], ['departments', '', 'الأقسام']] },
-  att: { name: 'الحضور والانصراف', pages: [['shifts', '', 'الورديات ووقت التأخير'], ['daily', '', 'التقرير اليومي'], ['absent', '', 'تقرير الغياب'], ['late', '', 'تقرير التأخير'], ['monthly', '', 'التقرير الشهري']] },
+  att: { name: 'الحضور والانصراف', pages: [['shifts', '', 'وقت التحضير والتأخير'], ['daily', '', 'التقرير اليومي'], ['absent', '', 'تقرير الغياب'], ['late', '', 'تقرير التأخير'], ['monthly', '', 'التقرير الشهري']] },
   system: { name: 'النظام', pages: [['settings', '', 'الإعدادات'], ['appearance', '', 'المظهر'], ['telegram', '', 'بوت التيليجرام'], ['activity', '', 'سجل النشاط'], ['backup', '', 'النسخ الاحتياطي'], ['updates', '', 'التحديث'], ['share', '', 'مشاركة الصلاحية'], ['about', '', 'حول']] }
 };
 const ALL_PAGES = Object.values(TABS).flatMap(t => t.pages);
@@ -212,14 +212,52 @@ function getHomeSide() {
   if (!db.settings.homeSide.includes('dashboard')) db.settings.homeSide.unshift('dashboard');
   return db.settings.homeSide;
 }
+function hexToRgbTuple(hex) {
+  const m = String(hex || '').trim().match(/^#?([0-9a-f]{6})$/i);
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function shadeHex(rgb, factor) {
+  const c = v => Math.max(0, Math.min(255, Math.round(v * factor)));
+  return '#' + [c(rgb[0]), c(rgb[1]), c(rgb[2])].map(x => x.toString(16).padStart(2, '0')).join('');
+}
 function applyTheme() {
-  const th = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db && db.settings && db.settings.theme);
+  const th = Object.assign({ mode: 'light', accent: 'purple', customColor: '', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' }, db && db.settings && db.settings.theme);
   const lang = (db && db.settings && db.settings.lang) === 'en' ? 'en' : 'ar';
-  document.documentElement.dataset.mode = th.mode;
-  document.documentElement.dataset.accent = th.accent;
-  document.documentElement.dataset.grad = th.gradient === false ? 'off' : 'on';
-  document.documentElement.lang = lang;
-  document.documentElement.dir = lang === 'en' ? 'ltr' : 'rtl';
+  const root = document.documentElement;
+  root.dataset.mode = th.mode;
+  root.dataset.accent = th.accent;
+  root.dataset.grad = th.gradient === true ? 'on' : 'off';
+  root.dataset.font = th.fontSize || 'md';
+  root.dataset.radius = th.radius || 'med';
+  root.dataset.density = th.density || 'cozy';
+  root.lang = lang;
+  root.dir = lang === 'en' ? 'ltr' : 'rtl';
+  if (th.accent === 'custom' && th.customColor) {
+    const rgb = hexToRgbTuple(th.customColor);
+    if (rgb) {
+      const g2 = shadeHex(rgb, 0.78), g3 = shadeHex(rgb, 1.18);
+      root.style.setProperty('--g', th.customColor);
+      root.style.setProperty('--g-rgb', `${rgb[0]},${rgb[1]},${rgb[2]}`);
+      root.style.setProperty('--g2', g2);
+      root.style.setProperty('--g3', g3);
+      root.style.setProperty('--top-grad', th.gradient === true ? `linear-gradient(120deg,${g2},${th.customColor} 52%,${g3})` : th.customColor);
+    }
+  } else {
+    ['--g', '--g-rgb', '--g2', '--g3', '--top-grad'].forEach(k => root.style.removeProperty(k));
+  }
+}
+
+function getAreas() {
+  if (!db) return [];
+  if (!Array.isArray(db.areas)) {
+    const set = new Set(['عام']);
+    for (const d of (db.devices || [])) if (d.area && String(d.area).trim()) set.add(String(d.area).trim());
+    db.areas = [...set].map(name => ({ id: uid(), name }));
+  }
+  if (!db.areas.length) db.areas.push({ id: uid(), name: 'عام' });
+  return db.areas;
 }
 
 function go(page, keepTab) { ui.sel.clear(); ui.page = page; if (!keepTab) ui.tab = pageTab(page); ui.limit = 200; render(); }
@@ -245,11 +283,26 @@ function addLog(type, text) {
   db.logs.unshift({ ts: Date.now(), type: type || 'sys', text: String(text || '') });
   if (db.logs.length > 250) db.logs.length = 250;
 }
-function fmt12(ms) {
+function is24h() { return !!(db && db.settings && db.settings.timeFormat === '24'); }
+function fmtTime(ms, withSec = false) {
   const d = new Date(ms);
-  const h24 = d.getHours();
-  return `${L.pad(h24 % 12 || 12)}:${L.pad(d.getMinutes())}:${L.pad(d.getSeconds())} ${h24 >= 12 ? 'م' : 'ص'}`;
+  const h24 = d.getHours(), m = L.pad(d.getMinutes()), sec = L.pad(d.getSeconds());
+  if (is24h()) return withSec ? `${L.pad(h24)}:${m}:${sec}` : `${L.pad(h24)}:${m}`;
+  const isEn = db && db.settings && db.settings.lang === 'en';
+  const ap = h24 >= 12 ? (isEn ? 'PM' : 'م') : (isEn ? 'AM' : 'ص');
+  const h12 = L.pad(h24 % 12 || 12);
+  return withSec ? `${h12}:${m}:${sec} ${ap}` : `${h12}:${m} ${ap}`;
 }
+function fmtHmStr(hhmm) {
+  const m = String(hhmm || '').match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return hhmm || '-';
+  const h24 = Number(m[1]), min = m[2];
+  if (is24h()) return `${L.pad(h24)}:${min}`;
+  const isEn = db && db.settings && db.settings.lang === 'en';
+  const ap = h24 >= 12 ? (isEn ? 'PM' : 'م') : (isEn ? 'AM' : 'ص');
+  return `${L.pad(h24 % 12 || 12)}:${min} ${ap}`;
+}
+function fmt12(ms) { return fmtTime(ms, true); }
 function toast(msg, type) { const d = document.createElement('div'); d.className = 'toast ' + (type || ''); d.textContent = msg; $('#toasts').append(d); setTimeout(() => d.remove(), 4200); }
 const deptName = id => (db.departments.find(d => d.id === id) || {}).name || '-';
 const shiftOf = s => db.shifts.find(x => x.id === s.shift) || db.shifts.find(x => x.id === db.settings.defaultShift) || db.shifts[0];
@@ -437,20 +490,33 @@ function devStatusHtml(state) {
 PAGES.devices = () => {
   const ast = ui.admsSt;
   const admsBySn = new Map(((ast && ast.devices) || []).map(x => [x.sn, x]));
+  const areas = getAreas();
+  const af = ui.f.darea || '';
+  const list = af ? db.devices.filter(d => (d.area || '') === af) : db.devices;
   return head('الأجهزة', 'جميع عمليات المزامنة والتواصل مع أجهزة البصمة تتم عبر سيرفر ADMS المدمج', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn" data-act="admsPushToDevices">مزامنة للأجهزة</button><button class="btn ghost" data-act="admsPullFromDevices">مزامنة من الأجهزة</button>`) +
   admsTransferBanner() +
-  `<div class="card">${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'المنطقة' }, { h: 'عنوان IP' }, { h: 'الحالة (ADMS)' }, { h: 'آخر اتصال' }, { h: 'الطلاب', n: 1 }, { h: 'البصمات', n: 1 }, { h: '' }],
-    db.devices.map(d => {
+  `<div class="bar"><select data-f="darea"><option value="">كل المناطق</option>${areas.map(a => `<option value="${esc(a.name)}" ${af === a.name ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div>` +
+  `<div class="card">${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'المنطقة' }, { h: 'عنوان IP' }, { h: 'الحالة' }, { h: 'آخر اتصال' }, { h: 'الطلاب', n: 1 }, { h: 'البصمات', n: 1 }, { h: '' }],
+    list.map(d => {
       const ad = d.sn ? admsBySn.get(d.sn) : null;
       const st = ad ? ad.state : 'offline';
       const lastTs = (ad && ad.lastSeen) || 0;
-      return `<tr><td><b>${esc(d.name)}</b></td><td dir="ltr" style="text-align:right">${esc(d.sn || '-')}</td><td>${esc(d.area || '-')}</td><td dir="ltr" style="text-align:right">${esc(d.ip || '-')}</td><td>${devStatusHtml(st)}</td><td>${lastTs ? L.dayKey(lastTs) + ' ' + L.hm(lastTs) : '-'}</td><td class="num">${d.userCount || db.students.length}</td><td class="num">${d.logCount || 0}</td><td><button class="btn sm ghost" data-act="restartDevice" data-id="${d.id}">إعادة تشغيل</button> <button class="btn sm ghost" data-act="editDevice" data-id="${d.id}">تعديل</button> <button class="btn sm danger" data-act="delDevice" data-id="${d.id}">حذف</button></td></tr>`;
-    }), 'لا توجد أجهزة — اربط جهاز البصمة بسيرفر ADMS وسيظهر هنا تلقائياً')}</div>
+      return `<tr><td><b>${esc(d.name)}</b></td><td dir="ltr" style="text-align:right">${esc(d.sn || '-')}</td><td>${esc(d.area || '-')}</td><td dir="ltr" style="text-align:right">${esc(d.ip || '-')}</td><td>${devStatusHtml(st)}</td><td>${lastTs ? L.dayKey(lastTs) + ' ' + fmtTime(lastTs) : '-'}</td><td class="num">${d.userCount || db.students.length}</td><td class="num">${d.logCount || 0}</td><td><button class="btn sm ghost" data-act="restartDevice" data-id="${d.id}">إعادة تشغيل</button> <button class="btn sm ghost" data-act="editDevice" data-id="${d.id}">تعديل</button> <button class="btn sm danger" data-act="delDevice" data-id="${d.id}">حذف</button></td></tr>`;
+    }), 'لا توجد أجهزة — اربط جهاز البصمة بالسيرفر وسيظهر هنا تلقائياً')}</div>
   <p class="note">المزامنة التلقائية للطلاب والأسماء والصور تعمل باتجاه واحد (من التطبيق ← الأجهزة)، بينما بصمات الأصابع وسجلات الحضور تتزامن تلقائياً بالكامل.</p>`;
 };
 
+PAGES.areas = () => {
+  const areas = getAreas();
+  return `<div class="page-center">` +
+    head('المناطق', 'أنشئ وعدّل مناطق أجهزة البصمة (مثل البوابات أو المباني)', `<button class="btn" data-act="addArea">+ إضافة منطقة</button>`) +
+    `<div class="card">${table([{ h: 'اسم المنطقة' }, { h: 'عدد الأجهزة', n: 1 }, { h: '' }],
+      areas.map(a => `<tr><td><b>${esc(a.name)}</b></td><td class="num">${db.devices.filter(d => (d.area || '') === a.name).length}</td><td><button class="btn sm ghost" data-act="editArea" data-id="${a.id}">تعديل</button> ${areas.length > 1 ? `<button class="btn sm danger" data-act="delArea" data-id="${a.id}">حذف</button>` : ''}</td></tr>`),
+      'لا توجد مناطق')}</div></div>`;
+};
+
 PAGES.adms = () => {
-  const admsCfg = Object.assign({ enabled: true, port: 80 }, db.settings.adms);
+  const admsCfg = Object.assign({ enabled: true, port: 80, autoPush: true }, db.settings.adms);
   const ast = ui.admsSt;
   const ips = (ast && ast.ips && ast.ips.length) ? ast.ips : ['127.0.0.1'];
   const ipStr = ips[0];
@@ -458,24 +524,19 @@ PAGES.adms = () => {
     : ast && ast.error ? `<span class="badge b-offline">${esc(ast.error)}</span>`
     : ast && ast.running ? `<span class="badge b-online">يعمل — ${ipStr}:${ast.port}</span>`
     : `<span class="badge b-pending">جاري التشغيل...</span>`;
-  const admsDevs = (ast && Array.isArray(ast.devices)) ? ast.devices : [];
-  const devBySn = new Map(db.devices.filter(d => d.sn).map(d => [d.sn, d]));
-  const cmdLog = (ast && Array.isArray(ast.cmdLog)) ? ast.cmdLog : [];
-  const pendCount = (ast && ast.totalPending) || 0;
   const ni = ui.netInfo;
-  const stMap = { pending: ['b-pending', 'بالانتظار'], sent: ['b-online', 'تم الإرسال'], done: ['b-online', 'تم التنفيذ'], cancelled: ['b-offline', 'ملغي'] };
-  return head('سيرفر ADMS', 'إعدادات سيرفر الدفع السحابي وسجل الأوامر وتثبيت عنوان IP الكمبيوتر', `<button class="btn" data-act="admsPushToDevices">مزامنة للأجهزة</button><button class="btn ghost" data-act="admsPullFromDevices">مزامنة من الأجهزة</button>`) +
-  admsTransferBanner() +
+  return `<div class="page-center">` +
+  head('إعدادات السيرفر', 'إعدادات سيرفر ADMS المدمج وتثبيت عنوان IP الكمبيوتر') +
   `<div class="grid" style="gap:16px">
     <div class="card pad" style="display:grid;gap:14px">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
         <div>
           <div style="font-weight:700;font-size:15.5px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">حالة سيرفر ADMS المدمج ${admsBadge}</div>
-          <div class="note" style="margin:4px 0 0">المزامنة التلقائية تنقل تعديلات الطلاب والأسماء والصور من التطبيق إلى الأجهزة، وتنسخ البصمات الجديدة بين جميع الأجهزة تلقائياً.</div>
+          <div class="note" style="margin:4px 0 0">يربط أجهزة البصمة بالتطبيق مباشرة عبر الشبكة لتسجيل الحضور ومزامنة البيانات.</div>
         </div>
         <label class="switch"><input type="checkbox" data-act="toggleAdms" ${admsCfg.enabled !== false ? 'checked' : ''}><span></span></label>
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:10px 14px;border-radius:12px;background:var(--ghost)">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:12px 14px;border-radius:12px;background:var(--ghost)">
         <div>
           <div style="font-weight:700">المزامنة التلقائية من التطبيق إلى الأجهزة</div>
           <div class="note" style="margin:2px 0 0">${admsCfg.autoPush !== false ? 'مفعّلة: أي إضافة أو تعديل على الطلاب والصور ينرسل تلقائياً للأجهزة.' : 'متوقفة: لن تُرسل تعديلات الطلاب تلقائياً إلا عند الضغط على «مزامنة للأجهزة».'}</div>
@@ -499,7 +560,7 @@ PAGES.adms = () => {
         <b>طريقة ربط جهاز البصمة بالسيرفر:</b><br>
         1. افتح قائمة جهاز البصمة ← <b>الاتصالات (Comm)</b> ← <b>إعدادات السيرفر السحابي (ADMS / Cloud Server)</b>.<br>
         2. أدخل عنوان السيرفر <b dir="ltr">${esc(ipStr)}</b> والمنفذ <b dir="ltr">${admsCfg.port}</b> (مع إيقاف HTTPS).<br>
-        3. بمجرد اتصال الجهاز سيظهر تلقائياً في القائمة أدناه.
+        3. بمجرد اتصال الجهاز سيظهر تلقائياً في صفحة «الأجهزة».
       </div>
     </div>
 
@@ -520,116 +581,41 @@ PAGES.adms = () => {
         <span class="badge b-online" dir="ltr">IP: ${esc(ni.ip)}</span>
         <span class="badge b-pending" dir="ltr">Mask: ${esc(ni.mask)}</span>
         <span class="badge b-pending" dir="ltr">Gateway: ${esc(ni.gateway || '-')}</span>
-        <span class="badge ${ni.dhcp === 'Disabled' ? 'b-online' : 'b-pending'}">الحالة: ${ni.dhcp === 'Disabled' ? 'مثبّت (Static)' : 'تلقائي (DHCP)'}</span>
+        ${ni.dhcp ? `<span class="badge ${ni.dhcp === 'Disabled' ? 'b-online' : 'b-pending'}">الحالة: ${ni.dhcp === 'Disabled' ? 'مثبّت (Static)' : 'تلقائي (DHCP)'}</span>` : ''}
       </div>` : `<div class="note" style="margin:0">${ni && ni.error ? esc(ni.error) : 'جاري قراءة بيانات الشبكة...'}</div>`}
     </div>
-
-    <div class="card">
-      <div style="padding:14px 18px;border-bottom:1px solid var(--line);font-weight:700">الأجهزة المتصلة عبر ADMS (${admsDevs.length})</div>
-      ${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'الحالة' }, { h: 'آخر نبضة اتصال' }, { h: 'أوامر بالانتظار', n: 1 }],
-        admsDevs.map(item => {
-          const d = devBySn.get(item.sn);
-          const name = d ? d.name : ('جهاز ' + item.sn.slice(-4));
-          const stBadge = devStatusHtml(item.state || (item.online ? 'online' : 'offline'));
-          const last = item.lastSeen ? (L.dayKey(item.lastSeen) + ' ' + L.hm(item.lastSeen)) : '-';
-          return `<tr><td><b>${esc(name)}</b></td><td dir="ltr" style="text-align:right">${esc(item.sn)}</td><td>${stBadge}</td><td>${last}</td><td class="num">${item.pending}</td></tr>`;
-        }), 'لا توجد أجهزة متصلة عبر ADMS حالياً')}
-    </div>
-
-    <div class="card">
-      <div style="padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-        <div style="font-weight:700">سجل أوامر ADMS (${cmdLog.length}) ${pendCount ? `<span class="badge b-pending">بالانتظار: ${pendCount}</span>` : ''}</div>
-        ${pendCount ? `<button class="btn sm danger" data-act="admsCancelAll">إيقاف كل الأوامر المعلقة</button>` : ''}
-      </div>
-      ${table([{ h: '#' }, { h: 'الجهاز' }, { h: 'الأمر' }, { h: 'الحالة' }, { h: 'الوقت' }, { h: '' }],
-        cmdLog.slice(0, 60).map(c => {
-          const d = devBySn.get(c.sn);
-          const nm = d ? d.name : c.sn;
-          const [cls, txt] = stMap[c.status] || ['b-pending', c.status];
-          return `<tr><td class="num">${c.id}</td><td>${esc(nm)}</td><td>${esc(c.label)}</td><td><span class="badge ${cls}">${txt}</span></td><td dir="ltr" style="text-align:right">${L.hm(c.createdAt)}</td><td>${c.status === 'pending' ? `<button class="btn sm danger" data-act="admsCancelCmd" data-cid="${c.id}">إيقاف</button>` : ''}</td></tr>`;
-        }), 'لا توجد أوامر مسجلة بعد')}
-    </div>
-  </div>`;
+  </div></div>`;
 };
 
-PAGES.deviceSettings = () => {
-  const audit = ui.auditRes;
-  const hasMissing = audit && audit.results.some(r => r.online && !r.synced);
-  const syncedCount = audit ? audit.results.filter(r => r.online && r.synced).length : 0;
-  return head('إعدادات الأجهزة', 'فحص ومطابقة النواقص وأدوات التحكم والمزامنة لجميع أجهزة البصمة') +
-  `<div class="grid" style="gap:16px">
-    <div class="card pad" style="display:grid;gap:14px">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-        <div>
-          <h3 style="margin:0">فحص ومطابقة النواقص بين الأجهزة</h3>
-          <div class="note" style="margin:4px 0 0">يفحص كل جهاز مباشرة ويقارن الطلاب وبصمات الأصابع الموجودة فيه مع التطبيق وبقية الأجهزة لاكتشاف أي نقص وإصلاحه فوراً.</div>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn" data-act="runSyncAudit" ${ui.auditing || ui.fixingAudit ? 'disabled' : ''}>${ui.auditing ? 'جاري الفحص...' : 'فحص الأجهزة الآن'}</button>
-          <button class="btn ghost" data-act="fixSyncAudit" ${ui.auditing || ui.fixingAudit || !db.devices.length ? 'disabled' : ''}>${ui.fixingAudit ? 'جاري الإصلاح...' : 'إصلاح ومزامنة النواقص'}</button>
-        </div>
-      </div>
-      ${audit ? `
-        <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:13px">
-          <span class="badge b-pending">إجمالي الطلاب بالتطبيق: ${audit.totalExpectedUsers}</span>
-          <span class="badge b-pending">إجمالي قوالب البصمات: ${audit.totalExpectedTpls}</span>
-          <span class="badge ${hasMissing ? 'b-offline' : 'b-online'}">الأجهزة المتطابقة: ${syncedCount} / ${audit.results.length}</span>
-          <span class="note" style="margin:0;align-self:center">آخر فحص: ${L.hm(audit.checkedAt)}</span>
-        </div>
-        <div style="border:1px solid var(--line);border-radius:12px;overflow:hidden">
-          ${table([{ h: 'اسم الجهاز' }, { h: 'عنوان IP' }, { h: 'الاتصال' }, { h: 'الطلاب بالجهاز', n: 1 }, { h: 'البصمات بالجهاز', n: 1 }, { h: 'طلاب ناقصين', n: 1 }, { h: 'بصمات ناقصة', n: 1 }, { h: 'حالة التطابق' }],
-            audit.results.map(r => {
-              const missList = r.missingUsers.slice(0, 5).map(u => u.name).join('، ') + (r.missingUsers.length > 5 ? ` (+${r.missingUsers.length - 5})` : '');
-              const stHtml = !r.online ? `<span class="badge b-offline" title="${esc(r.error)}">غير متصل</span>`
-                : r.synced ? `<span class="badge b-online">متطابق 100%</span>`
-                : `<span class="badge b-offline">يوجد نواقص</span>`;
-              return `<tr>
-                <td><b>${esc(r.name)}</b></td>
-                <td dir="ltr" style="text-align:right">${esc(r.ip)}</td>
-                <td><span class="badge ${r.online ? 'b-online' : 'b-offline'}">${r.online ? 'متصل' : 'غير متصل'}</span></td>
-                <td class="num">${r.online ? r.userCount : '-'}</td>
-                <td class="num">${r.online ? r.tplCount : '-'}</td>
-                <td class="num" title="${esc(missList)}">${r.online ? (r.missingUsers.length ? `<b style="color:var(--red)">${r.missingUsers.length}</b>` : '0') : '-'}</td>
-                <td class="num">${r.online ? (r.missingTpls ? `<b style="color:var(--red)">${r.missingTpls}</b>` : '0') : '-'}</td>
-                <td>${stHtml}</td>
-              </tr>`;
-            }), 'لا توجد أجهزة للفحص')}
-        </div>
-      ` : `<div class="note" style="margin:0">اضغط «فحص الأجهزة الآن» لعرض تقرير التطابق بين الأجهزة.</div>`}
-    </div>
-
-    <div class="card pad" style="display:grid;gap:14px">
-      <div>
-        <h3 style="margin:0">أدوات التحكم والمزامنة</h3>
-        <div class="note" style="margin:4px 0 0">إجراءات سريعة تطبق على جميع أجهزة البصمة المتصلة.</div>
-      </div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap">
-        <button class="btn ghost" data-act="cloneFingerprints">نسخ البصمات بين الأجهزة</button>
-        <button class="btn ghost" data-act="syncDevicesTime">ضبط وقت الأجهزة</button>
-        <button class="btn ghost" data-act="pushAllStudents">رفع الطلاب للأجهزة</button>
-        <button class="btn ghost" data-act="admsSyncAll">مزامنة شاملة عبر ADMS</button>
-      </div>
-    </div>
-
-    <div class="card pad" style="display:grid;gap:12px">
-      <div class="fld" style="max-width:340px">
-        <label>المزامنة التلقائية مع الأجهزة</label>
-        <select data-set="auto">${[[0, 'متوقفة'], [2, 'كل دقيقتين'], [5, 'كل 5 دقائق'], [15, 'كل 15 دقيقة'], [30, 'كل 30 دقيقة'], [60, 'كل ساعة']].map(([v, l]) => `<option value="${v}" ${(db.settings.autoSyncMin || 0) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-      </div>
-    </div>
-  </div>`;
+PAGES.cmdLog = () => {
+  const ast = ui.admsSt;
+  const devBySn = new Map(db.devices.filter(d => d.sn).map(d => [d.sn, d]));
+  const cmdLog = (ast && Array.isArray(ast.cmdLog)) ? ast.cmdLog : [];
+  const pendCount = (ast && ast.totalPending) || 0;
+  const stMap = { pending: ['b-pending', 'بالانتظار'], sent: ['b-online', 'تم الإرسال'], done: ['b-online', 'تم التنفيذ'], cancelled: ['b-offline', 'ملغي'] };
+  return head('سجل الأوامر', `آخر ${cmdLog.length} أمر بين السيرفر وأجهزة البصمة` + (pendCount ? ` (بالانتظار: ${pendCount})` : ''), pendCount ? `<button class="btn danger sm" data-act="admsCancelAll">إيقاف كل الأوامر المعلقة</button>` : '') +
+  admsTransferBanner() +
+  `<div class="card">${table([{ h: '#' }, { h: 'الجهاز' }, { h: 'الأمر' }, { h: 'الحالة' }, { h: 'الوقت' }, { h: '' }],
+    cmdLog.slice(0, 120).map(c => {
+      const d = devBySn.get(c.sn);
+      const nm = d ? d.name : c.sn;
+      const [cls, txt] = stMap[c.status] || ['b-pending', c.status];
+      return `<tr><td class="num">${c.id}</td><td>${esc(nm)}</td><td>${esc(c.label)}</td><td><span class="badge ${cls}">${txt}</span></td><td dir="ltr" style="text-align:right">${fmtTime(c.createdAt)}</td><td>${c.status === 'pending' ? `<button class="btn sm danger" data-act="admsCancelCmd" data-cid="${c.id}">إيقاف</button>` : ''}</td></tr>`;
+    }), 'لا توجد أوامر مسجلة بعد')}</div>`;
 };
 
 PAGES.punches = () => {
-  const f = ui.f; const day = f.pday || '', q = f.pq || '';
+  const f = ui.f; const day = f.pday || '', q = f.pq || '', parea = f.parea || '';
   let list = db.punches; if (day) list = list.filter(p => L.dayKey(p[1]) === day);
   const names = new Map(db.students.map(s => [String(s.id), s.name]));
+  const dvObj = new Map(db.devices.map(d => [d.id, d]));
+  if (parea) list = list.filter(p => { const d = dvObj.get(p[2]); return d && (d.area || '') === parea; });
   if (q) list = list.filter(p => L.matchQuery((names.get(p[0]) || '') + ' ' + p[0], q));
   const total = list.length; list = list.slice().sort((a, b) => b[1] - a[1]).slice(0, ui.limit);
-  const dv = new Map(db.devices.map(d => [d.id, d.name]));
+  const areas = getAreas();
   return head('سجلات البصمات', `إجمالي ${total} بصمة`, `<button class="btn ghost" data-act="expPunches">تصدير Excel</button>`) +
-    `<div class="bar"><input type="date" data-f="pday" value="${day}"><input data-f="pq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"></div>
-    <div class="card">${table([{ h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'التاريخ' }, { h: 'الوقت' }, { h: 'الجهاز' }], list.map(p => `<tr><td>${p[0]}</td><td>${esc(names.get(p[0]) || '-')}</td><td>${L.dayKey(p[1])}</td><td dir="ltr" style="text-align:right">${L.hm(p[1])}</td><td>${esc(dv.get(p[2]) || '-')}</td></tr>`), 'لا توجد بصمات')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
+    `<div class="bar"><input type="date" data-f="pday" value="${day}"><select data-f="parea"><option value="">كل المناطق</option>${areas.map(a => `<option value="${esc(a.name)}" ${parea === a.name ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select><input data-f="pq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"></div>
+    <div class="card">${table([{ h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'التاريخ' }, { h: 'الوقت' }, { h: 'الجهاز' }, { h: 'المنطقة' }], list.map(p => { const d = dvObj.get(p[2]); return `<tr><td>${p[0]}</td><td>${esc(names.get(p[0]) || '-')}</td><td>${L.dayKey(p[1])}</td><td dir="ltr" style="text-align:right">${fmtTime(p[1])}</td><td>${esc(d ? d.name : '-')}</td><td>${esc(d && d.area ? d.area : '-')}</td></tr>`; }), 'لا توجد بصمات')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${list.length} من ${total})</p>` : ''}`;
 };
 
 PAGES.students = () => {
@@ -678,9 +664,14 @@ PAGES.departments = () => {
 
 PAGES.shifts = () => {
   const ab = db.settings.absenceEnabled !== false;
-  return head('الورديات ووقت التأخير', 'حدد وقت بدء التحضير، ووقت بداية التأخير، ووقت انتهائه', `<button class="btn" data-act="addShift">+ إضافة وردية</button>`) +
+  const s = db.settings;
+  return head('وقت التحضير والتأخير', 'حدد وقت بدء التحضير، ووقت بداية التأخير، وانتهائه، وأيام الإجازة', `<button class="btn" data-act="addShift">+ إضافة وردية</button>`) +
   `<div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px"><div><b>احتساب الغياب</b><div class="note" style="margin:2px 0 0">${ab ? 'مفعّل: من لم يبصم قبل انتهاء وقت التأخير يُحسب غائباً.' : 'معطّل بالكامل: لا يظهر الغياب في أي شاشة أو تقرير أو ملف Excel، ومن بصم بعد انتهاء التأخير يُحسب متأخراً.'}</div></div><label class="switch"><input type="checkbox" data-act="toggleAbsence" ${ab ? 'checked' : ''}><span></span></label></div>
-  <div class="card">${table([{ h: 'اسم الوردية' }, { h: 'بدء التحضير', n: 1 }, { h: 'بداية التأخير', n: 1 }, { h: 'انتهاء التأخير', n: 1 }, { h: '' }], db.shifts.map(s => `<tr><td><b>${esc(s.name)}</b>${s.id === db.settings.defaultShift ? '<span class="tag">الافتراضية</span>' : ''}</td><td class="num">${s.prep}</td><td class="num">${s.lateFrom}</td><td class="num">${s.lateTo}</td><td>${s.id !== db.settings.defaultShift ? `<button class="btn sm ghost" data-act="defShift" data-id="${s.id}">جعلها افتراضية</button> ` : ''}<button class="btn sm ghost" data-act="editShift" data-id="${s.id}">تعديل</button>${db.shifts.length > 1 ? `<button class="btn sm danger" data-act="delShift" data-id="${s.id}">حذف</button>` : ''}</td></tr>`))}</div>
+  <div class="card">${table([{ h: 'اسم الوردية' }, { h: 'بدء التحضير', n: 1 }, { h: 'بداية التأخير', n: 1 }, { h: 'انتهاء التأخير', n: 1 }, { h: '' }], db.shifts.map(sh => `<tr><td><b>${esc(sh.name)}</b>${sh.id === db.settings.defaultShift ? '<span class="tag">الافتراضية</span>' : ''}</td><td class="num" dir="ltr">${fmtHmStr(sh.prep)}</td><td class="num" dir="ltr">${fmtHmStr(sh.lateFrom)}</td><td class="num" dir="ltr">${fmtHmStr(sh.lateTo)}</td><td>${sh.id !== db.settings.defaultShift ? `<button class="btn sm ghost" data-act="defShift" data-id="${sh.id}">جعلها افتراضية</button> ` : ''}<button class="btn sm ghost" data-act="editShift" data-id="${sh.id}">تعديل</button>${db.shifts.length > 1 ? `<button class="btn sm danger" data-act="delShift" data-id="${sh.id}">حذف</button>` : ''}</td></tr>`))}</div>
+  <div class="card pad" style="margin-top:16px;display:grid;gap:14px">
+    <div class="fld"><label><b>أيام الإجازة الأسبوعية</b></label><div class="chk">${DAYS.map((d, i) => `<label><input type="checkbox" data-attset="wk" value="${i}" ${s.weekend.includes(i) ? 'checked' : ''}>${d}</label>`).join('')}</div></div>
+    <div class="fld"><label><b>الإجازات الرسمية</b> (تاريخ في كل سطر بصيغة 2026-12-25)</label><textarea data-attset="hol" rows="3">${esc(s.holidays.join('\n'))}</textarea></div>
+  </div>
   <div class="card pad" style="margin-top:16px;line-height:2"><b>كيف تُحسب البصمة؟</b><br>قبل «بدء التحضير»: لا تُعتبر دخولاً.<br>من «بدء التحضير» إلى «بداية التأخير»: حضور في الوقت.<br>من «بداية التأخير» إلى «انتهاء التأخير»: متأخر، وتُحسب المدة من بداية التأخير.<br>${ab ? 'بعد «انتهاء التأخير»: غائب.' : 'بعد «انتهاء التأخير»: متأخر (الغياب معطّل).'}</div>`;
 };
 
@@ -705,7 +696,7 @@ function reportPage(kind) {
       <select data-f="rgr">${gradeOptions(gr)}</select><select data-f="rd">${deptOptions(dp, true)}</select><select data-f="rsort">${sortOptions(sort, true, true)}</select><input data-f="rq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"></div>
     <div class="grid g4" style="margin-bottom:14px;grid-template-columns:repeat(${ab ? 3 : 2},1fr)"><div class="card stat green"><div><b>${sm.present}</b><span>حضور في الوقت</span></div></div><div class="card stat amb"><div><b>${sm.late}</b><span>تأخير</span></div></div>${ab ? `<div class="card stat red"><div><b>${sm.absent}</b><span>غياب</span></div></div>` : ''}</div>
     <div class="card">${table([{ h: 'التاريخ' }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الدخول', n: 1 }, { h: 'التأخير', n: 1 }, { h: 'الحالة' }],
-      shown.map(r => `<tr><td>${r.date} <small style="color:#6b7280">${DAYS[L.parseDay(r.date).getDay()]}</small></td><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td class="num" dir="ltr">${r.first ? L.hm(r.first) : '-'}</td><td class="num">${r.lateMin ? L.fmtMin(r.lateMin) : '-'}</td><td>${statusBadge(r.status)}</td></tr>`), 'لا توجد نتائج')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
+      shown.map(r => `<tr><td>${r.date} <small style="color:#6b7280">${DAYS[L.parseDay(r.date).getDay()]}</small></td><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td class="num" dir="ltr">${r.first ? fmtTime(r.first) : '-'}</td><td class="num">${r.lateMin ? L.fmtMin(r.lateMin) : '-'}</td><td>${statusBadge(r.status)}</td></tr>`), 'لا توجد نتائج')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
 }
 PAGES.daily = () => reportPage('daily'); PAGES.absent = () => reportPage('absent'); PAGES.late = () => reportPage('late');
 
@@ -724,109 +715,163 @@ PAGES.monthly = () => {
       rows.slice(0, ui.limit).map(r => `<tr><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td class="num">${r.present}</td><td class="num">${r.late}</td><td class="num">${r.lateMin ? L.fmtMin(r.lateMin) : '-'}</td>${ab ? `<td class="num">${r.absent ? `<span class="badge b-absent">${r.absent}</span>` : 0}</td>` : ''}</tr>`), 'لا توجد بيانات')}</div>${rows.length > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button></p>` : ''}`;
 };
 
-PAGES.settings = () => { const s = db.settings; const curLang = s.lang === 'en' ? 'en' : 'ar'; return head('الإعدادات') + `<div class="card pad" style="max-width:720px;display:grid;gap:18px">
-  <div class="fld">
-    <label>لغة التطبيق</label>
-    <div class="theme-opts">
-      <button class="theme-opt ${curLang === 'ar' ? 'on' : ''}" data-act="setLang" data-val="ar">العربية</button>
-      <button class="theme-opt ${curLang === 'en' ? 'on' : ''}" data-act="setLang" data-val="en">English</button>
+PAGES.settings = () => {
+  const s = db.settings;
+  const curLang = s.lang === 'en' ? 'en' : 'ar';
+  const tf = s.timeFormat === '24' ? '24' : '12';
+  return `<div class="page-center">` + head('الإعدادات', 'تُحفظ الإعدادات تلقائياً فور التغيير') + `<div class="grid" style="gap:16px">
+  <div class="card pad" style="display:grid;gap:16px">
+    <h3 style="margin:0">الإعدادات العامة</h3>
+    <div class="grid g2" style="gap:14px">
+      <div class="fld">
+        <label>لغة التطبيق</label>
+        <select data-act-chg="setLangSel">
+          <option value="ar" ${curLang === 'ar' ? 'selected' : ''}>العربية</option>
+          <option value="en" ${curLang === 'en' ? 'selected' : ''}>English</option>
+        </select>
+      </div>
+      <div class="fld">
+        <label>تنسيق الوقت في التطبيق</label>
+        <select data-act-chg="setTimeFormat">
+          <option value="12" ${tf === '12' ? 'selected' : ''}>نظام 12 ساعة (ص / م)</option>
+          <option value="24" ${tf === '24' ? 'selected' : ''}>نظام 24 ساعة</option>
+        </select>
+      </div>
+    </div>
+    <div class="fld">
+      <label>ترميز أسماء الطلاب القادمة من الجهاز</label>
+      <select data-set="enc">${[['auto','تلقائي'],['windows-1256','Windows-1256 (عربي)'],['utf-8','UTF-8'],['utf-16le','UTF-16'],['iso-8859-6','ISO-8859-6']].map(([v,l])=>`<option value="${v}" ${(s.nameEnc||'auto')===v?'selected':''}>${l}</option>`).join('')}</select>
     </div>
   </div>
-  <div class="fld"><label>أيام الإجازة الأسبوعية</label><div class="chk">${DAYS.map((d, i) => `<label><input type="checkbox" data-set="wk" value="${i}" ${s.weekend.includes(i) ? 'checked' : ''}>${d}</label>`).join('')}</div></div>
-  <div class="fld"><label>الإجازات الرسمية (تاريخ في كل سطر بصيغة 2026-12-25)</label><textarea data-set="hol" rows="3">${esc(s.holidays.join('\n'))}</textarea></div>
-  <div class="fld"><label>المزامنة التلقائية مع الأجهزة</label><select data-set="auto">${[[0, 'متوقفة'], [30, 'كل 30 ثانية'], [60, 'كل دقيقة'], [300, 'كل 5 دقائق']].map(([v, l]) => `<option value="${v}" ${s.autoSyncSec === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-  <div class="fld"><label>ترميز أسماء الطلاب القادمة من الجهاز (غيّره إذا ظهرت الأسماء مشوهة ثم اضغط «سحب الطلاب»)</label><select data-set="enc">${[['auto','تلقائي'],['windows-1256','Windows-1256 (عربي)'],['utf-8','UTF-8'],['utf-16le','UTF-16'],['iso-8859-6','ISO-8859-6']].map(([v,l])=>`<option value="${v}" ${(s.nameEnc||'auto')===v?'selected':''}>${l}</option>`).join('')}</select></div>
-  <div style="display:flex;align-items:center;justify-content:space-between;gap:16px">
-    <div>
-      <div style="font-weight:700">التشغيل التلقائي مع الجهاز</div>
-      <div class="note" style="margin:2px 0 0">عند التفعيل يبدأ HawazinTime تلقائياً بمجرد تشغيل ويندوز.</div>
+
+  <div class="card pad" style="display:grid;gap:14px">
+    <h3 style="margin:0">التشغيل والإشعارات</h3>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:16px">
+      <div>
+        <div style="font-weight:700">التشغيل التلقائي مع الجهاز</div>
+        <div class="note" style="margin:2px 0 0">عند التفعيل يبدأ HawazinTime تلقائياً بمجرد تشغيل ويندوز.</div>
+      </div>
+      <label class="switch"><input type="checkbox" data-act="toggleAutoLaunch" ${ui.autoLaunch ? 'checked' : ''}><span></span></label>
     </div>
-    <label class="switch"><input type="checkbox" data-act="toggleAutoLaunch" ${ui.autoLaunch ? 'checked' : ''}><span></span></label>
-  </div>
-  <div style="display:flex;align-items:center;justify-content:space-between;gap:16px">
-    <div>
-      <div style="font-weight:700">التشغيل في الخلفية عند الإغلاق (أيقونة جنب الساعة)</div>
-      <div class="note" style="margin:2px 0 0">عند إغلاق النافذة يبقى التطبيق يعمل في شريط المهام ليبقى بوت التيليجرام والمزامنة شغالين.</div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:16px">
+      <div>
+        <div style="font-weight:700">التشغيل في الخلفية عند الإغلاق (أيقونة جنب الساعة)</div>
+        <div class="note" style="margin:2px 0 0">عند إغلاق النافذة يبقى التطبيق يعمل في شريط المهام.</div>
+      </div>
+      <label class="switch"><input type="checkbox" data-act="toggleTray" ${s.minimizeToTray !== false ? 'checked' : ''}><span></span></label>
     </div>
-    <label class="switch"><input type="checkbox" data-act="toggleTray" ${s.minimizeToTray !== false ? 'checked' : ''}><span></span></label>
-  </div>
-  <div style="display:flex;align-items:center;justify-content:space-between;gap:16px">
-    <div>
-      <div style="font-weight:700">إشعارات ويندوز (Desktop Notifications)</div>
-      <div class="note" style="margin:2px 0 0">تنبيهات في زاوية الشاشة عند وصول بصمات جديدة أو توفر تحديث أو انضمام مستخدم للبوت.</div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:16px">
+      <div>
+        <div style="font-weight:700">إشعارات ويندوز</div>
+        <div class="note" style="margin:2px 0 0">تنبيهات تفاعلية في زاوية الشاشة؛ عند الضغط على أي إشعار ينقلك مباشرة لصفحته.</div>
+      </div>
+      <label class="switch"><input type="checkbox" data-act="toggleNotif" ${s.desktopNotif !== false ? 'checked' : ''}><span></span></label>
     </div>
-    <label class="switch"><input type="checkbox" data-act="toggleNotif" ${s.desktopNotif !== false ? 'checked' : ''}><span></span></label>
   </div>
-  <div style="padding:14px;border-radius:12px;background:var(--ghost);display:grid;gap:12px">
+
+  <div class="card pad" style="display:grid;gap:14px">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
       <div>
-        <b>قفل التطبيق بكلمة مرور</b>
-        <div class="note" style="margin:2px 0 0">يطلب كلمة مرور عند فتح التطبيق أو عند إغلاق النافذة (زر X) حتى لو بقي يعمل في الخلفية.</div>
+        <h3 style="margin:0">قفل التطبيق بكلمة مرور</h3>
+        <div class="note" style="margin:3px 0 0">إعداد محلي خاص بهذا الجهاز فقط — يقفل عند فتح التطبيق أو عند إغلاق النافذة (زر X).</div>
       </div>
       <label class="switch"><input type="checkbox" data-set="lockOn" ${s.appLock && s.appLock.enabled ? 'checked' : ''}><span></span></label>
     </div>
-    <div class="fld"><label>كلمة مرور القفل</label><input type="password" data-set="lockPass" value="${esc((s.appLock && s.appLock.password) || '')}" placeholder="اكتب كلمة المرور هنا"></div>
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:6px;border-top:1px solid var(--line)">
+    <div class="grid g2" style="gap:14px">
+      <div class="fld"><label>كلمة مرور القفل</label><input type="password" data-set="lockPass" value="${esc((s.appLock && s.appLock.password) || '')}" placeholder="اكتب كلمة المرور هنا"></div>
+      <div class="fld"><label>مدة القفل التلقائي (بالدقائق)</label><input type="number" data-set="lockAutoMin" min="1" max="1440" value="${(s.appLock && s.appLock.autoLockMin) || 30}" dir="ltr"></div>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
       <div>
         <b>القفل التلقائي بعد عدم الاستخدام</b>
         <div class="note" style="margin:2px 0 0">يقفل التطبيق تلقائياً بعد المدة المحددة بدون تفاعل.</div>
       </div>
       <label class="switch"><input type="checkbox" data-set="lockAutoOn" ${(!s.appLock || s.appLock.autoLockEnabled !== false) ? 'checked' : ''}><span></span></label>
     </div>
-    <div class="fld" style="max-width:220px"><label>مدة القفل التلقائي (بالدقائق)</label><input type="number" data-set="lockAutoMin" min="1" max="1440" value="${(s.appLock && s.appLock.autoLockMin) || 30}" dir="ltr"></div>
   </div>
-  <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 14px;border-radius:12px;background:var(--ghost)">
-    <div>
-      <div style="font-weight:700">وضع الاتصال (الاتصال بلوحة رئيسية على الشبكة)</div>
-      <div class="note" style="margin:2px 0 0">يتيح لك الاتصال بجهاز رئيسي على نفس الشبكة واستخدام اللوحة بدون الحاجة لتنشيط منفصل.</div>
-    </div>
-    <label class="switch"><input type="checkbox" data-act="toggleConnectMode" ${ui.shareSt && ui.shareSt.connectMode && ui.shareSt.connectMode.enabled ? 'checked' : ''}><span></span></label>
+
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+    <button class="btn" data-act="saveSettings">حفظ الإعدادات</button>
+    <div class="note" style="margin:0">مجلد البيانات: <span id="ddir" dir="ltr"></span></div>
   </div>
-  <div><button class="btn" data-act="saveSettings">حفظ الإعدادات</button></div>
-  <div class="note">مجلد البيانات: <span id="ddir" dir="ltr"></span></div></div>`; };
+  </div></div>`;
+};
 
 PAGES.appearance = () => {
-  const th = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme);
-  const gradOn = th.gradient !== false;
-  return head('المظهر', 'خصّص وضع الإضاءة ولون التطبيق والتدرّج اللوني بما يناسبك') + `<div class="card pad" style="max-width:760px;display:grid;gap:22px">
-    <div class="fld">
-      <label style="font-weight:700;color:var(--ink);margin-bottom:10px">وضع المظهر</label>
-      <div class="theme-opts">
-        <button class="theme-opt ${th.mode === 'light' ? 'on' : ''}" data-act="setMode" data-val="light"><span class="swatch" style="background:#F6F2FA;border-color:#C9B5E0"></span>فاتح (Light)</button>
-        <button class="theme-opt ${th.mode === 'dark' ? 'on' : ''}" data-act="setMode" data-val="dark"><span class="swatch" style="background:#141020;border-color:#5A4978"></span>داكن (Dark)</button>
+  const th = Object.assign({ mode: 'light', accent: 'purple', customColor: '#7600C9', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' }, db.settings.theme);
+  const gradOn = th.gradient === true;
+  const presets = [['purple', '#7600C9'], ['green', '#6FB51D'], ['blue', '#2563EB'], ['crimson', '#DC2626'], ['teal', '#0D9488']];
+  const curHex = th.accent === 'custom' && th.customColor ? th.customColor : ((presets.find(p => p[0] === th.accent) || presets[0])[1]);
+  return `<div class="page-center">` + head('المظهر', 'خصّص شكل التطبيق وألوانه وخطوطه بشكل مستقل لهذا الجهاز') + `<div class="grid" style="gap:16px">
+    <div class="card pad" style="display:grid;gap:18px">
+      <div class="grid g2" style="gap:16px">
+        <div class="fld">
+          <label><b>وضع المظهر</b></label>
+          <select data-act-chg="setModeSel">
+            <option value="light" ${th.mode === 'light' ? 'selected' : ''}>فاتح</option>
+            <option value="dark" ${th.mode === 'dark' ? 'selected' : ''}>غامق</option>
+          </select>
+        </div>
+        <div class="fld">
+          <label><b>حجم الخط</b></label>
+          <select data-act-chg="setFontSize">
+            <option value="sm" ${th.fontSize === 'sm' ? 'selected' : ''}>صغير</option>
+            <option value="md" ${(th.fontSize || 'md') === 'md' ? 'selected' : ''}>عادي</option>
+            <option value="lg" ${th.fontSize === 'lg' ? 'selected' : ''}>كبير</option>
+          </select>
+        </div>
+      </div>
+      <div class="grid g2" style="gap:16px">
+        <div class="fld">
+          <label><b>استدارة الحواف</b></label>
+          <select data-act-chg="setRadius">
+            <option value="sharp" ${th.radius === 'sharp' ? 'selected' : ''}>حاد</option>
+            <option value="med" ${(th.radius || 'med') === 'med' ? 'selected' : ''}>متوسط</option>
+            <option value="round" ${th.radius === 'round' ? 'selected' : ''}>ناعم</option>
+          </select>
+        </div>
+        <div class="fld">
+          <label><b>كثافة الجداول</b></label>
+          <select data-act-chg="setDensity">
+            <option value="cozy" ${(th.density || 'cozy') === 'cozy' ? 'selected' : ''}>مريح</option>
+            <option value="compact" ${th.density === 'compact' ? 'selected' : ''}>مضغوط (يعرض صفوف أكثر)</option>
+          </select>
+        </div>
       </div>
     </div>
-    <div class="fld">
-      <label style="font-weight:700;color:var(--ink);margin-bottom:10px">اللون الأساسي للتطبيق</label>
-      <div class="theme-opts">
-        <button class="theme-opt ${th.accent === 'purple' ? 'on' : ''}" data-act="setAccent" data-val="purple"><span class="swatch" style="background:#7600C9"></span>بنفسجي</button>
-        <button class="theme-opt ${th.accent === 'green' ? 'on' : ''}" data-act="setAccent" data-val="green"><span class="swatch" style="background:#6FB51D"></span>أخضر</button>
-        <button class="theme-opt ${th.accent === 'blue' ? 'on' : ''}" data-act="setAccent" data-val="blue"><span class="swatch" style="background:#2563EB"></span>أزرق</button>
-        <button class="theme-opt ${th.accent === 'crimson' ? 'on' : ''}" data-act="setAccent" data-val="crimson"><span class="swatch" style="background:#DC2626"></span>أحمر</button>
-        <button class="theme-opt ${th.accent === 'teal' ? 'on' : ''}" data-act="setAccent" data-val="teal"><span class="swatch" style="background:#0D9488"></span>فيروزي</button>
+
+    <div class="card pad" style="display:grid;gap:16px">
+      <div class="fld">
+        <label style="font-weight:700;color:var(--ink);margin-bottom:10px">اللون الأساسي للتطبيق</label>
+        <div class="color-dots">
+          ${presets.map(([k, c]) => `<button class="color-dot ${th.accent === k ? 'on' : ''}" data-act="setAccent" data-val="${k}" style="background:${c}" title=""></button>`).join('')}
+          <label class="color-picker-wrap">
+            <input type="color" id="customColorInp" value="${esc(curHex)}">
+            <span>لون مخصص</span>
+          </label>
+        </div>
       </div>
-    </div>
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:16px">
-      <div>
-        <div style="font-weight:700">التدرّج اللوني</div>
-        <div class="note" style="margin:2px 0 0">${gradOn ? 'مفعّل: استخدام تدرّجات لونية ناعمة في الشريط العلوي والأزرار.' : 'معطّل: استخدام ألوان ثابتة مسطّحة بدون تدرّج.'}</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding-top:10px;border-top:1px solid var(--line)">
+        <div>
+          <div style="font-weight:700">التدرّج اللوني</div>
+          <div class="note" style="margin:2px 0 0">${gradOn ? 'مفعّل: استخدام تدرّجات لونية ناعمة في الشريط العلوي والأزرار.' : 'معطّل: استخدام لون ثابت أنيق بدون تدرّج.'}</div>
+        </div>
+        <label class="switch"><input type="checkbox" data-act="toggleGradient" ${gradOn ? 'checked' : ''}><span></span></label>
       </div>
-      <label class="switch"><input type="checkbox" data-act="toggleGradient" ${gradOn ? 'checked' : ''}><span></span></label>
+      <div><button class="btn ghost" data-act="resetTheme">استعادة المظهر الافتراضي</button></div>
     </div>
-    <hr style="border:0;border-top:1px solid var(--line);width:100%;margin:0">
-    <div><button class="btn ghost" data-act="resetTheme">استعادة المظهر الافتراضي</button></div>
-  </div>`;
+  </div></div>`;
 };
 
 PAGES.telegram = () => {
   const tg = getTg();
-  const on = tg.enabled !== false;
+  const on = tg.enabled === true;
   const st = ui.tgSt;
   const stBadge = !on ? `<span class="badge b-pending">متوقف</span>`
     : st && st.running ? `<span class="badge b-online">يعمل${st.botUsername ? ' (@' + esc(st.botUsername) + ')' : ''}</span>`
     : st && st.error ? `<span class="badge b-offline">${esc(st.error)}</span>`
     : `<span class="badge b-pending">جاري الاتصال...</span>`;
-  return head('بوت التيليجرام', 'استقبال طلبات التقارير وإرسال ملفات Excel تلقائياً عبر تيليجرام') + `<div class="card pad" style="max-width:780px;display:grid;gap:20px">
+  return `<div class="page-center">` + head('بوت التيليجرام', 'استقبال طلبات التقارير وإرسال ملفات Excel تلقائياً عبر تيليجرام') + `<div class="card pad" style="display:grid;gap:20px">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:16px">
       <div>
         <div style="font-weight:700;display:flex;align-items:center;gap:10px">تفعيل بوت التيليجرام ${stBadge}</div>
@@ -835,8 +880,10 @@ PAGES.telegram = () => {
       <label class="switch"><input type="checkbox" data-act="toggleTg" ${on ? 'checked' : ''}><span></span></label>
     </div>
     <div class="${on ? '' : 'tg-disabled'}" style="display:grid;gap:18px">
-      <div class="fld"><label>كلمة مرور البوت</label><input data-tg="pass" value="${esc(tg.password)}" dir="ltr" style="text-align:right"></div>
-      <div class="fld"><label>توكن البوت (Bot Token)</label><input data-tg="token" value="${esc(tg.token)}" placeholder="الصق توكن البوت من @BotFather" dir="ltr" style="text-align:right"></div>
+      <div class="grid g2" style="gap:14px">
+        <div class="fld"><label>كلمة مرور البوت</label><input data-tg="pass" value="${esc(tg.password)}" dir="ltr" style="text-align:right"></div>
+        <div class="fld"><label>توكن البوت (Bot Token)</label><input data-tg="token" value="${esc(tg.token)}" placeholder="الصق توكن البوت من @BotFather" dir="ltr" style="text-align:right"></div>
+      </div>
       <div style="padding:14px;border-radius:12px;background:var(--ghost);display:grid;gap:12px">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
           <div>
@@ -845,9 +892,9 @@ PAGES.telegram = () => {
           </div>
           <label class="switch"><input type="checkbox" data-tg="autoOn" ${tg.autoReportEnabled ? 'checked' : ''}><span></span></label>
         </div>
-        <div style="display:flex;gap:12px;flex-wrap:wrap">
-          <div class="fld" style="flex:1;min-width:150px"><label>وقت الإرسال اليومي</label><input type="time" data-tg="autoTime" value="${esc(tg.autoReportTime || '09:05')}"></div>
-          <div class="fld" style="flex:1;min-width:180px"><label>نوع الملف المرسل</label><select data-tg="autoKind">${[['all','ملف التحضير الكامل'],['present','ملف الحضور'],['late','ملف التأخير'],['absent','ملف الغياب']].map(([v,l])=>`<option value="${v}" ${(tg.autoReportKind||'all')===v?'selected':''}>${l}</option>`).join('')}</select></div>
+        <div class="grid g2" style="gap:12px">
+          <div class="fld"><label>وقت الإرسال اليومي</label><input type="time" data-tg="autoTime" value="${esc(tg.autoReportTime || '09:05')}"></div>
+          <div class="fld"><label>نوع الملف المرسل</label><select data-tg="autoKind">${[['all','ملف التحضير الكامل'],['present','ملف الحضور'],['late','ملف التأخير'],['absent','ملف الغياب']].map(([v,l])=>`<option value="${v}" ${(tg.autoReportKind||'all')===v?'selected':''}>${l}</option>`).join('')}</select></div>
         </div>
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
@@ -869,7 +916,7 @@ PAGES.telegram = () => {
           : `<div class="note">لا يوجد مستخدمون في القائمة البيضاء بعد. أي شخص يرسل كلمة المرور الصحيحة للبوت يُضاف هنا تلقائياً.</div>`}
       </div>
     </div>
-  </div>`;
+  </div></div>`;
 };
 
 PAGES.activity = () => {
@@ -879,42 +926,66 @@ PAGES.activity = () => {
   let list = Array.isArray(db.logs) ? db.logs : [];
   if (tp) list = list.filter(x => x.type === tp);
   if (q) list = list.filter(x => L.matchQuery(x.text, q));
-  return head('سجل النشاط', `آخر ${list.length} حدث مسجّل في التطبيق`, list.length ? `<button class="btn danger sm" data-act="clearLogs">مسح السجل</button>` : '') +
+  return head('سجل النشاط', `آخر ${list.length} حدث مسجّل في التطبيق`) +
     `<div class="bar"><select data-f="ltp"><option value="">كل التصنيفات</option><option value="sync" ${tp === 'sync' ? 'selected' : ''}>المزامنة</option><option value="tg" ${tp === 'tg' ? 'selected' : ''}>تيليجرام</option><option value="edit" ${tp === 'edit' ? 'selected' : ''}>التعديلات</option><option value="sys" ${tp === 'sys' ? 'selected' : ''}>النظام</option></select><input data-f="lq" placeholder="بحث في السجل..." value="${esc(q)}"></div>
-    <div class="card">${table([{ h: 'التاريخ والوقت' }, { h: 'التصنيف' }, { h: 'التفاصيل' }], list.slice(0, 150).map(x => `<tr><td dir="ltr" style="text-align:right">${L.dayKey(x.ts)}  ${fmt12(x.ts)}</td><td><span class="badge ${typeCls[x.type] || 'b-pending'}">${typeLbl[x.type] || 'النظام'}</span></td><td style="white-space:normal">${esc(x.text)}</td></tr>`), 'لا توجد أحداث مسجّلة بعد')}</div>`;
+    <div class="card">${table([{ h: 'التاريخ والوقت' }, { h: 'التصنيف' }, { h: 'التفاصيل' }], list.slice(0, 150).map(x => `<tr><td dir="ltr" style="text-align:right">${L.dayKey(x.ts)}  ${fmtTime(x.ts, true)}</td><td><span class="badge ${typeCls[x.type] || 'b-pending'}">${typeLbl[x.type] || 'النظام'}</span></td><td style="white-space:normal">${esc(x.text)}</td></tr>`), 'لا توجد أحداث مسجّلة بعد')}</div>`;
 };
 
-PAGES.backup = () => head('النسخ الاحتياطي') + `<div class="card pad" style="max-width:720px;display:grid;gap:14px">
-  <div><button class="btn" data-act="backup">حفظ نسخة احتياطية</button> <button class="btn ghost" data-act="restore">استرجاع نسخة</button> <button class="btn ghost" data-act="openBackupsDir">فتح مجلد النسخ التلقائي</button></div>
-  <div class="note" style="margin:0">يتم حفظ نسخة احتياطية تلقائية يومياً (الاحتفاظ بآخر 7 أيام) داخل مجلد <code dir="ltr">Documents\\HawazinTime\\backups</code>.</div>
-  <hr style="border:0;border-top:1px solid var(--line);width:100%">
-  <div><b>بيانات تجريبية</b><p class="note">لتجربة البرنامج بدون أجهزة: يضيف 40 طالباً وبصمات آخر 5 أيام.</p><button class="btn ghost" data-act="demo">إضافة بيانات تجريبية</button></div>
-  <div><b>حذف البصمات والطلاب</b><p class="note">يحذف كل الطلاب والبصمات المحفوظة في البرنامج فقط (لا يمس الجهاز). الأجهزة والإعدادات تبقى.</p><button class="btn danger" data-act="wipe">حذف البيانات</button></div></div>`;
+PAGES.backup = () => {
+  const bk = ui.backups;
+  const list = (bk && Array.isArray(bk.list)) ? bk.list : [];
+  const fmtSize = sz => sz > 1048576 ? (sz / 1048576).toFixed(2) + ' MB' : Math.max(1, Math.round(sz / 1024)) + ' KB';
+  return `<div class="page-center">` + head('النسخ الاحتياطي', 'استعد أي نسخة تلقائية محفوظة بضغطة زر أو صدّر واسترجع من ملف خارجي', `<button class="btn" data-act="createBackupNow">+ إنشاء نسخة الآن</button><button class="btn ghost" data-act="backup">تصدير لملف خارجي</button><button class="btn ghost" data-act="restore">استرجاع ملف خارجي</button><button class="btn ghost" data-act="openBackupsDir">فتح المجلد</button>`) +
+  `<div class="grid" style="gap:16px">
+    <div class="card">
+      <div style="padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+        <div style="font-weight:700">النسخ الاحتياطية المحفوظة في المجلد (${list.length})</div>
+        <div class="note" style="margin:0">تُحفظ نسخة أمان تلقائية لبياناتك الحالية قبل أي استعادة.</div>
+      </div>
+      ${table([{ h: 'اسم النسخة' }, { h: 'التاريخ والوقت' }, { h: 'الطلاب', n: 1 }, { h: 'البصمات', n: 1 }, { h: 'الحجم', n: 1 }, { h: '' }],
+        list.map(b => `<tr><td dir="ltr" style="text-align:right"><b>${esc(b.name)}</b></td><td dir="ltr" style="text-align:right">${L.dayKey(b.mtime)} ${fmtTime(b.mtime)}</td><td class="num">${b.students}</td><td class="num">${b.punches}</td><td class="num" dir="ltr">${fmtSize(b.size)}</td><td><button class="btn sm" data-act="restoreBackupFile" data-bname="${esc(b.name)}">استعادة</button></td></tr>`),
+        'لا توجد نسخ احتياطية في المجلد بعد')}
+    </div>
+    <div class="card pad" style="display:grid;gap:14px">
+      <div class="note" style="margin:0">يتم حفظ نسخة احتياطية تلقائية يومياً (الاحتفاظ بآخر 7 أيام) داخل مجلد <code dir="ltr">Documents\\HawazinTime\\backups</code>.</div>
+      <div class="grid g2" style="gap:14px">
+        <div class="card pad" style="background:var(--ghost)"><b>بيانات تجريبية</b><p class="note">لتجربة البرنامج بدون أجهزة: يضيف 40 طالباً وبصمات آخر 5 أيام.</p><button class="btn sm ghost" data-act="demo">إضافة بيانات تجريبية</button></div>
+        <div class="card pad" style="background:var(--ghost)"><b>حذف البصمات والطلاب</b><p class="note">يحذف كل الطلاب والبصمات من البرنامج فقط (لا يمس الأجهزة).</p><button class="btn sm danger" data-act="wipe">حذف البيانات</button></div>
+      </div>
+    </div>
+  </div></div>`;
+};
 
 PAGES.updates = () => {
   const u = ui.upd;
+  const autoDl = !!(db.settings && db.settings.autoDownloadUpdates);
   const mb = u.assetSize ? ` (${(u.assetSize / 1048576).toFixed(1)} MB)` : '';
   let box = '';
   if (u.state === 'checking') {
     box = `<div class="note">جاري فحص التحديثات من GitHub...</div>`;
   } else if (u.state === 'uptodate') {
-    box = `<div style="padding:12px 14px;border-radius:10px;background:#F3E6FF;color:#5A009B;font-weight:500">${u.noRelease ? 'لا توجد إصدارات منشورة بعد على GitHub — أنت على الإصدار الحالي' : 'التطبيق محدّث لأحدث إصدار'} (v${esc(u.current)})</div>`;
+    box = `<div style="padding:12px 14px;border-radius:10px;background:var(--ghost);color:var(--g);font-weight:600">${u.noRelease ? 'لا توجد إصدارات منشورة بعد على GitHub — أنت على الإصدار الحالي' : 'التطبيق محدّث لأحدث إصدار'} (v${esc(u.current)})</div>`;
+  } else if (u.state === 'ready') {
+    box = `<div style="padding:14px;border-radius:10px;background:rgba(22,163,74,.12);border:1px solid rgba(22,163,74,.35);display:grid;gap:10px">
+      <div style="font-weight:700;color:#15803d">تم تحميل التحديث v${esc(u.latest)} وهو جاهز للتثبيت الآن!</div>
+      <div><button class="btn" data-act="applyReadyUpdate">إعادة تشغيل وتثبيت التحديث الآن</button></div>
+    </div>`;
   } else if (u.state === 'available') {
-    box = `<div style="padding:14px;border-radius:10px;background:#F3E6FF;border:1px solid #D9B3FF;display:grid;gap:10px">
-      <div style="font-weight:700;color:#5A009B">يتوفر تحديث جديد: v${esc(u.latest)}${mb}</div>
-      ${u.notes ? `<div class="note" style="white-space:pre-wrap;color:#374151">${esc(u.notes)}</div>` : ''}
+    box = `<div style="padding:14px;border-radius:10px;background:var(--ghost);border:1px solid var(--g);display:grid;gap:10px">
+      <div style="font-weight:700;color:var(--g)">يتوفر تحديث جديد: v${esc(u.latest)}${mb}</div>
+      ${u.notes ? `<div class="note" style="white-space:pre-wrap">${esc(u.notes)}</div>` : ''}
       <div><button class="btn" data-act="installUpdate">تحميل وتثبيت التحديث الآن</button></div>
     </div>`;
   } else if (u.state === 'downloading') {
     box = `<div style="display:grid;gap:8px">
       <div style="font-weight:600">جاري تحميل التحديث... ${u.pct}%</div>
-      <div style="height:10px;background:#E7DFF0;border-radius:99px;overflow:hidden"><div style="height:100%;width:${u.pct}%;background:#7600C9;transition:width .2s"></div></div>
-      <div class="note">سيتم إغلاق التطبيق وتحديثه وإعادة تشغيله تلقائياً بعد اكتمال التحميل.</div>
+      <div style="height:10px;background:var(--line);border-radius:99px;overflow:hidden"><div style="height:100%;width:${u.pct}%;background:var(--g);transition:width .2s"></div></div>
+      <div class="note">سيكون التحديث جاهزاً فور اكتمال التحميل.</div>
     </div>`;
   } else if (u.state === 'error') {
     box = `<div style="padding:12px 14px;border-radius:10px;background:#fde8e8;color:#991b1b">${esc(u.err)}</div>`;
   }
-  return head('التحديث', 'فحص وتثبيت التحديثات الجديدة تلقائياً من GitHub') + `<div class="card pad" style="max-width:720px;display:grid;gap:16px">
+  return `<div class="page-center">` + head('التحديث', 'فحص وتحميل وتثبيت التحديثات الجديدة تلقائياً') + `<div class="card pad" style="display:grid;gap:16px">
     <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
       <div>
         <div class="note" style="margin:0">الإصدار الحالي من التطبيق</div>
@@ -922,8 +993,15 @@ PAGES.updates = () => {
       </div>
       <button class="btn" data-act="checkUpdate" ${u.state === 'checking' || u.state === 'downloading' ? 'disabled' : ''}>فحص وجود تحديثات</button>
     </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 14px;border-radius:12px;background:var(--ghost)">
+      <div>
+        <div style="font-weight:700">التحميل التلقائي للتحديثات</div>
+        <div class="note" style="margin:2px 0 0">عند التفعيل يحمّل التحديث الجديد تلقائياً بالخلفية ويرسل لك إشعاراً مع زر إعادة التشغيل للتثبيت.</div>
+      </div>
+      <label class="switch"><input type="checkbox" data-act="toggleAutoDownload" ${autoDl ? 'checked' : ''}><span></span></label>
+    </div>
     ${box}
-  </div>`;
+  </div></div>`;
 };
 
 PAGES.share = () => {
@@ -979,7 +1057,7 @@ PAGES.share = () => {
     </div>`
   ) : '';
 
-  return head('مشاركة الصلاحية', 'إدارة الاتصال بالأجهزة على نفس الشبكة وقبول الطلبات وسحب الصلاحيات') +
+  return `<div class="page-center">` + head('مشاركة الصلاحية', 'إدارة الاتصال بالأجهزة على نفس الشبكة وقبول الطلبات وسحب الصلاحيات') +
   `<div class="grid" style="gap:16px">
     <div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
       <div>
@@ -1027,11 +1105,11 @@ PAGES.share = () => {
     <div class="card">
       <div style="padding:14px 18px;border-bottom:1px solid var(--line);font-weight:700">الأجهزة المصرّح لها بالاتصال (${sh.clients.length})</div>
       ${table([{ h: 'اسم الجهاز' }, { h: 'عنوان IP' }, { h: 'تاريخ التصريح' }, { h: '' }],
-        sh.clients.map(c => `<tr><td><b>${esc(c.clientName)}</b></td><td dir="ltr" style="text-align:right">${esc(c.ip || '-')}</td><td>${c.approvedAt ? L.dayKey(c.approvedAt) + ' ' + L.hm(c.approvedAt) : '-'}</td><td><button class="btn sm danger" data-act="revokeShareClient" data-cid="${esc(c.clientId)}">إلغاء الصلاحية</button></td></tr>`),
+        sh.clients.map(c => `<tr><td><b>${esc(c.clientName)}</b></td><td dir="ltr" style="text-align:right">${esc(c.ip || '-')}</td><td>${c.approvedAt ? L.dayKey(c.approvedAt) + ' ' + fmtTime(c.approvedAt) : '-'}</td><td><button class="btn sm danger" data-act="revokeShareClient" data-cid="${esc(c.clientId)}">إلغاء الصلاحية</button></td></tr>`),
         'لا توجد أجهزة مصرّح لها حالياً')}
     </div>
     ` : ''}
-  </div>`;
+  </div></div>`;
 };
 
 PAGES.about = () => {
@@ -1040,8 +1118,8 @@ PAGES.about = () => {
   const badge = lic.active
     ? (lic.daysLeft <= 3 ? `<span class="badge b-late">ينتهي قريباً (${lic.daysLeft} يوم)</span>` : `<span class="badge b-online">مفعّل</span>`)
     : `<span class="badge b-offline">غير مفعّل / منتهي</span>`;
-  return head('حول', 'معلومات الإصدار وحالة تنشيط HawazinTime') +
-  `<div class="grid" style="max-width:720px;gap:16px">
+  return `<div class="page-center">` + head('حول', 'معلومات الإصدار وحالة تنشيط HawazinTime') +
+  `<div class="grid" style="gap:16px">
     <div class="card pad" style="display:grid;gap:14px">
       <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
         <div>
@@ -1076,7 +1154,7 @@ PAGES.about = () => {
         <button class="btn" data-act="extendLicense">تفعيل وإضافة الأيام</button>
       </div>
     </div>
-  </div>`;
+  </div></div>`;
 };
 
 // ---------- العرض ----------
@@ -1114,10 +1192,20 @@ function render() {
     window.api.dataDir().then(d => { const e = $('#ddir'); if (e) e.textContent = d; });
     window.api.getAutoLaunch().then(v => { if (ui.autoLaunch !== v) { ui.autoLaunch = v; render(); } });
   }
+  if (ui.page === 'backup' && window.api.backupsList) {
+    window.api.backupsList().then(bk => { if (JSON.stringify(ui.backups) !== JSON.stringify(bk)) { ui.backups = bk; render(); } });
+  }
+  if (ui.page === 'appearance') {
+    const ci = $('#customColorInp');
+    if (ci) ci.oninput = () => {
+      db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' }, db.settings.theme, { accent: 'custom', customColor: ci.value });
+      saveLocalUiPrefs(); applyTheme(); if (!isConnectedClient()) save();
+    };
+  }
   if (ui.page === 'telegram') {
     window.api.tgStatus().then(st => { if (JSON.stringify(ui.tgSt) !== JSON.stringify(st)) { ui.tgSt = st; render(); } });
   }
-  if ((ui.page === 'devices' || ui.page === 'adms' || ui.page === 'students') && window.api.admsStatus) {
+  if ((ui.page === 'devices' || ui.page === 'adms' || ui.page === 'cmdLog' || ui.page === 'students') && window.api.admsStatus) {
     window.api.admsStatus().then(st => { if (JSON.stringify(ui.admsSt) !== JSON.stringify(st)) { ui.admsSt = st; render(); } });
   }
   if (ui.page === 'adms' && !ui.netInfo && window.api.netGetInfo) {
@@ -1128,6 +1216,26 @@ function render() {
   }
   const topEnd = $('.top-end');
   if (topEnd) {
+    let sb = $('#topSearchBtn');
+    if (!sb) {
+      sb = document.createElement('button');
+      sb.id = 'topSearchBtn'; sb.className = 'top-search-btn'; sb.dataset.act = 'openQuickSearch';
+      sb.textContent = 'بحث سريع (Ctrl+K)';
+      topEnd.prepend(sb);
+    }
+    const cm = ui.shareSt && ui.shareSt.connectMode;
+    let hp = $('#hostPill');
+    if (cm && cm.enabled && cm.token) {
+      if (!hp) { hp = document.createElement('button'); hp.id = 'hostPill'; hp.className = 'host-pill'; hp.dataset.go = 'share'; topEnd.prepend(hp); }
+      hp.textContent = `متصل بـ ${cm.hostName || cm.hostIp}`;
+    } else if (hp) hp.remove();
+
+    let ur = $('#updReadyBtn');
+    if (ui.upd && ui.upd.state === 'ready' && ui.upd.readyFile) {
+      if (!ur) { ur = document.createElement('button'); ur.id = 'updReadyBtn'; ur.className = 'upd-ready-btn'; ur.dataset.act = 'applyReadyUpdate'; topEnd.prepend(ur); }
+      ur.textContent = `إعادة تشغيل للتحديث v${ui.upd.latest}`;
+    } else if (ur) ur.remove();
+
     const lkOn = db.settings.appLock && db.settings.appLock.enabled && db.settings.appLock.password;
     let lb = $('#lockBtn');
     if (lkOn && !lb) {
@@ -1149,15 +1257,30 @@ function render() {
 function loadLocalUiPrefs() {
   try { return JSON.parse(localStorage.getItem('hawazin_local_ui') || 'null'); } catch { return null; }
 }
-function saveLocalUiPrefs(theme, lang) {
-  try { localStorage.setItem('hawazin_local_ui', JSON.stringify({ theme, lang })); } catch {}
+function saveLocalUiPrefs() {
+  if (!db || !db.settings) return;
+  try {
+    localStorage.setItem('hawazin_local_ui', JSON.stringify({
+      theme: db.settings.theme,
+      lang: db.settings.lang,
+      dashLayout: db.settings.dashLayout,
+      homeSide: db.settings.homeSide,
+      appLock: db.settings.appLock,
+      timeFormat: db.settings.timeFormat
+    }));
+  } catch {}
 }
 function applyLocalUiPrefsToDb() {
-  if (!db || !db.settings || !isConnectedClient()) return;
+  if (!db || !db.settings) return;
   const p = loadLocalUiPrefs();
-  if (p) {
-    if (p.theme) db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, p.theme);
+  if (!p) return;
+  if (isConnectedClient()) {
+    if (p.theme) db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' }, p.theme);
     if (p.lang) db.settings.lang = p.lang;
+    if (Array.isArray(p.dashLayout)) db.settings.dashLayout = p.dashLayout;
+    if (Array.isArray(p.homeSide)) db.settings.homeSide = p.homeSide;
+    if (p.appLock) db.settings.appLock = p.appLock;
+    if (p.timeFormat) db.settings.timeFormat = p.timeFormat;
   }
 }
 
@@ -1845,20 +1968,26 @@ const A = {
   editShift: el => shiftForm(db.shifts.find(s => s.id === el.dataset.id)),
   delShift: el => { const id = el.dataset.id; db.shifts = db.shifts.filter(s => s.id !== id); if (db.settings.defaultShift === id) db.settings.defaultShift = db.shifts[0].id; db.students.forEach(s => { if (s.shift === id) s.shift = ''; }); save(); render(); },
   defShift: el => { db.settings.defaultShift = el.dataset.id; save(); render(); },
-  saveSettings: () => {
+  saveSettings: (silent = false) => {
     const s = db.settings;
-    s.weekend = [...document.querySelectorAll('[data-set=wk]:checked')].map(e => +e.value);
-    s.holidays = $('[data-set=hol]').value.split('\n').map(x => x.trim()).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x));
-    s.autoSyncSec = +$('[data-set=auto]').value;
-    s.nameEnc = $('[data-set=enc]').value;
-    const lockOn = !!$('[data-set=lockOn]').checked;
-    const lockPass = ($('[data-set=lockPass]').value || '').trim();
-    const lockAutoOn = !!$('[data-set=lockAutoOn]').checked;
-    const lockAutoMin = Math.max(1, Math.min(1440, +($('[data-set=lockAutoMin]').value) || 30));
-    if (lockOn && !lockPass) { toast('أدخل كلمة مرور لتفعيل قفل التطبيق', 'err'); return; }
-    s.appLock = { enabled: lockOn, password: lockPass, autoLockEnabled: lockAutoOn, autoLockMin: lockAutoMin };
-    addLog('edit', 'تم تحديث إعدادات التطبيق');
-    save(); setupAuto(); toast('تم حفظ الإعدادات', 'ok'); render();
+    const encEl = $('[data-set=enc]');
+    if (encEl) s.nameEnc = encEl.value;
+    const lockOnEl = $('[data-set=lockOn]');
+    const lockPassEl = $('[data-set=lockPass]');
+    const lockAutoOnEl = $('[data-set=lockAutoOn]');
+    const lockAutoMinEl = $('[data-set=lockAutoMin]');
+    if (lockOnEl && lockPassEl) {
+      const lockOn = !!lockOnEl.checked;
+      const lockPass = (lockPassEl.value || '').trim();
+      const lockAutoOn = lockAutoOnEl ? !!lockAutoOnEl.checked : true;
+      const lockAutoMin = Math.max(1, Math.min(1440, +(lockAutoMinEl ? lockAutoMinEl.value : 30) || 30));
+      if (lockOn && !lockPass) { if (!silent) toast('أدخل كلمة مرور لتفعيل قفل التطبيق', 'err'); return; }
+      s.appLock = { enabled: lockOn, password: lockPass, autoLockEnabled: lockAutoOn, autoLockMin };
+      saveLocalUiPrefs();
+    }
+    if (!silent) addLog('edit', 'تم تحديث إعدادات التطبيق');
+    if (!isConnectedClient()) save();
+    if (!silent) { toast('تم حفظ الإعدادات', 'ok'); render(); }
   },
   expPunches: () => { const names = new Map(db.students.map(s => [String(s.id), s.name])); const dv = new Map(db.devices.map(d => [d.id, d.name])); xlsx('البصمات.xlsx', [{ name: 'البصمات', headers: ['رقم الطالب', 'الاسم', 'التاريخ', 'الوقت', 'الجهاز'], widths: [18, 34, 14, 12, 12], rows: db.punches.slice().sort((a, b) => b[1] - a[1]).map(p => [p[0], names.get(p[0]) || '', L.dayKey(p[1]), L.hm(p[1]), dv.get(p[2]) || '']) }]); },
   expStudents: () => xlsx('الطلاب.xlsx', [{ name: 'الطلاب', headers: ['الهوية', 'الاسم', 'القسم', 'الوردية'], widths: [18, 34, 16, 20], rows: db.students.map(s => [s.id, s.name, deptName(s.dept), shiftOf(s).name]) }]),
@@ -1894,18 +2023,56 @@ const A = {
     render();
   },
   toggleEditDash: () => { ui.editDash = !ui.editDash; render(); },
-  resetDash: () => { db.settings.dashLayout = DEFAULT_DASH.map(x => ({ ...x })); save(); toast('تمت استعادة الترتيب الافتراضي', 'ok'); render(); },
-  applyDashPreset: el => { const p = DASH_PRESETS[el.dataset.preset]; if (!p) return; db.settings.dashLayout = p.items.map(x => ({ ...x })); save(); toast(`تم تطبيق ترتيب: ${p.label}`, 'ok'); render(); },
-  hideWidget: el => { const w = getDashLayout().find(x => x.id === el.dataset.wid); if (w) { w.visible = false; save(); render(); } },
-  showWidget: el => { const w = getDashLayout().find(x => x.id === el.dataset.wid); if (w) { w.visible = true; save(); render(); } },
+  resetDash: () => { db.settings.dashLayout = DEFAULT_DASH.map(x => ({ ...x })); saveLocalUiPrefs(); if (!isConnectedClient()) save(); toast('تمت استعادة الترتيب الافتراضي', 'ok'); render(); },
+  applyDashPreset: el => { const p = DASH_PRESETS[el.dataset.preset]; if (!p) return; db.settings.dashLayout = p.items.map(x => ({ ...x })); saveLocalUiPrefs(); if (!isConnectedClient()) save(); toast(`تم تطبيق ترتيب: ${p.label}`, 'ok'); render(); },
+  hideWidget: el => { const w = getDashLayout().find(x => x.id === el.dataset.wid); if (w) { w.visible = false; saveLocalUiPrefs(); if (!isConnectedClient()) save(); render(); } },
+  showWidget: el => { const w = getDashLayout().find(x => x.id === el.dataset.wid); if (w) { w.visible = true; saveLocalUiPrefs(); if (!isConnectedClient()) save(); render(); } },
   toggleEditSide: () => { ui.editSide = !ui.editSide; render(); },
-  addSideItem: el => { const hs = getHomeSide(); const id = el.dataset.sid; if (id && !hs.includes(id)) { hs.push(id); save(); render(); } },
-  delSideItem: el => { const id = el.dataset.sid; if (id === 'dashboard') return; db.settings.homeSide = getHomeSide().filter(x => x !== id); if (ui.tab === 'home' && ui.page === id) ui.page = 'dashboard'; save(); render(); },
-  setMode: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme, { mode: el.dataset.val }); saveLocalUiPrefs(db.settings.theme, db.settings.lang); applyTheme(); if (!isConnectedClient()) save(); render(); },
-  setLang: el => { db.settings.lang = el.dataset.val === 'en' ? 'en' : 'ar'; saveLocalUiPrefs(db.settings.theme, db.settings.lang); applyTheme(); if (!isConnectedClient()) save(); render(); },
-  setAccent: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme, { accent: el.dataset.val }); saveLocalUiPrefs(db.settings.theme, db.settings.lang); applyTheme(); if (!isConnectedClient()) save(); render(); },
-  toggleGradient: () => { const cur = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme); cur.gradient = cur.gradient === false; db.settings.theme = cur; saveLocalUiPrefs(db.settings.theme, db.settings.lang); applyTheme(); if (!isConnectedClient()) save(); render(); },
-  resetTheme: () => { db.settings.theme = { mode: 'light', accent: 'purple', gradient: true }; saveLocalUiPrefs(db.settings.theme, db.settings.lang); applyTheme(); if (!isConnectedClient()) save(); toast('تمت استعادة المظهر الافتراضي', 'ok'); render(); },
+  addSideItem: el => { const hs = getHomeSide(); const id = el.dataset.sid; if (id && !hs.includes(id)) { hs.push(id); saveLocalUiPrefs(); if (!isConnectedClient()) save(); render(); } },
+  delSideItem: el => { const id = el.dataset.sid; if (id === 'dashboard') return; db.settings.homeSide = getHomeSide().filter(x => x !== id); if (ui.tab === 'home' && ui.page === id) ui.page = 'dashboard'; saveLocalUiPrefs(); if (!isConnectedClient()) save(); render(); },
+  setMode: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' }, db.settings.theme, { mode: el.dataset.val }); saveLocalUiPrefs(); applyTheme(); if (!isConnectedClient()) save(); render(); },
+  setModeSel: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' }, db.settings.theme, { mode: el.value === 'dark' ? 'dark' : 'light' }); saveLocalUiPrefs(); applyTheme(); if (!isConnectedClient()) save(); render(); },
+  setFontSize: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' }, db.settings.theme, { fontSize: el.value }); saveLocalUiPrefs(); applyTheme(); if (!isConnectedClient()) save(); render(); },
+  setRadius: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' }, db.settings.theme, { radius: el.value }); saveLocalUiPrefs(); applyTheme(); if (!isConnectedClient()) save(); render(); },
+  setDensity: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' }, db.settings.theme, { density: el.value }); saveLocalUiPrefs(); applyTheme(); if (!isConnectedClient()) save(); render(); },
+  setLang: el => { db.settings.lang = el.dataset.val === 'en' ? 'en' : 'ar'; saveLocalUiPrefs(); applyTheme(); if (!isConnectedClient()) save(); render(); },
+  setLangSel: el => { db.settings.lang = el.value === 'en' ? 'en' : 'ar'; saveLocalUiPrefs(); applyTheme(); if (!isConnectedClient()) save(); render(); },
+  setTimeFormat: el => { db.settings.timeFormat = el.value === '24' ? '24' : '12'; saveLocalUiPrefs(); if (!isConnectedClient()) save(); render(); },
+  setAccent: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' }, db.settings.theme, { accent: el.dataset.val }); saveLocalUiPrefs(); applyTheme(); if (!isConnectedClient()) save(); render(); },
+  toggleGradient: () => { const cur = Object.assign({ mode: 'light', accent: 'purple', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' }, db.settings.theme); cur.gradient = cur.gradient !== true; db.settings.theme = cur; saveLocalUiPrefs(); applyTheme(); if (!isConnectedClient()) save(); render(); },
+  resetTheme: () => { db.settings.theme = { mode: 'light', accent: 'purple', customColor: '', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' }; saveLocalUiPrefs(); applyTheme(); if (!isConnectedClient()) save(); toast('تمت استعادة المظهر الافتراضي', 'ok'); render(); },
+  addArea: () => nameForm('إضافة منطقة', '', v => { const areas = getAreas(); if (!areas.some(a => a.name === v)) areas.push({ id: uid(), name: v }); }),
+  editArea: el => { const a = getAreas().find(x => x.id === el.dataset.id); if (!a) return; const old = a.name; nameForm('تعديل المنطقة', a.name, v => { a.name = v; db.devices.forEach(d => { if (d.area === old) d.area = v; }); }); },
+  delArea: el => { const areas = getAreas(); if (areas.length < 2) return toast('يجب أن تبقى منطقة واحدة على الأقل', 'err'); const a = areas.find(x => x.id === el.dataset.id); if (!a) return; modal('حذف المنطقة', `سيتم حذف المنطقة «${esc(a.name)}» ونقل أجهزتها إلى أول منطقة متبقية.`, () => { db.areas = areas.filter(x => x.id !== a.id); const fb = db.areas[0].name; db.devices.forEach(d => { if (d.area === a.name) d.area = fb; }); save(); render(); }, 'حذف'); },
+  createBackupNow: async () => {
+    const r = await window.api.backupsCreateNow();
+    if (r && r.ok) { ui.backups = await window.api.backupsList(); toast('تم إنشاء نسخة احتياطية جديدة', 'ok'); render(); }
+    else toast((r && r.error) || 'تعذر إنشاء النسخة', 'err');
+  },
+  restoreBackupFile: el => {
+    const name = el.dataset.bname;
+    modal('استعادة نسخة احتياطية', `سيتم استعادة النسخة <b dir="ltr">${esc(name)}</b> (مع حفظ نسخة أمان تلقائية لبياناتك الحالية قبل الاستعادة). هل تريد المتابعة؟`, async () => {
+      const r = await window.api.backupsRestoreFile(name);
+      if (r && r.ok && r.db) {
+        db = r.db; applyLocalUiPrefsToDb(); indexKeys();
+        ui.backups = await window.api.backupsList();
+        toast('تمت استعادة النسخة الاحتياطية بنجاح!', 'ok');
+        render();
+      } else toast((r && r.error) || 'تعذر الاستعادة', 'err');
+    }, 'نعم، استعد');
+  },
+  toggleAutoDownload: async el => {
+    db.settings.autoDownloadUpdates = !!el.checked;
+    await window.api.save(db);
+    toast(db.settings.autoDownloadUpdates ? 'تم تفعيل التحميل التلقائي للتحديثات' : 'تم إيقاف التحميل التلقائي للتحديثات', 'ok');
+  },
+  applyReadyUpdate: async () => {
+    if (!ui.upd.readyFile) return;
+    const r = await window.api.applyDownloadedUpdate(ui.upd.readyFile);
+    if (!r || !r.ok) toast((r && r.error) || 'تعذر تثبيت التحديث', 'err');
+  },
+  openQuickSearch: () => { ui.quickSearch = true; ui.qsQuery = ''; renderQuickSearch(); },
+  closeQuickSearch: () => { ui.quickSearch = false; const el = $('#qsWrap'); if (el) el.remove(); },
   toggleAlwaysPresent: el => { const s = db.students.find(x => String(x.id) === el.dataset.id); if (s) { s.alwaysPresent = !!el.checked; save(); toast(s.alwaysPresent ? `تم تفعيل الحضور الدائم لـ ${s.name}` : `تم إلغاء الحضور الدائم لـ ${s.name}`, 'ok'); } },
   toggleAutoLaunch: async el => { ui.autoLaunch = await window.api.setAutoLaunch(!!el.checked); toast(ui.autoLaunch ? 'تم تفعيل التشغيل التلقائي مع الجهاز' : 'تم إيقاف التشغيل التلقائي', 'ok'); render(); },
   toggleTray: async el => { db.settings.minimizeToTray = !!el.checked; await window.api.save(db); toast(db.settings.minimizeToTray ? 'سيبقى التطبيق في الخلفية عند الإغلاق' : 'سيُغلق التطبيق نهائياً عند الإغلاق', 'ok'); },
@@ -1944,11 +2111,33 @@ const A = {
 };
 
 function deviceForm(d) {
-  modal(d ? 'تعديل الجهاز' : 'إضافة جهاز', fld('اسم الجهاز', 'name', d && d.name) + fld('عنوان IP', 'ip', d ? d.ip : '192.168.0.', 'dir="ltr"') + fld('المنفذ', 'port', d ? d.port : 4370, 'type="number"') + fld('الرقم التسلسلي (اختياري)', 'sn', d && d.sn) + fld('المنطقة', 'area', d ? d.area : 'Clever'), v => {
-    if (!v.name.trim() || !/^\d{1,3}(\.\d{1,3}){3}$/.test(v.ip.trim())) { toast('أدخل اسماً وعنوان IP صحيحاً', 'err'); return false; }
-    const o = d || { id: uid(), status: 'new', lastLogTs: 0, userCount: 0, logCount: 0 };
-    Object.assign(o, { name: v.name.trim(), ip: v.ip.trim(), port: +v.port || 4370, sn: v.sn.trim(), area: v.area.trim() });
-    if (!d) db.devices.push(o); save(); render();
+  const areas = getAreas();
+  const curArea = (d && d.area) || (areas[0] && areas[0].name) || 'عام';
+  const areaOpts = areas.map(a => `<option value="${esc(a.name)}" ${curArea === a.name ? 'selected' : ''}>${esc(a.name)}</option>`).join('') + `<option value="__new__">+ إنشاء منطقة جديدة...</option>`;
+  modal(d ? 'تعديل الجهاز' : 'إضافة جهاز',
+    fld('اسم الجهاز', 'name', d && d.name) +
+    fld('عنوان IP', 'ip', d ? d.ip : '192.168.0.', 'dir="ltr"') +
+    fld('المنفذ', 'port', d ? d.port : 4370, 'type="number"') +
+    fld('الرقم التسلسلي (اختياري)', 'sn', d && d.sn) +
+    `<div class="fld"><label>المنطقة</label><select name="areaSel" id="devAreaSel">${areaOpts}</select></div>` +
+    `<div class="fld" id="devNewAreaWrap" style="display:none"><label>اسم المنطقة الجديدة</label><input name="newArea" id="devNewAreaInp" placeholder="مثلاً: البوابة الرئيسية"></div>`,
+    v => {
+      if (!v.name.trim() || !/^\d{1,3}(\.\d{1,3}){3}$/.test(v.ip.trim())) { toast('أدخل اسماً وعنوان IP صحيحاً', 'err'); return false; }
+      let areaName = v.areaSel;
+      if (areaName === '__new__') {
+        areaName = (v.newArea || '').trim();
+        if (!areaName) { toast('اكتب اسم المنطقة الجديدة', 'err'); return false; }
+        if (!areas.some(a => a.name === areaName)) areas.push({ id: uid(), name: areaName });
+      }
+      const o = d || { id: uid(), status: 'offline', lastLogTs: 0, userCount: 0, logCount: 0 };
+      Object.assign(o, { name: v.name.trim(), ip: v.ip.trim(), port: +v.port || 4370, sn: v.sn.trim(), area: areaName });
+      if (!d) db.devices.push(o); save(); render();
+    }
+  );
+  const sel = $('#devAreaSel'), wrap = $('#devNewAreaWrap'), inp = $('#devNewAreaInp');
+  if (sel && wrap) sel.addEventListener('change', () => {
+    wrap.style.display = sel.value === '__new__' ? 'grid' : 'none';
+    if (sel.value === '__new__' && inp) inp.focus();
   });
 }
 function studentForm(s) {
@@ -2025,7 +2214,74 @@ function updateDeptBulkBar() {
   document.querySelectorAll('[data-dsel]').forEach(cb => { cb.checked = ui.deptSel.has(cb.dataset.dsel); });
 }
 
+function renderQuickSearch() {
+  let w = $('#qsWrap');
+  if (!ui.quickSearch) { if (w) w.remove(); return; }
+  if (!w) {
+    w = document.createElement('div');
+    w.id = 'qsWrap'; w.className = 'qs-wrap';
+    w.innerHTML = `<div class="qs-box"><input id="qsInp" class="qs-inp" placeholder="ابحث عن أي صفحة أو إعداد أو طالب... (ESC للإغلاق)" autocomplete="off"><div id="qsList" class="qs-list"></div></div>`;
+    document.body.appendChild(w);
+    w.addEventListener('click', e => { if (e.target === w) A.closeQuickSearch(); });
+    const inp = $('#qsInp');
+    inp.addEventListener('input', () => { ui.qsQuery = inp.value; fillQsList(); });
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { e.preventDefault(); A.closeQuickSearch(); }
+      else if (e.key === 'Enter') { const first = $('#qsList .qs-item'); if (first) first.click(); }
+    });
+    setTimeout(() => inp.focus(), 30);
+  }
+  fillQsList();
+}
+function fillQsList() {
+  const listEl = $('#qsList'); if (!listEl) return;
+  const q = (ui.qsQuery || '').trim();
+  const items = [];
+  const settingShortcuts = [
+    ['لغة التطبيق / Language', 'settings', 'إعداد'],
+    ['تنسيق الوقت 12 / 24 ساعة', 'settings', 'إعداد'],
+    ['قفل التطبيق بكلمة مرور', 'settings', 'إعداد'],
+    ['وضع المظهر (فاتح / غامق) والألوان', 'appearance', 'مظهر'],
+    ['حجم الخط واستدارة الحواف', 'appearance', 'مظهر'],
+    ['تثبيت عنوان IP ومنفذ ADMS', 'adms', 'السيرفر'],
+    ['المزامنة التلقائية للأجهزة', 'adms', 'السيرفر'],
+    ['أيام الإجازة الأسبوعية والإجازات الرسمية', 'shifts', 'حضور'],
+    ['التحميل التلقائي للتحديثات', 'updates', 'تحديث'],
+    ['وضع الاتصال وكلمة مرور المشاركة', 'share', 'مشاركة'],
+    ['رمز التنشيط والأيام المتبقية', 'about', 'حول']
+  ];
+  for (const p of ALL_PAGES) items.push({ label: p[2], page: p[0], cat: 'صفحة' });
+  for (const [label, page, cat] of settingShortcuts) items.push({ label, page, cat });
+  if (q && db && Array.isArray(db.students)) {
+    let added = 0;
+    for (const s of db.students) {
+      if (L.matchQuery(s.name + ' ' + s.id, q)) {
+        items.push({ label: `${s.name} (${s.id})`, page: 'students', cat: 'طالب', qStudent: s.id });
+        if (++added >= 8) break;
+      }
+    }
+  }
+  const matched = q ? items.filter(x => L.matchQuery(x.label + ' ' + x.cat, q)) : items.slice(0, 14);
+  listEl.innerHTML = matched.length ? matched.slice(0, 18).map((x, idx) =>
+    `<button class="qs-item ${idx === 0 ? 'on' : ''}" data-qspage="${esc(x.page)}" data-qsst="${esc(x.qStudent || '')}"><span>${esc(trUi(x.label))}</span><span class="qs-cat">${esc(trUi(x.cat))}</span></button>`
+  ).join('') : `<div class="note" style="padding:14px;text-align:center">لا توجد نتائج مطابقة</div>`;
+  listEl.querySelectorAll('.qs-item').forEach(btn => {
+    btn.onclick = () => {
+      const pg = btn.dataset.qspage, st = btn.dataset.qsst;
+      A.closeQuickSearch();
+      if (st) ui.f.sq = st;
+      go(pg);
+    };
+  });
+}
+
 document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyK' || (e.key && e.key.toLowerCase() === 'k'))) {
+    e.preventDefault();
+    ui.quickSearch ? A.closeQuickSearch() : A.openQuickSearch();
+    return;
+  }
+  if (ui.quickSearch && e.key === 'Escape') { e.preventDefault(); A.closeQuickSearch(); return; }
   if ($('#sharePinInp') && e.key === 'Enter') { e.preventDefault(); A.submitSharePin(); return; }
   if ($('#activationScreen') && $('#actInp') && e.key === 'Enter') { e.preventDefault(); A.activateApp(); return; }
   if (ui.locked && e.key === 'Enter') { e.preventDefault(); A.unlockApp(); return; }
@@ -2051,6 +2307,14 @@ function onField(e, debounce = false) {
 document.addEventListener('input', e => { if (e.target.type === 'text' || (e.target.tagName === 'INPUT' && !e.target.type)) onField(e, true); });
 document.addEventListener('change', e => {
   const t = e.target;
+  if (t.dataset && t.dataset.actChg && A[t.dataset.actChg]) return A[t.dataset.actChg](t);
+  if (t.dataset && t.dataset.set) { A.saveSettings(true); return; }
+  if (t.dataset && t.dataset.attset) {
+    db.settings.weekend = [...document.querySelectorAll('[data-attset=wk]:checked')].map(x => +x.value);
+    const holEl = $('[data-attset=hol]');
+    if (holEl) db.settings.holidays = holEl.value.split('\n').map(x => x.trim()).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x));
+    save(); return;
+  }
   if (t.dataset && t.dataset.sel !== undefined) { t.checked ? ui.sel.add(t.dataset.sel) : ui.sel.delete(t.dataset.sel); return updateBulkBar(); }
   if (t.hasAttribute && t.hasAttribute('data-selall')) { ui.filt.forEach(i => t.checked ? ui.sel.add(i) : ui.sel.delete(i)); return updateBulkBar(); }
   if (t.dataset && t.dataset.dsel !== undefined) { t.checked ? ui.deptSel.add(t.dataset.dsel) : ui.deptSel.delete(t.dataset.dsel); return updateDeptBulkBar(); }
@@ -2261,7 +2525,8 @@ document.addEventListener('mouseup', () => {
   dw.classList.remove('moving', 'resizing');
   dashAct = null;
   resolveCollisions(wObj.id, canvas);
-  save();
+  saveLocalUiPrefs();
+  if (!isConnectedClient()) save();
 });
 
 document.addEventListener('dragstart', e => {
@@ -2361,6 +2626,7 @@ document.addEventListener('dragend', () => {
   }, 2500);
   if (window.api.onUpdateProgress) window.api.onUpdateProgress(d => { ui.upd.pct = d.pct || 0; if (ui.versionLock) renderOverlays(); else if (ui.page === 'updates') render(); });
   if (window.api.onDbReload) window.api.onDbReload(async () => { const fresh = await window.api.load(); if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) { db = fresh; applyLocalUiPrefsToDb(); indexKeys(); render(); } });
+  if (window.api.onNavigate) window.api.onNavigate(page => { if (page && PAGES[page]) go(page); });
   if (window.api.onRtPunch) window.api.onRtPunch(({ deviceId, userId, timeMs }) => {
     if (!db) return;
     const k = userId + '|' + timeMs;
@@ -2371,7 +2637,7 @@ document.addEventListener('dragend', () => {
     const nm = st ? st.name : userId;
     save(); render();
     toast(`بصمة فورية: ${nm}`, 'ok');
-    if (window.api.notify) window.api.notify('بصمة فورية — HawazinTime', `${nm} — ${fmt12(timeMs)}`);
+    if (window.api.notify) window.api.notify('بصمة فورية — HawazinTime', `${nm} — ${fmtTime(timeMs, true)}`, 'punches');
   });
   db = await window.api.load();
   if (db && db._versionMismatch) {
@@ -2431,11 +2697,7 @@ document.addEventListener('dragend', () => {
   indexKeys(); setupAuto(); render();
   const tick = () => {
     const d = new Date();
-    const h24 = d.getHours();
-    const isEn = db && db.settings && db.settings.lang === 'en';
-    const ampm = h24 >= 12 ? (isEn ? 'PM' : 'م') : (isEn ? 'AM' : 'ص');
-    const h12 = h24 % 12 || 12;
-    const txt = `${L.dayKey(d.getTime())}  ${L.pad(h12)}:${L.pad(d.getMinutes())}:${L.pad(d.getSeconds())} ${ampm}`;
+    const txt = `${L.dayKey(d.getTime())}  ${fmtTime(d.getTime(), true)}`;
     $('#clock').textContent = txt;
     const lc = $('#liveClock'); if (lc) lc.textContent = txt;
   };
@@ -2462,9 +2724,21 @@ document.addEventListener('dragend', () => {
       const r = await window.api.checkUpdate();
       if (r && r.ok && r.hasUpdate) {
         Object.assign(ui.upd, { state: 'available', current: r.current || ui.upd.current, latest: r.latest, notes: r.notes || '', downloadUrl: r.downloadUrl, assetSize: r.assetSize || 0, noRelease: false });
-        toast(`يتوفر تحديث جديد v${r.latest} — افتح النظام ← التحديث`, 'ok');
-        if (window.api.notify) window.api.notify('تحديث جديد — HawazinTime', `يتوفر الإصدار v${r.latest} للتثبيت`);
-        render();
+        if (db.settings && db.settings.autoDownloadUpdates && r.downloadUrl && window.api.downloadUpdateOnly) {
+          ui.upd.state = 'downloading'; ui.upd.pct = 0; render();
+          const dl = await window.api.downloadUpdateOnly(r.downloadUrl, r.latest);
+          if (dl && dl.ok && dl.filePath) {
+            ui.upd.state = 'ready'; ui.upd.readyFile = dl.filePath;
+            toast(`تم تحميل التحديث v${r.latest} — اضغط إعادة تشغيل للتثبيت`, 'ok');
+            render();
+          } else {
+            ui.upd.state = 'available'; render();
+          }
+        } else {
+          toast(`يتوفر تحديث جديد v${r.latest} — افتح النظام ← التحديث`, 'ok');
+          if (window.api.notify) window.api.notify('تحديث جديد — HawazinTime', `يتوفر الإصدار v${r.latest} للتثبيت`, 'updates');
+          render();
+        }
       }
     } catch {}
   }, 4800);

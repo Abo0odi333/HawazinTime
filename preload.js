@@ -48,7 +48,11 @@ contextBridge.exposeInMainWorld('api', {
   openXlsx: () => ipcRenderer.invoke('file:openXlsx'),
   dataDir: () => ipcRenderer.invoke('app:dataDir'),
   openBackupsDir: () => ipcRenderer.invoke('app:openBackupsDir'),
-  notify: (title, body) => ipcRenderer.invoke('app:notify', { title, body }),
+  backupsList: () => ipcRenderer.invoke('backups:list'),
+  backupsCreateNow: () => ipcRenderer.invoke('backups:createNow'),
+  backupsRestoreFile: name => ipcRenderer.invoke('backups:restoreFile', { name }),
+  notify: (title, body, page) => ipcRenderer.invoke('app:notify', { title, body, page }),
+  onNavigate: cb => { ipcRenderer.removeAllListeners('app:navigate'); ipcRenderer.on('app:navigate', (_e, p) => cb(p)); },
   getAutoLaunch: () => ipcRenderer.invoke('app:getAutoLaunch'),
   setAutoLaunch: enabled => ipcRenderer.invoke('app:setAutoLaunch', enabled),
   tgRestart: () => ipcRenderer.invoke('tg:restart'),
@@ -57,6 +61,8 @@ contextBridge.exposeInMainWorld('api', {
   onReplaySplash: cb => { ipcRenderer.removeAllListeners('app:replaySplash'); ipcRenderer.on('app:replaySplash', () => cb()); },
   version: () => ipcRenderer.invoke('app:version'),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
+  downloadUpdateOnly: (downloadUrl, version) => ipcRenderer.invoke('update:downloadOnly', { downloadUrl, version }),
+  applyDownloadedUpdate: filePath => ipcRenderer.invoke('update:applyDownloaded', { filePath }),
   installUpdate: downloadUrl => ipcRenderer.invoke('update:install', { downloadUrl }),
   onUpdateProgress: cb => { ipcRenderer.removeAllListeners('update:progress'); ipcRenderer.on('update:progress', (_e, d) => cb(d)); }
 });

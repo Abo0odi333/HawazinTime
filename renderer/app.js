@@ -1130,6 +1130,14 @@ function renderOverlays() {
       document.body.appendChild(actScr);
     }
     if (cf.open) {
+      if (cf.step === 'pin' && actScr.querySelector('#sharePinInp')) {
+        const er = actScr.querySelector('.lock-err');
+        if (er) er.textContent = cf.err || '';
+        return;
+      }
+      if (cf.step === 'pick' && document.activeElement && document.activeElement.id === 'manualHostIp') {
+        return;
+      }
       let inner = '';
       if (cf.step === 'waiting') {
         inner = `<div style="font-weight:700;color:var(--g)">بانتظار قبول الطلب من الجهاز الرئيسي (${esc(cf.hostName || cf.hostIp)})...</div>
@@ -1830,7 +1838,8 @@ function updateDeptBulkBar() {
 }
 
 document.addEventListener('keydown', e => {
-  if ($('#activationScreen') && e.key === 'Enter') { e.preventDefault(); A.activateApp(); return; }
+  if ($('#sharePinInp') && e.key === 'Enter') { e.preventDefault(); A.submitSharePin(); return; }
+  if ($('#activationScreen') && $('#actInp') && e.key === 'Enter') { e.preventDefault(); A.activateApp(); return; }
   if (ui.locked && e.key === 'Enter') { e.preventDefault(); A.unlockApp(); return; }
   if (ui.liveMode && e.key === 'Escape') { e.preventDefault(); A.closeLive(); return; }
   if (ui.page === 'students' && e.ctrlKey && e.altKey && (e.code === 'KeyH' || (e.key && e.key.toLowerCase() === 'h'))) {
@@ -2116,7 +2125,15 @@ document.addEventListener('dragend', () => {
     toast('تم إلغاء صلاحية الاتصال من الجهاز الرئيسي', 'err');
     render();
   });
+  const shareSig = st => st ? JSON.stringify({
+    cm: st.connectMode,
+    peers: (st.peers || []).map(p => p.hostId + '|' + p.ip + '|' + p.hostName),
+    reqs: (st.requests || []).map(r => r.clientId + '|' + r.status + '|' + r.pin),
+    clients: (st.clients || []).map(c => c.clientId)
+  }) : '';
   setInterval(async () => {
+    const ae = document.activeElement;
+    const typingShare = ae && (ae.id === 'sharePinInp' || ae.id === 'manualHostIp' || ae.id === 'actInp');
     if (ui.connectFlow.step === 'waiting' && window.api.sharePollConnect) {
       const r = await window.api.sharePollConnect();
       if (r && r.status === 'pin_ready') {
@@ -2133,9 +2150,9 @@ document.addEventListener('dragend', () => {
         if (fresh) { db = fresh; indexKeys(); }
         render();
       }
-    } else if ((ui.page === 'share' || ui.connectFlow.open) && window.api.shareStatus) {
+    } else if (!typingShare && ui.connectFlow.step !== 'pin' && (ui.page === 'share' || ui.connectFlow.open) && window.api.shareStatus) {
       const st = await window.api.shareStatus();
-      if (JSON.stringify(ui.shareSt) !== JSON.stringify(st)) { ui.shareSt = st; render(); }
+      if (shareSig(ui.shareSt) !== shareSig(st)) { ui.shareSt = st; render(); }
     } else if (isConnectedClient()) {
       const fresh = await window.api.load();
       if (fresh && JSON.stringify(fresh.punches.length) !== JSON.stringify(db.punches.length)) {

@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('api', {
   shareVerifyPin: pin => ipcRenderer.invoke('share:verifyPin', { pin }),
   onShareUpdate: cb => { ipcRenderer.removeAllListeners('share:update'); ipcRenderer.on('share:update', (_e, d) => cb(d)); },
   onShareRevoked: cb => { ipcRenderer.removeAllListeners('share:revoked'); ipcRenderer.on('share:revoked', () => cb()); },
+  onShareVersionMismatch: cb => { ipcRenderer.removeAllListeners('share:versionMismatch'); ipcRenderer.on('share:versionMismatch', (_e, d) => cb(d)); },
   onLockOnClose: cb => { ipcRenderer.removeAllListeners('app:lockOnClose'); ipcRenderer.on('app:lockOnClose', () => cb()); },
   saveFile: (name, content, bom) => ipcRenderer.invoke('file:save', { name, content, bom }),
   saveXlsx: (name, sheets) => ipcRenderer.invoke('file:xlsx', { name, sheets }),

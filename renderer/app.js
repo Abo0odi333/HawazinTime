@@ -8,7 +8,7 @@ const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربع�
 const STATUS = { present: 'حاضر', late: 'متأخر', absent: 'غائب', pending: 'لم يبدأ الدوام' };
 
 let db = null, keys = new Set(), saveT = null, syncing = false;
-const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 80, sel: new Set(), deptSel: new Set(), filt: [], deptFilt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, admsSt: null, netInfo: null, shareSt: null, versionLock: null, connectFlow: { open: false, step: 'pick', hostIp: '', hostName: '', err: '' }, admsTransfer: { active: false, mode: '', total: 0, remaining: 0, startedAt: 0 }, auditRes: null, auditing: false, fixingAudit: false, locked: false, liveMode: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
+const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 80, sel: new Set(), deptSel: new Set(), filt: [], deptFilt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, admsSt: null, netInfo: null, shareSt: null, versionLock: null, hostOffline: false, connectFlow: { open: false, step: 'pick', hostIp: '', hostName: '', err: '' }, admsTransfer: { active: false, mode: '', total: 0, remaining: 0, startedAt: 0 }, auditRes: null, auditing: false, fixingAudit: false, locked: false, liveMode: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
 
 function gradeOfDeptName(nm) {
   const s = String(nm || '').trim();
@@ -927,8 +927,19 @@ PAGES.updates = () => {
 };
 
 PAGES.share = () => {
-  const sh = ui.shareSt || { hostName: '', ips: [], peers: [], requests: [], clients: [], connectMode: { enabled: false } };
-  const cm = sh.connectMode || { enabled: false };
+  const sh = ui.shareSt || { hostName: '', ips: [], peers: [], requests: [], clients: [], connectMode: { enabled: false, savedHosts: [] } };
+  const cm = sh.connectMode || { enabled: false, savedHosts: [] };
+  const savedHosts = Array.isArray(cm.savedHosts) ? cm.savedHosts : [];
+  const savedCard = (!cm.token && savedHosts.length) ? `<div class="card pad" style="display:grid;gap:10px">
+    <div style="font-weight:700">الأجهزة المقترنة سابقاً (اتصال مباشر بدون طلب أو رمز)</div>
+    ${savedHosts.map(h => `<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border:1px solid var(--line);border-radius:12px;gap:10px;flex-wrap:wrap">
+      <div><b>${esc(h.hostName || h.hostIp)}</b> <span class="note" dir="ltr" style="margin:0 8px">${esc(h.hostIp)}</span></div>
+      <div style="display:flex;gap:8px">
+        <button class="btn sm" data-act="reconnectSavedHost" data-ip="${esc(h.hostIp)}">اتصال مباشر</button>
+        <button class="btn sm danger" data-act="forgetSavedHost" data-ip="${esc(h.hostIp)}">إزالة</button>
+      </div>
+    </div>`).join('')}
+  </div>` : '';
   const cf = ui.connectFlow;
   const connectPanel = cm.enabled ? (
     cm.token ? `<div class="card pad" style="border-color:var(--ok);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
@@ -980,6 +991,7 @@ PAGES.share = () => {
       </label>
     </div>
 
+    ${savedCard}
     ${connectPanel}
 
     ${!cm.enabled ? `
@@ -1159,10 +1171,30 @@ function renderOverlays() {
       <div class="note" style="margin:0;line-height:1.8">تم إيقاف الاتصال مؤقتاً لحماية البيانات.<br>إصدار هذا الجهاز: <b dir="ltr">v${esc(ui.versionLock.clientVersion || ui.upd.current)}</b><br>إصدار الجهاز الرئيسي: <b dir="ltr">v${esc(ui.versionLock.hostVersion || '-')}</b></div>
       ${progHtml}
       <button class="btn" data-act="updateFromVersionLock" ${u.state === 'downloading' || u.state === 'checking' ? 'disabled' : ''}>تحديث التطبيق الآن</button>
+      <button class="btn ghost" data-act="recheckHostVersion">إعادة فحص المضيف</button>
       <button class="btn ghost" data-act="disconnectHost">فصل والعودة للوضع المستقل</button>
     </div>`;
     return;
   } else if (vlk) vlk.remove();
+
+  let holk = $('#hostOfflineScreen');
+  if (ui.hostOffline && isConnectedClient()) {
+    const cm = (ui.shareSt && ui.shareSt.connectMode) || {};
+    if (!holk) {
+      holk = document.createElement('div');
+      holk.id = 'hostOfflineScreen'; holk.className = 'lock-wrap';
+      holk.style.zIndex = '9998';
+      document.body.appendChild(holk);
+    }
+    holk.innerHTML = `<div class="lock-card" style="max-width:440px">
+      <div class="lock-logo"><img src="logo.png" alt=""></div>
+      <h2 style="margin:0;color:var(--red)">الجهاز الرئيسي غير متصل</h2>
+      <div class="note" style="margin:0;line-height:1.8">تعذر الاتصال بالجهاز الرئيسي <b>${esc(cm.hostName || cm.hostIp || '')}</b> <span dir="ltr">(${esc(cm.hostIp || '')})</span>.<br>تأكد من تشغيل البرنامج على الجهاز الرئيسي ثم أعد المحاولة.</div>
+      <button class="btn" data-act="retryHostConnect">المحاولة مرة أخرى</button>
+      <button class="btn ghost" data-act="disconnectHost">الانتقال إلى الوضع المستقل</button>
+    </div>`;
+    return;
+  } else if (holk) holk.remove();
 
   const lic = getLicenseInfo();
   const allowed = lic.active || isConnectedClient();
@@ -1197,11 +1229,15 @@ function renderOverlays() {
           <button class="btn" data-act="submitSharePin">تأكيد الاتصال</button>
           <button class="btn ghost" data-act="cancelConnectFlow">رجوع</button>`;
       } else {
+        const savedList = ((sh.connectMode && sh.connectMode.savedHosts) || []).map(h => `<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border:1px solid var(--g);background:var(--ghost);border-radius:10px;gap:8px;text-align:right">
+          <div><b>${esc(h.hostName || h.hostIp)}</b><div class="note" dir="ltr" style="margin:0">${esc(h.hostIp)} (مقترن سابقاً)</div></div>
+          <button class="btn sm" data-act="reconnectSavedHost" data-ip="${esc(h.hostIp)}">اتصال مباشر</button>
+        </div>`).join('');
         const peerBtns = (sh.peers || []).map(p => `<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border:1px solid var(--line);border-radius:10px;gap:8px;text-align:right">
           <div><b>${esc(p.hostName)}</b><div class="note" dir="ltr" style="margin:0">${esc(p.ip)}</div></div>
           <button class="btn sm" data-act="reqConnectPeer" data-ip="${esc(p.ip)}" data-port="${p.port || 47821}">اتصال</button>
         </div>`).join('');
-        inner = `<div style="display:grid;gap:8px;width:100%;max-height:170px;overflow:auto">${peerBtns || '<div class="note" style="margin:0">جاري البحث عن أجهزة رئيسية على نفس الشبكة...</div>'}</div>
+        inner = `<div style="display:grid;gap:8px;width:100%;max-height:190px;overflow:auto">${savedList}${peerBtns || (!savedList ? '<div class="note" style="margin:0">جاري البحث عن أجهزة رئيسية على نفس الشبكة...</div>' : '')}</div>
           <div style="display:flex;gap:6px;width:100%">
             <input type="text" id="manualHostIp" placeholder="أو أدخل IP الجهاز الرئيسي" dir="ltr" style="flex:1;text-align:center">
             <button class="btn sm" data-act="reqConnectManual">اتصال</button>
@@ -1438,21 +1474,78 @@ const A = {
   },
   disconnectHost: async () => {
     ui.versionLock = null;
+    ui.hostOffline = false;
     await window.api.shareSetConnectMode(false);
     ui.shareSt = await window.api.shareStatus();
     const localDb = await window.api.load();
     if (localDb && !localDb._remoteOffline && !localDb._versionMismatch) { db = localDb; indexKeys(); }
-    toast('تم فصل الاتصال والعودة للوضع المستقل', 'ok');
+    toast('تم الانتقال إلى الوضع المستقل', 'ok');
     render();
+  },
+  retryHostConnect: async () => {
+    const r = await window.api.shareRecheckHost();
+    if (!r || !r.ok) return toast((r && r.error) || 'الجهاز الرئيسي ما زال غير متصل', 'err');
+    if (!r.match) {
+      ui.hostOffline = false;
+      ui.versionLock = { hostVersion: r.hostVersion, clientVersion: r.clientVersion };
+      return renderOverlays();
+    }
+    const fresh = await window.api.load();
+    if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) {
+      ui.hostOffline = false;
+      db = fresh; applyLocalUiPrefsToDb(); indexKeys();
+      toast('تمت استعادة الاتصال بالجهاز الرئيسي!', 'ok');
+      render();
+    } else {
+      toast('الجهاز الرئيسي ما زال غير متصل', 'err');
+    }
   },
   updateFromVersionLock: async () => {
     ui.upd.state = 'checking'; ui.upd.err = ''; renderOverlays();
     const r = await window.api.checkUpdate();
     if (!r || !r.ok) { ui.upd.state = 'error'; ui.upd.err = (r && r.error) || 'تعذر الفحص'; return renderOverlays(); }
-    if (!r.hasUpdate || !r.downloadUrl) { ui.upd.state = 'error'; ui.upd.err = 'لم يُعثر على إصدار أحدث بعد — جرّب بعد دقيقة'; return renderOverlays(); }
+    if (!r.hasUpdate || !r.downloadUrl) { ui.upd.state = 'error'; ui.upd.err = 'أنت على أحدث إصدار — قد يحتاج الجهاز الرئيسي للتحديث ثم اضغط «إعادة فحص المضيف»'; return renderOverlays(); }
     ui.upd.state = 'downloading'; ui.upd.pct = 0; renderOverlays();
     const ins = await window.api.installUpdate(r.downloadUrl);
     if (!ins || !ins.ok) { ui.upd.state = 'error'; ui.upd.err = (ins && ins.error) || 'فشل تحميل التحديث'; renderOverlays(); }
+  },
+  recheckHostVersion: async () => {
+    const r = await window.api.shareRecheckHost();
+    if (!r || !r.ok) return toast((r && r.error) || 'تعذر الوصول للجهاز الرئيسي', 'err');
+    if (r.match) {
+      ui.versionLock = null;
+      const fresh = await window.api.load();
+      if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) { db = fresh; applyLocalUiPrefsToDb(); indexKeys(); }
+      toast(`تم التحقق: الإصدار متطابق الآن (v${r.hostVersion})!`, 'ok');
+      render();
+    } else {
+      ui.versionLock = { hostVersion: r.hostVersion, clientVersion: r.clientVersion };
+      toast(`ما زال إصدار الجهاز الرئيسي مختلفاً (v${r.hostVersion})`, 'err');
+      renderOverlays();
+    }
+  },
+  reconnectSavedHost: async el => {
+    const ip = el.dataset.ip;
+    const r = await window.api.shareReconnectSaved(ip);
+    ui.shareSt = await window.api.shareStatus();
+    if (r && r.ok) {
+      ui.connectFlow = { open: false, step: 'pick', hostIp: '', hostName: '', err: '' };
+      const fresh = await window.api.load();
+      if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) { db = fresh; applyLocalUiPrefsToDb(); indexKeys(); }
+      toast('تم الاتصال المباشر بالجهاز الرئيسي بنجاح!', 'ok');
+      render();
+    } else if (r && r.versionMismatch) {
+      renderOverlays();
+    } else {
+      toast((r && r.error) || 'تعذر الاتصال المباشر', 'err');
+      render();
+    }
+  },
+  forgetSavedHost: async el => {
+    await window.api.shareForgetSaved(el.dataset.ip);
+    ui.shareSt = await window.api.shareStatus();
+    toast('تمت إزالة الجهاز من القائمة المحفوظة', 'ok');
+    render();
   },
   acceptShareReq: async el => {
     const r = await window.api.shareAcceptReq(el.dataset.cid);
@@ -2190,8 +2283,19 @@ document.addEventListener('dragend', () => {
     render();
   });
   if (window.api.onShareVersionMismatch) window.api.onShareVersionMismatch(d => {
+    ui.hostOffline = false;
     ui.versionLock = d || { hostVersion: '', clientVersion: ui.upd.current };
     renderOverlays();
+  });
+  if (window.api.onShareHostOffline) window.api.onShareHostOffline(async off => {
+    ui.hostOffline = !!off;
+    if (!off && isConnectedClient()) {
+      const fresh = await window.api.load();
+      if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) { db = fresh; applyLocalUiPrefsToDb(); indexKeys(); }
+      render();
+    } else {
+      renderOverlays();
+    }
   });
   const shareSig = st => st ? JSON.stringify({
     cm: st.connectMode,
@@ -2243,9 +2347,9 @@ document.addEventListener('dragend', () => {
     db = seed();
     db._versionMismatch = true;
   } else if (db && db._remoteOffline) {
+    ui.hostOffline = true;
     db = seed();
     db._remoteOffline = true;
-    setTimeout(() => toast('الجهاز الرئيسي غير متصل حالياً — بانتظار عودة الاتصال', 'err'), 600);
   } else if (!db) {
     db = seed();
     if (!isConnectedClient()) save();

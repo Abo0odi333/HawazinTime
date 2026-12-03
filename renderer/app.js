@@ -8,7 +8,7 @@ const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربع�
 const STATUS = { present: 'حاضر', late: 'متأخر', absent: 'غائب', pending: 'لم يبدأ الدوام' };
 
 let db = null, keys = new Set(), saveT = null, syncing = false;
-const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 80, sel: new Set(), deptSel: new Set(), filt: [], deptFilt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, admsSt: null, netInfo: null, shareSt: null, connectFlow: { open: false, step: 'pick', hostIp: '', hostName: '', err: '' }, admsTransfer: { active: false, mode: '', total: 0, remaining: 0, startedAt: 0 }, auditRes: null, auditing: false, fixingAudit: false, locked: false, liveMode: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
+const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 80, sel: new Set(), deptSel: new Set(), filt: [], deptFilt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, admsSt: null, netInfo: null, shareSt: null, versionLock: null, connectFlow: { open: false, step: 'pick', hostIp: '', hostName: '', err: '' }, admsTransfer: { active: false, mode: '', total: 0, remaining: 0, startedAt: 0 }, auditRes: null, auditing: false, fixingAudit: false, locked: false, liveMode: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
 
 function gradeOfDeptName(nm) {
   const s = String(nm || '').trim();
@@ -1117,6 +1117,31 @@ function isConnectedClient() {
 }
 
 function renderOverlays() {
+  let vlk = $('#versionLockScreen');
+  if (ui.versionLock) {
+    if (!vlk) {
+      vlk = document.createElement('div');
+      vlk.id = 'versionLockScreen'; vlk.className = 'lock-wrap';
+      vlk.style.zIndex = '10000';
+      document.body.appendChild(vlk);
+    }
+    const u = ui.upd;
+    const progHtml = u.state === 'downloading'
+      ? `<div style="width:100%;display:grid;gap:6px"><div style="font-weight:700;color:var(--g)">جاري تحميل التحديث... ${u.pct}%</div><div style="height:8px;background:var(--line);border-radius:99px;overflow:hidden"><div style="height:100%;width:${u.pct}%;background:var(--g);transition:width .2s"></div></div></div>`
+      : u.state === 'checking'
+      ? `<div class="note" style="margin:0">جاري فحص التحديث...</div>`
+      : (u.state === 'error' ? `<div class="lock-err">${esc(u.err)}</div>` : '');
+    vlk.innerHTML = `<div class="lock-card" style="max-width:440px">
+      <div class="lock-logo"><img src="logo.png" alt=""></div>
+      <h2 style="margin:0;color:var(--red)">إصدار التطبيق مختلف عن الجهاز الرئيسي</h2>
+      <div class="note" style="margin:0;line-height:1.8">تم إيقاف الاتصال مؤقتاً لحماية البيانات.<br>إصدار هذا الجهاز: <b dir="ltr">v${esc(ui.versionLock.clientVersion || ui.upd.current)}</b><br>إصدار الجهاز الرئيسي: <b dir="ltr">v${esc(ui.versionLock.hostVersion || '-')}</b></div>
+      ${progHtml}
+      <button class="btn" data-act="updateFromVersionLock" ${u.state === 'downloading' || u.state === 'checking' ? 'disabled' : ''}>تحديث التطبيق الآن</button>
+      <button class="btn ghost" data-act="disconnectHost">فصل والعودة للوضع المستقل</button>
+    </div>`;
+    return;
+  } else if (vlk) vlk.remove();
+
   const lic = getLicenseInfo();
   const allowed = lic.active || isConnectedClient();
   let actScr = $('#activationScreen');
@@ -1390,12 +1415,22 @@ const A = {
     render();
   },
   disconnectHost: async () => {
+    ui.versionLock = null;
     await window.api.shareSetConnectMode(false);
     ui.shareSt = await window.api.shareStatus();
     const localDb = await window.api.load();
-    if (localDb) { db = localDb; indexKeys(); }
+    if (localDb && !localDb._remoteOffline && !localDb._versionMismatch) { db = localDb; indexKeys(); }
     toast('تم فصل الاتصال والعودة للوضع المستقل', 'ok');
     render();
+  },
+  updateFromVersionLock: async () => {
+    ui.upd.state = 'checking'; ui.upd.err = ''; renderOverlays();
+    const r = await window.api.checkUpdate();
+    if (!r || !r.ok) { ui.upd.state = 'error'; ui.upd.err = (r && r.error) || 'تعذر الفحص'; return renderOverlays(); }
+    if (!r.hasUpdate || !r.downloadUrl) { ui.upd.state = 'error'; ui.upd.err = 'لم يُعثر على إصدار أحدث بعد — جرّب بعد دقيقة'; return renderOverlays(); }
+    ui.upd.state = 'downloading'; ui.upd.pct = 0; renderOverlays();
+    const ins = await window.api.installUpdate(r.downloadUrl);
+    if (!ins || !ins.ok) { ui.upd.state = 'error'; ui.upd.err = (ins && ins.error) || 'فشل تحميل التحديث'; renderOverlays(); }
   },
   acceptShareReq: async el => {
     const r = await window.api.shareAcceptReq(el.dataset.cid);
@@ -2121,9 +2156,14 @@ document.addEventListener('dragend', () => {
   try { if (window.api.shareStatus) ui.shareSt = await window.api.shareStatus(); } catch {}
   if (window.api.onShareUpdate) window.api.onShareUpdate(st => { ui.shareSt = st; if (ui.page === 'share') render(); });
   if (window.api.onShareRevoked) window.api.onShareRevoked(async () => {
+    ui.versionLock = null;
     if (window.api.shareStatus) ui.shareSt = await window.api.shareStatus();
     toast('تم إلغاء صلاحية الاتصال من الجهاز الرئيسي', 'err');
     render();
+  });
+  if (window.api.onShareVersionMismatch) window.api.onShareVersionMismatch(d => {
+    ui.versionLock = d || { hostVersion: '', clientVersion: ui.upd.current };
+    renderOverlays();
   });
   const shareSig = st => st ? JSON.stringify({
     cm: st.connectMode,
@@ -2155,8 +2195,8 @@ document.addEventListener('dragend', () => {
       if (shareSig(ui.shareSt) !== shareSig(st)) { ui.shareSt = st; render(); }
     }
   }, 2500);
-  if (window.api.onUpdateProgress) window.api.onUpdateProgress(d => { ui.upd.pct = d.pct || 0; if (ui.page === 'updates') render(); });
-  if (window.api.onDbReload) window.api.onDbReload(async () => { const fresh = await window.api.load(); if (fresh) { db = fresh; indexKeys(); render(); } });
+  if (window.api.onUpdateProgress) window.api.onUpdateProgress(d => { ui.upd.pct = d.pct || 0; if (ui.versionLock) renderOverlays(); else if (ui.page === 'updates') render(); });
+  if (window.api.onDbReload) window.api.onDbReload(async () => { const fresh = await window.api.load(); if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) { db = fresh; indexKeys(); render(); } });
   if (window.api.onRtPunch) window.api.onRtPunch(({ deviceId, userId, timeMs }) => {
     if (!db) return;
     const k = userId + '|' + timeMs;
@@ -2170,7 +2210,18 @@ document.addEventListener('dragend', () => {
     if (window.api.notify) window.api.notify('بصمة فورية — HawazinTime', `${nm} — ${fmt12(timeMs)}`);
   });
   db = await window.api.load();
-  if (!db) { db = seed(); save(); }
+  if (db && db._versionMismatch) {
+    ui.versionLock = { hostVersion: db.hostVersion || '', clientVersion: ui.upd.current };
+    db = seed();
+    db._versionMismatch = true;
+  } else if (db && db._remoteOffline) {
+    db = seed();
+    db._remoteOffline = true;
+    setTimeout(() => toast('الجهاز الرئيسي غير متصل حالياً — بانتظار عودة الاتصال', 'err'), 600);
+  } else if (!db) {
+    db = seed();
+    if (!isConnectedClient()) save();
+  }
   db.settings = Object.assign({ weekend: [5, 6], holidays: [], defaultShift: db.shifts[0].id, minGap: 20, autoSyncSec: 60, absenceEnabled: true }, db.settings);
   if (window.api.onAdmsProgress) {
     window.api.onAdmsProgress(st => {

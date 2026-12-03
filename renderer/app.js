@@ -954,11 +954,12 @@ PAGES.share = () => {
         <div style="font-weight:700;color:var(--g)">بانتظار قبول الطلب من الجهاز الرئيسي (${esc(cf.hostName || cf.hostIp)})...</div>
         <div class="note" style="margin:0">اضغط «قبول» في الجهاز الرئيسي من قائمة «مشاركة الصلاحية» ليظهر لك الرمز.</div>
         <div><button class="btn sm ghost" data-act="cancelConnectFlow">إلغاء الطلب</button></div>
-      </div>` : cf.step === 'pin' ? `<div class="card pad" style="background:var(--ghost);display:grid;gap:10px">
-        <div style="font-weight:700;color:var(--g)">تم قبول الطلب! أدخل رمز الاقتران الظاهر على شاشة الجهاز الرئيسي (${esc(cf.hostName || cf.hostIp)}):</div>
+      </div>` : (cf.step === 'pin' || cf.step === 'password') ? `<div class="card pad" style="background:var(--ghost);display:grid;gap:10px">
+        <div style="font-weight:700;color:var(--g)">${cf.step === 'password' ? `أدخل كلمة مرور الاتصال بالجهاز الرئيسي (${esc(cf.hostName || cf.hostIp)}):` : `تم قبول الطلب! أدخل رمز الاقتران الظاهر على شاشة الجهاز الرئيسي (${esc(cf.hostName || cf.hostIp)}):`}</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <input id="sharePinInp" placeholder="الرمز المكون من 6 أرقام" dir="ltr" style="flex:1;text-align:center;font-size:18px;font-weight:700;letter-spacing:4px">
+          <input type="${cf.step === 'password' ? 'password' : 'text'}" id="sharePinInp" placeholder="${cf.step === 'password' ? 'كلمة مرور الاتصال' : 'الرمز المكون من 6 أرقام'}" dir="ltr" style="flex:1;text-align:center;font-size:18px;font-weight:700;letter-spacing:${cf.step === 'password' ? '1px' : '4px'}">
           <button class="btn" data-act="submitSharePin">تأكيد الاتصال</button>
+          <button class="btn ghost" data-act="cancelConnectFlow">رجوع</button>
         </div>
         ${cf.err ? `<div class="lock-err">${esc(cf.err)}</div>` : ''}
       </div>` : `
@@ -995,6 +996,20 @@ PAGES.share = () => {
     ${connectPanel}
 
     ${!cm.enabled ? `
+    <div class="card pad" style="display:grid;gap:12px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <div>
+          <div style="font-weight:700">الاتصال بكلمة مرور مباشرة (بدون طلب قبول ورمز اقتران)</div>
+          <div class="note" style="margin:3px 0 0">عند التفعيل يكفي أن يكتب الجهاز المتصل كلمة المرور أدناه ليتصل مباشرة بدون انتظار موافقتك.</div>
+        </div>
+        <label class="switch"><input type="checkbox" data-act="toggleSharePassOnly" ${db.settings.shareAuth && db.settings.shareAuth.passwordOnly ? 'checked' : ''}><span></span></label>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input id="shareAuthPassInp" value="${esc((db.settings.shareAuth && db.settings.shareAuth.password) || 'HA20ZN30')}" dir="ltr" placeholder="HA20ZN30" style="max-width:260px;font-weight:700;text-align:center;letter-spacing:1px">
+        <button class="btn sm ghost" data-act="saveShareAuthPass">حفظ كلمة المرور</button>
+      </div>
+    </div>
+
     <div class="card">
       <div style="padding:14px 18px;border-bottom:1px solid var(--line);font-weight:700">طلبات الاتصال الواردة (${sh.requests.length})</div>
       ${sh.requests.length ? `<div style="padding:14px 18px;display:grid;gap:12px">${sh.requests.map(r => `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:12px;background:var(--ghost)">
@@ -1209,7 +1224,7 @@ function renderOverlays() {
       document.body.appendChild(actScr);
     }
     if (cf.open) {
-      if (cf.step === 'pin' && actScr.querySelector('#sharePinInp')) {
+      if ((cf.step === 'pin' || cf.step === 'password') && actScr.querySelector('#sharePinInp')) {
         const er = actScr.querySelector('.lock-err');
         if (er) er.textContent = cf.err || '';
         return;
@@ -1222,9 +1237,9 @@ function renderOverlays() {
         inner = `<div style="font-weight:700;color:var(--g)">بانتظار قبول الطلب من الجهاز الرئيسي (${esc(cf.hostName || cf.hostIp)})...</div>
           <div class="note" style="margin:0">افتح «مشاركة الصلاحية» في الجهاز الرئيسي واضغط «قبول» ليظهر لك رمز الاقتران.</div>
           <button class="btn ghost" data-act="cancelConnectFlow">إلغاء الطلب</button>`;
-      } else if (cf.step === 'pin') {
-        inner = `<div style="font-weight:700;color:var(--g)">أدخل رمز الاقتران الظاهر على الجهاز الرئيسي (${esc(cf.hostName || cf.hostIp)})</div>
-          <input type="text" id="sharePinInp" placeholder="الرمز المكون من 6 أرقام" dir="ltr" style="text-align:center;font-size:18px;font-weight:700;letter-spacing:4px">
+      } else if (cf.step === 'pin' || cf.step === 'password') {
+        inner = `<div style="font-weight:700;color:var(--g)">${cf.step === 'password' ? `أدخل كلمة مرور الاتصال بالجهاز الرئيسي (${esc(cf.hostName || cf.hostIp)})` : `أدخل رمز الاقتران الظاهر على الجهاز الرئيسي (${esc(cf.hostName || cf.hostIp)})`}</div>
+          <input type="${cf.step === 'password' ? 'password' : 'text'}" id="sharePinInp" placeholder="${cf.step === 'password' ? 'كلمة مرور الاتصال' : 'الرمز المكون من 6 أرقام'}" dir="ltr" style="text-align:center;font-size:18px;font-weight:700;letter-spacing:${cf.step === 'password' ? '1px' : '4px'}">
           <div class="lock-err">${esc(cf.err || '')}</div>
           <button class="btn" data-act="submitSharePin">تأكيد الاتصال</button>
           <button class="btn ghost" data-act="cancelConnectFlow">رجوع</button>`;
@@ -1440,7 +1455,7 @@ const A = {
     ui.connectFlow.err = '';
     const r = await window.api.shareRequestConnect(ip, port);
     if (!r.ok) { ui.connectFlow.err = r.error || 'تعذر الاتصال'; render(); return; }
-    ui.connectFlow = { open: ui.connectFlow.open, step: 'waiting', hostIp: ip, hostName: r.hostName || ip, err: '' };
+    ui.connectFlow = { open: ui.connectFlow.open, step: r.status === 'password_required' ? 'password' : 'waiting', hostIp: ip, hostName: r.hostName || ip, err: '' };
     ui.shareSt = await window.api.shareStatus();
     render();
   },
@@ -1451,8 +1466,25 @@ const A = {
     ui.connectFlow.err = '';
     const r = await window.api.shareRequestConnect(ip, 47821);
     if (!r.ok) { ui.connectFlow.err = r.error || 'تعذر الاتصال'; render(); return; }
-    ui.connectFlow = { open: ui.connectFlow.open, step: 'waiting', hostIp: ip, hostName: r.hostName || ip, err: '' };
+    ui.connectFlow = { open: ui.connectFlow.open, step: r.status === 'password_required' ? 'password' : 'waiting', hostIp: ip, hostName: r.hostName || ip, err: '' };
     ui.shareSt = await window.api.shareStatus();
+    render();
+  },
+  toggleSharePassOnly: async el => {
+    const cur = Object.assign({ passwordOnly: false, password: 'HA20ZN30' }, db.settings.shareAuth);
+    cur.passwordOnly = !!el.checked;
+    db.settings.shareAuth = cur;
+    await window.api.save(db);
+    toast(cur.passwordOnly ? 'تم تفعيل الاتصال المباشر بكلمة المرور' : 'تم العودة لنظام قبول الطلب + رمز الاقتران', 'ok');
+    render();
+  },
+  saveShareAuthPass: async () => {
+    const inp = $('#shareAuthPassInp');
+    const pass = (inp ? inp.value : '').trim();
+    if (!pass) return toast('أدخل كلمة مرور صالحة', 'err');
+    db.settings.shareAuth = Object.assign({ passwordOnly: false, password: 'HA20ZN30' }, db.settings.shareAuth, { password: pass });
+    await window.api.save(db);
+    toast('تم حفظ كلمة مرور الاتصال', 'ok');
     render();
   },
   cancelConnectFlow: async () => {
@@ -2305,7 +2337,7 @@ document.addEventListener('dragend', () => {
   }) : '';
   setInterval(async () => {
     const ae = document.activeElement;
-    const typingShare = ae && (ae.id === 'sharePinInp' || ae.id === 'manualHostIp' || ae.id === 'actInp');
+    const typingShare = ae && (ae.id === 'sharePinInp' || ae.id === 'manualHostIp' || ae.id === 'actInp' || ae.id === 'shareAuthPassInp');
     if (ui.connectFlow.step === 'waiting' && window.api.sharePollConnect) {
       const r = await window.api.sharePollConnect();
       if (r && r.status === 'pin_ready') {
@@ -2322,7 +2354,7 @@ document.addEventListener('dragend', () => {
         if (fresh) { db = fresh; indexKeys(); }
         render();
       }
-    } else if (!typingShare && ui.connectFlow.step !== 'pin' && (ui.page === 'share' || ui.connectFlow.open) && window.api.shareStatus) {
+    } else if (!typingShare && ui.connectFlow.step !== 'pin' && ui.connectFlow.step !== 'password' && (ui.page === 'share' || ui.connectFlow.open) && window.api.shareStatus) {
       const st = await window.api.shareStatus();
       if (shareSig(ui.shareSt) !== shareSig(st)) { ui.shareSt = st; render(); }
     }

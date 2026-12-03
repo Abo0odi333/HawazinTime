@@ -982,7 +982,6 @@ ipcMain.handle('update:downloadOnly', async (e, { downloadUrl, version }) => {
 
 ipcMain.handle('update:applyDownloaded', async (_e, { filePath }) => {
   if (!filePath || !fs.existsSync(filePath)) return { ok: false, error: 'ملف التحديث غير موجود' };
-  spawnSteamUpdateDialog();
   const openErr = await shell.openPath(filePath);
   if (openErr) return { ok: false, error: openErr };
   isQuitting = true;
@@ -1011,7 +1010,6 @@ ipcMain.handle('update:install', async (e, { downloadUrl }) => {
     }
     await new Promise((resolve, reject) => { out.end(); out.on('close', resolve); out.on('error', reject); });
     if (isSetup) {
-      spawnSteamUpdateDialog();
       const openErr = await shell.openPath(tmpExe);
       if (openErr) return { ok: false, error: openErr };
       isQuitting = true;
@@ -2650,18 +2648,20 @@ ipcMain.handle('share:verifyPin', async (_e, { pin }) => {
   }
 });
 
-app.whenReady().then(() => {
-  createWindow();
-  runDailyAutoBackup();
-  setInterval(runDailyAutoBackup, 6 * 3600 * 1000);
-  startAdmsServer();
-  startShareServer();
-  startClientSyncStream();
-  setInterval(checkAdmsHeartbeat, 20000);
-  startTelegramBot();
-  setInterval(checkDailyAutoReport, 30000);
-  setTimeout(checkLicenseExpiryAlert, 12000);
-  setInterval(checkLicenseExpiryAlert, 6 * 3600 * 1000);
-});
+if (gotLock) {
+  app.whenReady().then(() => {
+    createWindow();
+    runDailyAutoBackup();
+    setInterval(runDailyAutoBackup, 6 * 3600 * 1000);
+    startAdmsServer();
+    startShareServer();
+    startClientSyncStream();
+    setInterval(checkAdmsHeartbeat, 20000);
+    startTelegramBot();
+    setInterval(checkDailyAutoReport, 30000);
+    setTimeout(checkLicenseExpiryAlert, 12000);
+    setInterval(checkLicenseExpiryAlert, 6 * 3600 * 1000);
+  });
+}
 app.on('before-quit', () => { isQuitting = true; stopTelegramBot(); stopRealtimeAll(); stopAdmsServer(); stopShareServer(); });
 app.on('window-all-closed', () => { if (isQuitting) app.quit(); });

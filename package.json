@@ -1,7 +1,7 @@
 {
   "name": "hawazintime",
   "productName": "HawazinTime",
-  "version": "1.0.36",
+  "version": "1.0.37",
   "description": "نظام الحضور والانصراف - HawazinTime",
   "main": "main.js",
   "author": "HawazinTime",
@@ -39,8 +39,9 @@
       "artifactName": "HawazinTime-Setup.exe"
     },
     "nsis": {
-      "oneClick": true,
+      "oneClick": false,
       "perMachine": true,
+      "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "HawazinTime",

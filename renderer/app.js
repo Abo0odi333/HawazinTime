@@ -8,7 +8,7 @@ const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربع�
 const STATUS = { present: 'حاضر', late: 'متأخر', absent: 'غائب', pending: 'لم يبدأ الدوام' };
 
 let db = null, keys = new Set(), saveT = null, syncing = false;
-const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 80, sel: new Set(), deptSel: new Set(), filt: [], deptFilt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, admsSt: null, netInfo: null, admsTransfer: { active: false, mode: '', total: 0, remaining: 0, startedAt: 0 }, auditRes: null, auditing: false, fixingAudit: false, locked: false, liveMode: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
+const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 80, sel: new Set(), deptSel: new Set(), filt: [], deptFilt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, admsSt: null, netInfo: null, shareSt: null, connectFlow: { open: false, step: 'pick', hostIp: '', hostName: '', err: '' }, admsTransfer: { active: false, mode: '', total: 0, remaining: 0, startedAt: 0 }, auditRes: null, auditing: false, fixingAudit: false, locked: false, liveMode: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
 
 function gradeOfDeptName(nm) {
   const s = String(nm || '').trim();
@@ -201,7 +201,7 @@ const TABS = {
   devices: { name: 'الأجهزة', pages: [['devices', '', 'الأجهزة'], ['adms', '', 'سيرفر ADMS'], ['deviceSettings', '', 'إعدادات الأجهزة'], ['punches', '', 'سجلات البصمات']] },
   students: { name: 'الطلاب', pages: [['students', '', 'الطلاب'], ['departments', '', 'الأقسام']] },
   att: { name: 'الحضور والانصراف', pages: [['shifts', '', 'الورديات ووقت التأخير'], ['daily', '', 'التقرير اليومي'], ['absent', '', 'تقرير الغياب'], ['late', '', 'تقرير التأخير'], ['monthly', '', 'التقرير الشهري']] },
-  system: { name: 'النظام', pages: [['settings', '', 'الإعدادات'], ['appearance', '', 'المظهر'], ['telegram', '', 'بوت التيليجرام'], ['activity', '', 'سجل النشاط'], ['backup', '', 'النسخ الاحتياطي'], ['updates', '', 'التحديث'], ['about', '', 'حول']] }
+  system: { name: 'النظام', pages: [['settings', '', 'الإعدادات'], ['appearance', '', 'المظهر'], ['telegram', '', 'بوت التيليجرام'], ['activity', '', 'سجل النشاط'], ['backup', '', 'النسخ الاحتياطي'], ['updates', '', 'التحديث'], ['share', '', 'مشاركة الصلاحية'], ['about', '', 'حول']] }
 };
 const ALL_PAGES = Object.values(TABS).flatMap(t => t.pages);
 const pageMeta = id => ALL_PAGES.find(p => p[0] === id);
@@ -768,6 +768,13 @@ PAGES.settings = () => { const s = db.settings; const curLang = s.lang === 'en' 
     </div>
     <div class="fld" style="max-width:220px"><label>مدة القفل التلقائي (بالدقائق)</label><input type="number" data-set="lockAutoMin" min="1" max="1440" value="${(s.appLock && s.appLock.autoLockMin) || 30}" dir="ltr"></div>
   </div>
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 14px;border-radius:12px;background:var(--ghost)">
+    <div>
+      <div style="font-weight:700">وضع الاتصال (الاتصال بلوحة رئيسية على الشبكة)</div>
+      <div class="note" style="margin:2px 0 0">يتيح لك الاتصال بجهاز رئيسي على نفس الشبكة واستخدام اللوحة بدون الحاجة لتنشيط منفصل.</div>
+    </div>
+    <label class="switch"><input type="checkbox" data-act="toggleConnectMode" ${ui.shareSt && ui.shareSt.connectMode && ui.shareSt.connectMode.enabled ? 'checked' : ''}><span></span></label>
+  </div>
   <div><button class="btn" data-act="saveSettings">حفظ الإعدادات</button></div>
   <div class="note">مجلد البيانات: <span id="ddir" dir="ltr"></span></div></div>`; };
 
@@ -912,6 +919,87 @@ PAGES.updates = () => {
   </div>`;
 };
 
+PAGES.share = () => {
+  const sh = ui.shareSt || { hostName: '', ips: [], peers: [], requests: [], clients: [], connectMode: { enabled: false } };
+  const cm = sh.connectMode || { enabled: false };
+  const cf = ui.connectFlow;
+  const connectPanel = cm.enabled ? (
+    cm.token ? `<div class="card pad" style="border-color:var(--ok);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+      <div>
+        <div style="font-weight:700;color:var(--ok);font-size:15.5px">متصل الآن بالجهاز الرئيسي: ${esc(cm.hostName || cm.hostIp)}</div>
+        <div class="note" style="margin:3px 0 0" dir="ltr">${esc(cm.hostIp)}:${cm.hostPort || 47821}</div>
+      </div>
+      <button class="btn sm danger" data-act="disconnectHost">فصل والعودة للوضع المستقل</button>
+    </div>` : `<div class="card pad" style="display:grid;gap:14px">
+      <div style="font-weight:700">الاتصال بجهاز رئيسي على نفس الشبكة</div>
+      ${cf.step === 'waiting' ? `<div class="card pad" style="background:var(--ghost);text-align:center;display:grid;gap:8px">
+        <div style="font-weight:700;color:var(--g)">بانتظار قبول الطلب من الجهاز الرئيسي (${esc(cf.hostName || cf.hostIp)})...</div>
+        <div class="note" style="margin:0">اضغط «قبول» في الجهاز الرئيسي من قائمة «مشاركة الصلاحية» ليظهر لك الرمز.</div>
+        <div><button class="btn sm ghost" data-act="cancelConnectFlow">إلغاء الطلب</button></div>
+      </div>` : cf.step === 'pin' ? `<div class="card pad" style="background:var(--ghost);display:grid;gap:10px">
+        <div style="font-weight:700;color:var(--g)">تم قبول الطلب! أدخل رمز الاقتران الظاهر على شاشة الجهاز الرئيسي (${esc(cf.hostName || cf.hostIp)}):</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <input id="sharePinInp" placeholder="الرمز المكون من 6 أرقام" dir="ltr" style="flex:1;text-align:center;font-size:18px;font-weight:700;letter-spacing:4px">
+          <button class="btn" data-act="submitSharePin">تأكيد الاتصال</button>
+        </div>
+        ${cf.err ? `<div class="lock-err">${esc(cf.err)}</div>` : ''}
+      </div>` : `
+        <div style="display:grid;gap:8px">
+          <div class="note" style="margin:0">الأجهزة الرئيسية المكتشفة تلقائياً على الشبكة (${sh.peers.length}):</div>
+          ${sh.peers.length ? sh.peers.map(p => `<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border:1px solid var(--line);border-radius:12px;gap:10px">
+            <div><b>${esc(p.hostName)}</b> <span class="note" dir="ltr" style="margin:0 8px">${esc(p.ip)}</span></div>
+            <button class="btn sm" data-act="reqConnectPeer" data-ip="${esc(p.ip)}" data-port="${p.port || 47821}">طلب اتصال</button>
+          </div>`).join('') : '<div class="note" style="margin:0">جاري البحث عن أجهزة HawazinTime على نفس الشبكة... أو أدخل عنوان IP يدوياً بالأسفل:</div>'}
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--line)">
+          <input id="manualHostIp" placeholder="عنوان IP الجهاز الرئيسي مثل: 192.168.0.100" dir="ltr" style="flex:1">
+          <button class="btn ghost" data-act="reqConnectManual">اتصال بالـ IP</button>
+        </div>
+        ${cf.err ? `<div class="lock-err">${esc(cf.err)}</div>` : ''}
+      `}
+    </div>`
+  ) : '';
+
+  return head('مشاركة الصلاحية', 'إدارة الاتصال بالأجهزة على نفس الشبكة وقبول الطلبات وسحب الصلاحيات') +
+  `<div class="grid" style="gap:16px">
+    <div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
+      <div>
+        <div style="font-weight:700;font-size:15.5px">وضع هذا الجهاز: <span class="badge ${cm.enabled ? 'b-pending' : 'b-online'}">${cm.enabled ? 'وضع الاتصال (تابع)' : 'الوضع الرئيسي (مضيف)'}</span></div>
+        <div class="note" style="margin:4px 0 0">اسم الجهاز: <b>${esc(sh.hostName || '-')}</b> — عنوان الشبكة: <b dir="ltr">${esc((sh.ips || [])[0] || '-')}</b></div>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-weight:600">
+        <span>وضع الاتصال</span>
+        <span class="switch"><input type="checkbox" data-act="toggleConnectMode" ${cm.enabled ? 'checked' : ''}><span></span></span>
+      </label>
+    </div>
+
+    ${connectPanel}
+
+    ${!cm.enabled ? `
+    <div class="card">
+      <div style="padding:14px 18px;border-bottom:1px solid var(--line);font-weight:700">طلبات الاتصال الواردة (${sh.requests.length})</div>
+      ${sh.requests.length ? `<div style="padding:14px 18px;display:grid;gap:12px">${sh.requests.map(r => `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:12px;background:var(--ghost)">
+        <div>
+          <div style="font-weight:700">${esc(r.clientName)} <span class="note" dir="ltr" style="margin:0 8px">${esc(r.ip)}</span></div>
+          ${r.status === 'pin_ready' ? `<div style="margin-top:6px">تم القبول — رمز الاقتران الذي يجب إدخاله في الجهاز الطالب: <span style="display:inline-block;padding:4px 14px;border-radius:10px;background:var(--g);color:#fff;font-size:20px;font-weight:800;letter-spacing:4px" dir="ltr">${esc(r.pin)}</span></div>` : '<div class="note" style="margin:3px 0 0">بانتظار موافقتك للاتصال بلوحة النظام</div>'}
+        </div>
+        <div style="display:flex;gap:8px">
+          ${r.status === 'pending' ? `<button class="btn sm" data-act="acceptShareReq" data-cid="${esc(r.clientId)}">قبول</button>` : ''}
+          <button class="btn sm danger" data-act="rejectShareReq" data-cid="${esc(r.clientId)}">${r.status === 'pin_ready' ? 'إلغاء' : 'رفض'}</button>
+        </div>
+      </div>`).join('')}</div>` : '<div class="empty">لا توجد طلبات اتصال جديدة حالياً</div>'}
+    </div>
+
+    <div class="card">
+      <div style="padding:14px 18px;border-bottom:1px solid var(--line);font-weight:700">الأجهزة المصرّح لها بالاتصال (${sh.clients.length})</div>
+      ${table([{ h: 'اسم الجهاز' }, { h: 'عنوان IP' }, { h: 'تاريخ التصريح' }, { h: '' }],
+        sh.clients.map(c => `<tr><td><b>${esc(c.clientName)}</b></td><td dir="ltr" style="text-align:right">${esc(c.ip || '-')}</td><td>${c.approvedAt ? L.dayKey(c.approvedAt) + ' ' + L.hm(c.approvedAt) : '-'}</td><td><button class="btn sm danger" data-act="revokeShareClient" data-cid="${esc(c.clientId)}">إلغاء الصلاحية</button></td></tr>`),
+        'لا توجد أجهزة مصرّح لها حالياً')}
+    </div>
+    ` : ''}
+  </div>`;
+};
+
 PAGES.about = () => {
   const lic = getLicenseInfo();
   const expStr = lic.expiresAt ? L.dayKey(lic.expiresAt) : '-';
@@ -1001,6 +1089,9 @@ function render() {
   if (ui.page === 'adms' && !ui.netInfo && window.api.netGetInfo) {
     window.api.netGetInfo().then(ni => { ui.netInfo = ni; if (ui.page === 'adms') render(); });
   }
+  if (ui.page === 'share' && window.api.shareStatus) {
+    window.api.shareStatus().then(st => { if (JSON.stringify(ui.shareSt) !== JSON.stringify(st)) { ui.shareSt = st; render(); } });
+  }
   const topEnd = $('.top-end');
   if (topEnd) {
     const lkOn = db.settings.appLock && db.settings.appLock.enabled && db.settings.appLock.password;
@@ -1021,14 +1112,56 @@ function render() {
   if (fk) { const e = document.querySelector(`[data-f="${fk}"]`); if (e) { e.focus(); try { e.setSelectionRange(caret, caret); } catch {} } }
 }
 
+function isConnectedClient() {
+  return Boolean(ui.shareSt && ui.shareSt.connectMode && ui.shareSt.connectMode.enabled && ui.shareSt.connectMode.token);
+}
+
 function renderOverlays() {
   const lic = getLicenseInfo();
+  const allowed = lic.active || isConnectedClient();
   let actScr = $('#activationScreen');
-  if (!lic.active) {
+  if (!allowed) {
+    const cf = ui.connectFlow;
+    const sh = ui.shareSt || { peers: [] };
     if (!actScr) {
       actScr = document.createElement('div');
       actScr.id = 'activationScreen'; actScr.className = 'lock-wrap';
       actScr.style.zIndex = '9999';
+      document.body.appendChild(actScr);
+    }
+    if (cf.open) {
+      let inner = '';
+      if (cf.step === 'waiting') {
+        inner = `<div style="font-weight:700;color:var(--g)">بانتظار قبول الطلب من الجهاز الرئيسي (${esc(cf.hostName || cf.hostIp)})...</div>
+          <div class="note" style="margin:0">افتح «مشاركة الصلاحية» في الجهاز الرئيسي واضغط «قبول» ليظهر لك رمز الاقتران.</div>
+          <button class="btn ghost" data-act="cancelConnectFlow">إلغاء الطلب</button>`;
+      } else if (cf.step === 'pin') {
+        inner = `<div style="font-weight:700;color:var(--g)">أدخل رمز الاقتران الظاهر على الجهاز الرئيسي (${esc(cf.hostName || cf.hostIp)})</div>
+          <input type="text" id="sharePinInp" placeholder="الرمز المكون من 6 أرقام" dir="ltr" style="text-align:center;font-size:18px;font-weight:700;letter-spacing:4px">
+          <div class="lock-err">${esc(cf.err || '')}</div>
+          <button class="btn" data-act="submitSharePin">تأكيد الاتصال</button>
+          <button class="btn ghost" data-act="cancelConnectFlow">رجوع</button>`;
+      } else {
+        const peerBtns = (sh.peers || []).map(p => `<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border:1px solid var(--line);border-radius:10px;gap:8px;text-align:right">
+          <div><b>${esc(p.hostName)}</b><div class="note" dir="ltr" style="margin:0">${esc(p.ip)}</div></div>
+          <button class="btn sm" data-act="reqConnectPeer" data-ip="${esc(p.ip)}" data-port="${p.port || 47821}">اتصال</button>
+        </div>`).join('');
+        inner = `<div style="display:grid;gap:8px;width:100%;max-height:170px;overflow:auto">${peerBtns || '<div class="note" style="margin:0">جاري البحث عن أجهزة رئيسية على نفس الشبكة...</div>'}</div>
+          <div style="display:flex;gap:6px;width:100%">
+            <input type="text" id="manualHostIp" placeholder="أو أدخل IP الجهاز الرئيسي" dir="ltr" style="flex:1;text-align:center">
+            <button class="btn sm" data-act="reqConnectManual">اتصال</button>
+          </div>
+          <div class="lock-err">${esc(cf.err || '')}</div>
+          <button class="btn ghost" data-act="closeConnectOverlay">العودة لشاشة التنشيط</button>`;
+      }
+      actScr.innerHTML = `<div class="lock-card" style="max-width:440px">
+        <div class="lock-logo"><img src="logo.png" alt=""></div>
+        <h2 style="margin:0">وضع الاتصال (بدون تنشيط)</h2>
+        <div class="note" style="margin:0">اتصل بلوحة HawazinTime رئيسية على نفس الشبكة</div>
+        ${inner}
+      </div>`;
+      if (cf.step === 'pin') setTimeout(() => { const p = $('#sharePinInp'); if (p) p.focus(); }, 60);
+    } else if (!actScr.querySelector('#actInp')) {
       actScr.innerHTML = `<div class="lock-card">
         <div class="lock-logo"><img src="logo.png" alt=""></div>
         <h2 style="margin:0">${lic.expired ? 'انتهت صلاحية تنشيط HawazinTime' : 'تنشيط HawazinTime'}</h2>
@@ -1036,8 +1169,8 @@ function renderOverlays() {
         <input type="text" id="actInp" placeholder="أدخل رمز التنشيط" dir="ltr" style="text-align:center;font-size:17px;font-weight:700;letter-spacing:1.5px">
         <div class="lock-err" id="actErr"></div>
         <button class="btn" data-act="activateApp">تنشيط التطبيق</button>
+        <button class="btn ghost" data-act="openConnectOverlay">الاتصال بجهاز رئيسي على الشبكة (بدون تنشيط)</button>
       </div>`;
-      document.body.appendChild(actScr);
       setTimeout(() => { const inp = $('#actInp'); if (inp) inp.focus(); }, 60);
     }
     return;
@@ -1189,6 +1322,93 @@ const A = {
     save(); render();
     toast(`تمت إضافة ${days} يوم بنجاح`, 'ok');
   },
+  toggleConnectMode: async el => {
+    const en = !!el.checked;
+    await window.api.shareSetConnectMode(en);
+    ui.shareSt = await window.api.shareStatus();
+    ui.connectFlow = { open: false, step: 'pick', hostIp: '', hostName: '', err: '' };
+    if (!en) {
+      const localDb = await window.api.load();
+      if (localDb) { db = localDb; indexKeys(); }
+    }
+    toast(en ? 'تم تفعيل وضع الاتصال — اختر الجهاز الرئيسي للاتصال' : 'تم العودة للوضع الرئيسي المستقل', 'ok');
+    render();
+  },
+  openConnectOverlay: async () => {
+    ui.connectFlow = { open: true, step: 'pick', hostIp: '', hostName: '', err: '' };
+    if (window.api.shareStatus) ui.shareSt = await window.api.shareStatus();
+    renderOverlays();
+  },
+  closeConnectOverlay: () => {
+    ui.connectFlow = { open: false, step: 'pick', hostIp: '', hostName: '', err: '' };
+    const actScr = $('#activationScreen'); if (actScr) actScr.remove();
+    renderOverlays();
+  },
+  reqConnectPeer: async el => {
+    const ip = el.dataset.ip, port = Number(el.dataset.port) || 47821;
+    ui.connectFlow.err = '';
+    const r = await window.api.shareRequestConnect(ip, port);
+    if (!r.ok) { ui.connectFlow.err = r.error || 'تعذر الاتصال'; render(); return; }
+    ui.connectFlow = { open: ui.connectFlow.open, step: 'waiting', hostIp: ip, hostName: r.hostName || ip, err: '' };
+    ui.shareSt = await window.api.shareStatus();
+    render();
+  },
+  reqConnectManual: async () => {
+    const inp = $('#manualHostIp');
+    const ip = inp ? inp.value.trim() : '';
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) { ui.connectFlow.err = 'أدخل عنوان IP صحيح مثل 192.168.0.100'; render(); return; }
+    ui.connectFlow.err = '';
+    const r = await window.api.shareRequestConnect(ip, 47821);
+    if (!r.ok) { ui.connectFlow.err = r.error || 'تعذر الاتصال'; render(); return; }
+    ui.connectFlow = { open: ui.connectFlow.open, step: 'waiting', hostIp: ip, hostName: r.hostName || ip, err: '' };
+    ui.shareSt = await window.api.shareStatus();
+    render();
+  },
+  cancelConnectFlow: async () => {
+    ui.connectFlow = { open: ui.connectFlow.open, step: 'pick', hostIp: '', hostName: '', err: '' };
+    render();
+  },
+  submitSharePin: async () => {
+    const inp = $('#sharePinInp');
+    const pin = inp ? inp.value.trim() : '';
+    if (!pin) { ui.connectFlow.err = 'أدخل الرمز'; render(); return; }
+    const r = await window.api.shareVerifyPin(pin);
+    if (!r.ok) { ui.connectFlow.err = r.error || 'الرمز غير صحيح'; render(); return; }
+    ui.shareSt = await window.api.shareStatus();
+    ui.connectFlow = { open: false, step: 'pick', hostIp: '', hostName: '', err: '' };
+    const fresh = await window.api.load();
+    if (fresh) { db = fresh; indexKeys(); }
+    toast('تم الاتصال بالجهاز الرئيسي بنجاح!', 'ok');
+    render();
+  },
+  disconnectHost: async () => {
+    await window.api.shareSetConnectMode(false);
+    ui.shareSt = await window.api.shareStatus();
+    const localDb = await window.api.load();
+    if (localDb) { db = localDb; indexKeys(); }
+    toast('تم فصل الاتصال والعودة للوضع المستقل', 'ok');
+    render();
+  },
+  acceptShareReq: async el => {
+    const r = await window.api.shareAcceptReq(el.dataset.cid);
+    if (r && r.ok) {
+      ui.shareSt = await window.api.shareStatus();
+      toast(`تم قبول الطلب — رمز الاقتران: ${r.pin}`, 'ok');
+      render();
+    }
+  },
+  rejectShareReq: async el => {
+    await window.api.shareRejectReq(el.dataset.cid);
+    ui.shareSt = await window.api.shareStatus();
+    toast('تم رفض/إلغاء الطلب', 'ok');
+    render();
+  },
+  revokeShareClient: el => modal('إلغاء الصلاحية', 'هل تريد سحب الصلاحية وفصل هذا الجهاز فوراً؟', async () => {
+    await window.api.shareRevokeClient(el.dataset.cid);
+    ui.shareSt = await window.api.shareStatus();
+    toast('تم إلغاء صلاحية الجهاز وفصله', 'ok');
+    render();
+  }, 'نعم، إلغاء الصلاحية'),
   clearDeptSel: () => { ui.deptSel.clear(); updateDeptBulkBar(); },
   bulkDelDept: () => {
     const ids = [...ui.deptSel];
@@ -1889,6 +2109,40 @@ document.addEventListener('dragend', () => {
 (async function init() {
   try { ui.upd.current = await window.api.version(); } catch {}
   try { ui.autoLaunch = await window.api.getAutoLaunch(); } catch {}
+  try { if (window.api.shareStatus) ui.shareSt = await window.api.shareStatus(); } catch {}
+  if (window.api.onShareUpdate) window.api.onShareUpdate(st => { ui.shareSt = st; if (ui.page === 'share') render(); });
+  if (window.api.onShareRevoked) window.api.onShareRevoked(async () => {
+    if (window.api.shareStatus) ui.shareSt = await window.api.shareStatus();
+    toast('تم إلغاء صلاحية الاتصال من الجهاز الرئيسي', 'err');
+    render();
+  });
+  setInterval(async () => {
+    if (ui.connectFlow.step === 'waiting' && window.api.sharePollConnect) {
+      const r = await window.api.sharePollConnect();
+      if (r && r.status === 'pin_ready') {
+        ui.connectFlow.step = 'pin';
+        render();
+      } else if (r && r.status === 'rejected') {
+        ui.connectFlow.step = 'pick';
+        ui.connectFlow.err = 'تم رفض الطلب من الجهاز الرئيسي';
+        render();
+      } else if (r && r.status === 'approved') {
+        ui.shareSt = await window.api.shareStatus();
+        ui.connectFlow = { open: false, step: 'pick', hostIp: '', hostName: '', err: '' };
+        const fresh = await window.api.load();
+        if (fresh) { db = fresh; indexKeys(); }
+        render();
+      }
+    } else if ((ui.page === 'share' || ui.connectFlow.open) && window.api.shareStatus) {
+      const st = await window.api.shareStatus();
+      if (JSON.stringify(ui.shareSt) !== JSON.stringify(st)) { ui.shareSt = st; render(); }
+    } else if (isConnectedClient()) {
+      const fresh = await window.api.load();
+      if (fresh && JSON.stringify(fresh.punches.length) !== JSON.stringify(db.punches.length)) {
+        db = fresh; indexKeys(); render();
+      }
+    }
+  }, 2500);
   if (window.api.onUpdateProgress) window.api.onUpdateProgress(d => { ui.upd.pct = d.pct || 0; if (ui.page === 'updates') render(); });
   if (window.api.onDbReload) window.api.onDbReload(async () => { const fresh = await window.api.load(); if (fresh) { db = fresh; indexKeys(); render(); } });
   if (window.api.onRtPunch) window.api.onRtPunch(({ deviceId, userId, timeMs }) => {

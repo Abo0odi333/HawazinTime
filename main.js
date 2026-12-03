@@ -142,6 +142,40 @@ function writeConnectCfg(cfg) {
   try { fs.writeFileSync(connectFile, JSON.stringify(cfg, null, 2), 'utf8'); } catch {}
 }
 
+function isClientConnectedCfg() {
+  const c = readConnectCfg();
+  return (c && c.enabled && c.hostIp && c.token) ? c : null;
+}
+
+async function proxyAdmsToHost(action, payload) {
+  const c = isClientConnectedCfg();
+  if (!c) return null;
+  try {
+    const res = await fetch(`http://${c.hostIp}:${c.hostPort || SHARE_HTTP_PORT}/share/adms/action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-share-token': c.token, 'x-app-version': app.getVersion() },
+      body: JSON.stringify({ action, payload: payload || {} })
+    });
+    if (res.status === 426) {
+      const j = await res.json().catch(() => ({}));
+      if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:versionMismatch', { hostVersion: j.hostVersion || '', clientVersion: app.getVersion() });
+      return { ok: false, versionMismatch: true };
+    }
+    if (res.status === 401) {
+      c.token = ''; writeConnectCfg(c);
+      if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:revoked');
+      return { ok: false, revoked: true };
+    }
+    if (res.ok) return await res.json();
+  } catch {}
+  return { ok: false, error: 'تعذر التواصل مع الجهاز الرئيسي' };
+}
+
+function isAutoPushEnabled(db) {
+  const d = db || readDbFile();
+  return !(d && d.settings && d.settings.adms && d.settings.adms.autoPush === false);
+}
+
 ipcMain.handle('db:load', async () => {
   const c = readConnectCfg();
   if (c.enabled && c.hostIp && c.token) {
@@ -283,32 +317,15 @@ ipcMain.handle('file:openPhoto', async () => {
   } catch { return null; }
 });
 
-// محاولة رفع صورة الطالب لأجهزة البصمة (ADMS + المنفذ 4370)
+// رفع صورة الطالب لأجهزة البصمة عبر سيرفر ADMS (أو عبر المضيف للمتصلين)
 ipcMain.handle('device:pushUserPhoto', async (_e, { devices, userId, dataUrl }) => {
   if (!userId || !dataUrl || !dataUrl.includes(',')) return { ok: false, okCount: 0 };
+  if (isClientConnectedCfg()) return await proxyAdmsToHost('pushUserPhoto', { userId, dataUrl });
+  if (!isAutoPushEnabled()) return { ok: true, skipped: true, okCount: 0 };
   const b64 = dataUrl.split(',')[1];
   const jpg = Buffer.from(b64, 'base64');
-  // 1) Queue to all ADMS devices immediately
   queueAdmsAll(`DATA UPDATE USERPIC PIN=${userId}\tFileName=${userId}.jpg\tSize=${jpg.length}\tContent=${b64}`);
-  // 2) Best-effort TCP 4370 push
-  const fname = Buffer.from(`${userId}.jpg\0`, 'ascii');
-  const payload = Buffer.concat([fname, jpg]);
-  const CMD_PREPARE_DATA = 1500, CMD_DATA = 1501, CMD_REFRESHDATA = 1013;
-  let okCount = 0;
-  for (const dev of (devices || [])) {
-    let zk;
-    try {
-      zk = await connect(dev.ip, dev.port);
-      const szBuf = Buffer.alloc(4);
-      szBuf.writeUInt32LE(payload.length, 0);
-      await withTimeout(zk.executeCmd(CMD_PREPARE_DATA, szBuf), 8000, 'prep');
-      await withTimeout(zk.executeCmd(CMD_DATA, payload), 12000, 'data');
-      try { await withTimeout(zk.executeCmd(CMD_REFRESHDATA, ''), 6000, 'refresh'); } catch {}
-      okCount++;
-    } catch {}
-    finally { try { if (zk) await zk.disconnect(); } catch {} }
-  }
-  return { ok: true, okCount };
+  return { ok: true, okCount: admsState.connectedSns.size };
 });
 
 function parseCsvRows(text) {
@@ -457,6 +474,9 @@ function encodeUserData72({ uid, role = 0, password = '', name = '', cardno = 0,
 
 // رفع أو تحديث طلاب على أجهزة البصمة عبر سيرفر ADMS
 ipcMain.handle('device:pushUsers', async (_e, { users }) => {
+  if (isClientConnectedCfg()) return await proxyAdmsToHost('pushUsers', { users });
+  const db = readDbFile();
+  if (!isAutoPushEnabled(db)) return { ok: true, skipped: true, okCount: 0, failCount: 0, queued: 0 };
   let queued = 0;
   for (const st of (users || [])) {
     const id = String(st.id);
@@ -468,16 +488,17 @@ ipcMain.handle('device:pushUsers', async (_e, { users }) => {
       queued += queueAdmsAll(`DATA UPDATE USERPIC PIN=${id}\tFileName=${id}.jpg\tSize=${sz}\tContent=${b64}`);
     }
   }
-  const db = readDbFile();
   const sns = new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))]);
   return { ok: sns.size > 0, okCount: sns.size, failCount: 0, queued };
 });
 
 // حذف طلاب من أجهزة البصمة عبر سيرفر ADMS
 ipcMain.handle('device:deleteUsers', async (_e, { userIds }) => {
+  if (isClientConnectedCfg()) return await proxyAdmsToHost('deleteUsers', { userIds });
+  const db = readDbFile();
+  if (!isAutoPushEnabled(db)) return { ok: true, skipped: true, okCount: 0, failCount: 0, queued: 0 };
   let queued = 0;
   for (const id of (userIds || [])) queued += queueAdmsAll(`DATA DELETE USERINFO PIN=${String(id)}`);
-  const db = readDbFile();
   const sns = new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))]);
   return { ok: sns.size > 0, okCount: sns.size, failCount: 0, queued };
 });
@@ -1235,9 +1256,11 @@ function describeAdmsCmd(cmdBody) {
 }
 
 function notifyAdmsProgress() {
+  const payload = getAdmsStatusPayload();
   if (mainWin && !mainWin.isDestroyed()) {
-    try { mainWin.webContents.send('adms:progress', getAdmsStatusPayload()); } catch {}
+    try { mainWin.webContents.send('adms:progress', payload); } catch {}
   }
+  if (typeof broadcastShareAdmsChanged === 'function') broadcastShareAdmsChanged();
 }
 
 function queueAdmsCmd(sn, cmdBody) {
@@ -1457,7 +1480,7 @@ function startAdmsServer() {
           writeDbFile(curDb);
           if (!admsState.syncedSns.has(sn)) {
             admsState.syncedSns.add(sn);
-            queueFullSyncToSn(sn, curDb);
+            if (isAutoPushEnabled(curDb)) queueFullSyncToSn(sn, curDb);
           }
           if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
         }
@@ -1593,12 +1616,24 @@ function getAdmsStatusPayload() {
     error: admsState.error
   };
 }
-ipcMain.handle('adms:status', () => getAdmsStatusPayload());
+ipcMain.handle('adms:status', async () => {
+  const c = isClientConnectedCfg();
+  if (c) {
+    try {
+      const res = await fetch(`http://${c.hostIp}:${c.hostPort || SHARE_HTTP_PORT}/share/adms/status`, {
+        headers: { 'x-share-token': c.token, 'x-app-version': app.getVersion() }
+      });
+      if (res.ok) return await res.json();
+    } catch {}
+  }
+  return getAdmsStatusPayload();
+});
 ipcMain.handle('adms:restart', () => {
   startAdmsServer();
   return getAdmsStatusPayload();
 });
-ipcMain.handle('adms:syncAll', () => {
+ipcMain.handle('adms:syncAll', async () => {
+  if (isClientConnectedCfg()) return await proxyAdmsToHost('pushToDevices', {});
   const db = readDbFile();
   const sns = new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))]);
   let queued = 0;
@@ -1606,7 +1641,8 @@ ipcMain.handle('adms:syncAll', () => {
   notifyAdmsProgress();
   return { ok: true, count: sns.size, queued };
 });
-ipcMain.handle('adms:pushToDevices', (_e, opts) => {
+ipcMain.handle('adms:pushToDevices', async (_e, opts) => {
+  if (isClientConnectedCfg()) return await proxyAdmsToHost('pushToDevices', opts || {});
   const db = readDbFile();
   const targetSn = opts && opts.sn ? String(opts.sn) : '';
   const sns = targetSn ? [targetSn] : [...new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))])];
@@ -1615,7 +1651,8 @@ ipcMain.handle('adms:pushToDevices', (_e, opts) => {
   notifyAdmsProgress();
   return { ok: sns.length > 0, count: sns.length, queued };
 });
-ipcMain.handle('adms:pullFromDevices', (_e, opts) => {
+ipcMain.handle('adms:pullFromDevices', async (_e, opts) => {
+  if (isClientConnectedCfg()) return await proxyAdmsToHost('pullFromDevices', opts || {});
   const db = readDbFile();
   const targetSn = opts && opts.sn ? String(opts.sn) : '';
   const sns = targetSn ? [targetSn] : [...new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))])];
@@ -1630,7 +1667,8 @@ ipcMain.handle('adms:pullFromDevices', (_e, opts) => {
   notifyAdmsProgress();
   return { ok: sns.length > 0, count: sns.length, queued };
 });
-ipcMain.handle('adms:cancelCmd', (_e, { id }) => {
+ipcMain.handle('adms:cancelCmd', async (_e, { id }) => {
+  if (isClientConnectedCfg()) return await proxyAdmsToHost('cancelCmd', { id });
   const cid = Number(id);
   const entry = admsState.cmdLog.find(x => x.id === cid);
   if (entry && entry.status === 'pending') {
@@ -1645,7 +1683,8 @@ ipcMain.handle('adms:cancelCmd', (_e, { id }) => {
   }
   return { ok: false };
 });
-ipcMain.handle('adms:cancelAll', (_e, opts) => {
+ipcMain.handle('adms:cancelAll', async (_e, opts) => {
+  if (isClientConnectedCfg()) return await proxyAdmsToHost('cancelAll', opts || {});
   const targetSn = opts && opts.sn ? String(opts.sn) : '';
   let cancelled = 0;
   for (const [sn, q] of admsState.queues.entries()) {
@@ -1658,7 +1697,8 @@ ipcMain.handle('adms:cancelAll', (_e, opts) => {
   notifyAdmsProgress();
   return { ok: true, cancelled };
 });
-ipcMain.handle('adms:reboot', (_e, { sn }) => {
+ipcMain.handle('adms:reboot', async (_e, { sn }) => {
+  if (isClientConnectedCfg()) return await proxyAdmsToHost('reboot', { sn });
   if (!sn) return { ok: false };
   queueAdmsCmd(String(sn), 'REBOOT');
   notifyAdmsProgress();
@@ -1806,6 +1846,13 @@ function broadcastShareDbChanged() {
   }
 }
 
+function broadcastShareAdmsChanged() {
+  const msg = `data: ${JSON.stringify({ type: 'adms', payload: getAdmsStatusPayload() })}\n\n`;
+  for (const res of [...shareState.sseClients.keys()]) {
+    try { res.write(msg); } catch { shareState.sseClients.delete(res); }
+  }
+}
+
 function stopClientSyncStream() {
   if (shareState.clientReconnT) { clearTimeout(shareState.clientReconnT); shareState.clientReconnT = null; }
   if (shareState.clientReq) { try { shareState.clientReq.destroy(); } catch {} shareState.clientReq = null; }
@@ -1862,6 +1909,9 @@ function startClientSyncStream() {
             }
             if (ev.type === 'db' && mainWin && !mainWin.isDestroyed()) {
               mainWin.webContents.send('db:reload');
+            }
+            if (ev.type === 'adms' && ev.payload && mainWin && !mainWin.isDestroyed()) {
+              mainWin.webContents.send('adms:progress', ev.payload);
             }
           } catch {}
         }
@@ -1960,6 +2010,17 @@ function startShareServer() {
           return;
         }
 
+        if (p === '/share/adms/status' && req.method === 'GET') {
+          const token = req.headers['x-share-token'] || '';
+          const cVer = req.headers['x-app-version'] || '';
+          const hVer = app.getVersion();
+          if (cVer && cVer !== hVer) return sendJson(426, { ok: false, error: 'version_mismatch', hostVersion: hVer, clientVersion: cVer });
+          const db = readDbFile();
+          const ok = token && db && db.settings && Array.isArray(db.settings.sharedClients) && db.settings.sharedClients.some(x => x.token === token);
+          if (!ok) return sendJson(401, { ok: false, error: 'Unauthorized' });
+          return sendJson(200, getAdmsStatusPayload());
+        }
+
         if (p === '/share/db' && req.method === 'GET') {
           const token = req.headers['x-share-token'] || '';
           const cVer = req.headers['x-app-version'] || '';
@@ -2010,6 +2071,94 @@ function startShareServer() {
                 notifyShareUpdate();
                 return sendJson(200, { ok: true, token, hostName: os.hostname() });
               }
+              if (p === '/share/adms/action') {
+                const token = req.headers['x-share-token'] || '';
+                const cVer = req.headers['x-app-version'] || '';
+                const hVer = app.getVersion();
+                if (cVer && cVer !== hVer) return sendJson(426, { ok: false, error: 'version_mismatch', hostVersion: hVer, clientVersion: cVer });
+                const cur = readDbFile();
+                const ok = token && cur && cur.settings && Array.isArray(cur.settings.sharedClients) && cur.settings.sharedClients.some(x => x.token === token);
+                if (!ok) return sendJson(401, { ok: false, error: 'Unauthorized' });
+                const act = String(body.action || '');
+                const pl = body.payload || {};
+                const snsAll = [...new Set([...admsState.connectedSns, ...((cur && cur.devices || []).map(d => d.sn).filter(Boolean))])];
+                if (act === 'pushToDevices') {
+                  const sns = pl.sn ? [String(pl.sn)] : snsAll;
+                  let queued = 0;
+                  for (const sn of sns) queued += queueFullSyncToSn(sn, cur);
+                  notifyAdmsProgress();
+                  return sendJson(200, { ok: sns.length > 0, count: sns.length, queued });
+                }
+                if (act === 'pullFromDevices') {
+                  const sns = pl.sn ? [String(pl.sn)] : snsAll;
+                  admsState.pullUntil = Date.now() + 5 * 60 * 1000;
+                  let queued = 0;
+                  for (const sn of sns) {
+                    if (queueAdmsCmd(sn, 'DATA QUERY USERINFO')) queued++;
+                    if (queueAdmsCmd(sn, 'DATA QUERY FINGERTMP')) queued++;
+                    if (queueAdmsCmd(sn, 'DATA QUERY USERPIC')) queued++;
+                    if (queueAdmsCmd(sn, 'CHECK')) queued++;
+                  }
+                  notifyAdmsProgress();
+                  return sendJson(200, { ok: sns.length > 0, count: sns.length, queued });
+                }
+                if (act === 'cancelCmd') {
+                  const cid = Number(pl.id);
+                  const entry = admsState.cmdLog.find(x => x.id === cid);
+                  if (entry && entry.status === 'pending') {
+                    entry.status = 'cancelled';
+                    const q = admsState.queues.get(entry.sn);
+                    if (q) { const idx = q.findIndex(x => x.id === cid); if (idx >= 0) q.splice(idx, 1); }
+                    notifyAdmsProgress();
+                    return sendJson(200, { ok: true });
+                  }
+                  return sendJson(200, { ok: false });
+                }
+                if (act === 'cancelAll') {
+                  let cancelled = 0;
+                  for (const [sn, q] of admsState.queues.entries()) {
+                    if (pl.sn && sn !== String(pl.sn)) continue;
+                    for (const item of q) { if (item.status === 'pending') { item.status = 'cancelled'; cancelled++; } }
+                    q.length = 0;
+                  }
+                  notifyAdmsProgress();
+                  return sendJson(200, { ok: true, cancelled });
+                }
+                if (act === 'reboot' && pl.sn) {
+                  queueAdmsCmd(String(pl.sn), 'REBOOT');
+                  notifyAdmsProgress();
+                  return sendJson(200, { ok: true });
+                }
+                if (act === 'pushUsers') {
+                  if (!isAutoPushEnabled(cur)) return sendJson(200, { ok: true, skipped: true, okCount: 0, failCount: 0, queued: 0 });
+                  let queued = 0;
+                  for (const st of (pl.users || [])) {
+                    const id = String(st.id);
+                    const nm = String(st.name || id).replace(/[\t\r\n]/g, ' ');
+                    queued += queueAdmsAll(`DATA UPDATE USERINFO PIN=${id}\tName=${nm}\tPri=0\tPasswd=\tCard=${st.card || ''}\tGrp=1\tTZ=0000000100000000`);
+                    if (st.photo && st.photo.includes(',')) {
+                      const b64 = st.photo.split(',')[1];
+                      const sz = Buffer.from(b64, 'base64').length;
+                      queued += queueAdmsAll(`DATA UPDATE USERPIC PIN=${id}\tFileName=${id}.jpg\tSize=${sz}\tContent=${b64}`);
+                    }
+                  }
+                  return sendJson(200, { ok: snsAll.length > 0, okCount: snsAll.length, failCount: 0, queued });
+                }
+                if (act === 'deleteUsers') {
+                  if (!isAutoPushEnabled(cur)) return sendJson(200, { ok: true, skipped: true, okCount: 0, failCount: 0, queued: 0 });
+                  let queued = 0;
+                  for (const id of (pl.userIds || [])) queued += queueAdmsAll(`DATA DELETE USERINFO PIN=${String(id)}`);
+                  return sendJson(200, { ok: snsAll.length > 0, okCount: snsAll.length, failCount: 0, queued });
+                }
+                if (act === 'pushUserPhoto' && pl.userId && pl.dataUrl && pl.dataUrl.includes(',')) {
+                  if (!isAutoPushEnabled(cur)) return sendJson(200, { ok: true, skipped: true, okCount: 0 });
+                  const b64 = pl.dataUrl.split(',')[1];
+                  const jpg = Buffer.from(b64, 'base64');
+                  queueAdmsAll(`DATA UPDATE USERPIC PIN=${pl.userId}\tFileName=${pl.userId}.jpg\tSize=${jpg.length}\tContent=${b64}`);
+                  return sendJson(200, { ok: true, okCount: snsAll.length });
+                }
+                return sendJson(400, { ok: false });
+              }
               if (p === '/share/db') {
                 const token = req.headers['x-share-token'] || '';
                 const cVer = req.headers['x-app-version'] || '';
@@ -2025,8 +2174,11 @@ function startShareServer() {
                   }
                   delete body._explicitWipe;
                   body.settings = body.settings || {};
+                  // الحفاظ على إعدادات المضيف الخاصة (الترخيص، المتصلون، المظهر، واللغة)
                   if (cur.settings && cur.settings.license) body.settings.license = cur.settings.license;
                   if (cur.settings && cur.settings.sharedClients) body.settings.sharedClients = cur.settings.sharedClients;
+                  if (cur.settings && cur.settings.theme) body.settings.theme = cur.settings.theme;
+                  if (cur.settings && cur.settings.lang !== undefined) body.settings.lang = cur.settings.lang;
                   writeDbFile(body);
                   if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
                 }

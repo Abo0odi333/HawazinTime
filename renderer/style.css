@@ -349,3 +349,9 @@ td .btn+.btn{margin-inline-start:4px}
   .dw{position:relative!important;left:auto!important;top:auto!important;width:100%!important;height:auto!important}
   .main{padding:14px}
 }
+.dev-st{display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 8px;border-radius:999px;font-size:12.5px;font-weight:700;white-space:nowrap}
+.dev-st .st-gif{width:22px;height:22px;object-fit:contain;flex:none}
+.st-online,.st-transfer{background:rgba(22,163,74,.13);color:#15803d}
+.st-offline{background:rgba(220,38,38,.13);color:#b91c1c}
+html[data-mode="dark"] .st-online,html[data-mode="dark"] .st-transfer{background:rgba(34,197,94,.18);color:#4ade80}
+html[data-mode="dark"] .st-offline{background:rgba(248,113,113,.18);color:#f87171}

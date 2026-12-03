@@ -2153,11 +2153,6 @@ document.addEventListener('dragend', () => {
     } else if (!typingShare && ui.connectFlow.step !== 'pin' && (ui.page === 'share' || ui.connectFlow.open) && window.api.shareStatus) {
       const st = await window.api.shareStatus();
       if (shareSig(ui.shareSt) !== shareSig(st)) { ui.shareSt = st; render(); }
-    } else if (isConnectedClient()) {
-      const fresh = await window.api.load();
-      if (fresh && JSON.stringify(fresh.punches.length) !== JSON.stringify(db.punches.length)) {
-        db = fresh; indexKeys(); render();
-      }
     }
   }, 2500);
   if (window.api.onUpdateProgress) window.api.onUpdateProgress(d => { ui.upd.pct = d.pct || 0; if (ui.page === 'updates') render(); });

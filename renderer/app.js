@@ -475,6 +475,13 @@ PAGES.adms = () => {
         </div>
         <label class="switch"><input type="checkbox" data-act="toggleAdms" ${admsCfg.enabled !== false ? 'checked' : ''}><span></span></label>
       </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:10px 14px;border-radius:12px;background:var(--ghost)">
+        <div>
+          <div style="font-weight:700">المزامنة التلقائية من التطبيق إلى الأجهزة</div>
+          <div class="note" style="margin:2px 0 0">${admsCfg.autoPush !== false ? 'مفعّلة: أي إضافة أو تعديل على الطلاب والصور ينرسل تلقائياً للأجهزة.' : 'متوقفة: لن تُرسل تعديلات الطلاب تلقائياً إلا عند الضغط على «مزامنة للأجهزة».'}</div>
+        </div>
+        <label class="switch"><input type="checkbox" data-act="toggleAdmsAutoPush" ${admsCfg.autoPush !== false ? 'checked' : ''}><span></span></label>
+      </div>
       <div class="grid g2" style="gap:14px;align-items:end">
         <div class="fld">
           <label>عنوان السيرفر (IP الكمبيوتر)</label>
@@ -1112,6 +1119,21 @@ function render() {
   if (fk) { const e = document.querySelector(`[data-f="${fk}"]`); if (e) { e.focus(); try { e.setSelectionRange(caret, caret); } catch {} } }
 }
 
+function loadLocalUiPrefs() {
+  try { return JSON.parse(localStorage.getItem('hawazin_local_ui') || 'null'); } catch { return null; }
+}
+function saveLocalUiPrefs(theme, lang) {
+  try { localStorage.setItem('hawazin_local_ui', JSON.stringify({ theme, lang })); } catch {}
+}
+function applyLocalUiPrefsToDb() {
+  if (!db || !db.settings || !isConnectedClient()) return;
+  const p = loadLocalUiPrefs();
+  if (p) {
+    if (p.theme) db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, p.theme);
+    if (p.lang) db.settings.lang = p.lang;
+  }
+}
+
 function isConnectedClient() {
   return Boolean(ui.shareSt && ui.shareSt.connectMode && ui.shareSt.connectMode.enabled && ui.shareSt.connectMode.token);
 }
@@ -1487,10 +1509,16 @@ const A = {
     toast(db.settings.realtimeEnabled ? `تم تفعيل الاستماع الفوري (${r.active} جهاز متصل)` : 'تم إيقاف الاستماع الفوري', 'ok');
   },
   toggleAdms: async el => {
-    db.settings.adms = Object.assign({ enabled: true, port: 80 }, db.settings.adms, { enabled: !!el.checked });
+    db.settings.adms = Object.assign({ enabled: true, port: 80, autoPush: true }, db.settings.adms, { enabled: !!el.checked });
     await window.api.save(db);
     ui.admsSt = await window.api.admsRestart();
     toast(db.settings.adms.enabled ? 'تم تشغيل سيرفر ADMS' : 'تم إيقاف سيرفر ADMS', 'ok');
+    render();
+  },
+  toggleAdmsAutoPush: async el => {
+    db.settings.adms = Object.assign({ enabled: true, port: 80, autoPush: true }, db.settings.adms, { autoPush: !!el.checked });
+    await window.api.save(db);
+    toast(db.settings.adms.autoPush ? 'تم تفعيل المزامنة التلقائية من التطبيق للأجهزة' : 'تم إيقاف المزامنة التلقائية من التطبيق للأجهزة', 'ok');
     render();
   },
   saveAdms: async () => {
@@ -1748,11 +1776,11 @@ const A = {
   toggleEditSide: () => { ui.editSide = !ui.editSide; render(); },
   addSideItem: el => { const hs = getHomeSide(); const id = el.dataset.sid; if (id && !hs.includes(id)) { hs.push(id); save(); render(); } },
   delSideItem: el => { const id = el.dataset.sid; if (id === 'dashboard') return; db.settings.homeSide = getHomeSide().filter(x => x !== id); if (ui.tab === 'home' && ui.page === id) ui.page = 'dashboard'; save(); render(); },
-  setMode: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme, { mode: el.dataset.val }); applyTheme(); save(); render(); },
-  setLang: el => { db.settings.lang = el.dataset.val === 'en' ? 'en' : 'ar'; applyTheme(); save(); render(); },
-  setAccent: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme, { accent: el.dataset.val }); applyTheme(); save(); render(); },
-  toggleGradient: () => { const cur = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme); cur.gradient = cur.gradient === false; db.settings.theme = cur; applyTheme(); save(); render(); },
-  resetTheme: () => { db.settings.theme = { mode: 'light', accent: 'purple', gradient: true }; applyTheme(); save(); toast('تمت استعادة المظهر الافتراضي', 'ok'); render(); },
+  setMode: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme, { mode: el.dataset.val }); saveLocalUiPrefs(db.settings.theme, db.settings.lang); applyTheme(); if (!isConnectedClient()) save(); render(); },
+  setLang: el => { db.settings.lang = el.dataset.val === 'en' ? 'en' : 'ar'; saveLocalUiPrefs(db.settings.theme, db.settings.lang); applyTheme(); if (!isConnectedClient()) save(); render(); },
+  setAccent: el => { db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme, { accent: el.dataset.val }); saveLocalUiPrefs(db.settings.theme, db.settings.lang); applyTheme(); if (!isConnectedClient()) save(); render(); },
+  toggleGradient: () => { const cur = Object.assign({ mode: 'light', accent: 'purple', gradient: true }, db.settings.theme); cur.gradient = cur.gradient === false; db.settings.theme = cur; saveLocalUiPrefs(db.settings.theme, db.settings.lang); applyTheme(); if (!isConnectedClient()) save(); render(); },
+  resetTheme: () => { db.settings.theme = { mode: 'light', accent: 'purple', gradient: true }; saveLocalUiPrefs(db.settings.theme, db.settings.lang); applyTheme(); if (!isConnectedClient()) save(); toast('تمت استعادة المظهر الافتراضي', 'ok'); render(); },
   toggleAlwaysPresent: el => { const s = db.students.find(x => String(x.id) === el.dataset.id); if (s) { s.alwaysPresent = !!el.checked; save(); toast(s.alwaysPresent ? `تم تفعيل الحضور الدائم لـ ${s.name}` : `تم إلغاء الحضور الدائم لـ ${s.name}`, 'ok'); } },
   toggleAutoLaunch: async el => { ui.autoLaunch = await window.api.setAutoLaunch(!!el.checked); toast(ui.autoLaunch ? 'تم تفعيل التشغيل التلقائي مع الجهاز' : 'تم إيقاف التشغيل التلقائي', 'ok'); render(); },
   toggleTray: async el => { db.settings.minimizeToTray = !!el.checked; await window.api.save(db); toast(db.settings.minimizeToTray ? 'سيبقى التطبيق في الخلفية عند الإغلاق' : 'سيُغلق التطبيق نهائياً عند الإغلاق', 'ok'); },
@@ -2196,7 +2224,7 @@ document.addEventListener('dragend', () => {
     }
   }, 2500);
   if (window.api.onUpdateProgress) window.api.onUpdateProgress(d => { ui.upd.pct = d.pct || 0; if (ui.versionLock) renderOverlays(); else if (ui.page === 'updates') render(); });
-  if (window.api.onDbReload) window.api.onDbReload(async () => { const fresh = await window.api.load(); if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) { db = fresh; indexKeys(); render(); } });
+  if (window.api.onDbReload) window.api.onDbReload(async () => { const fresh = await window.api.load(); if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) { db = fresh; applyLocalUiPrefsToDb(); indexKeys(); render(); } });
   if (window.api.onRtPunch) window.api.onRtPunch(({ deviceId, userId, timeMs }) => {
     if (!db) return;
     const k = userId + '|' + timeMs;
@@ -2223,6 +2251,7 @@ document.addEventListener('dragend', () => {
     if (!isConnectedClient()) save();
   }
   db.settings = Object.assign({ weekend: [5, 6], holidays: [], defaultShift: db.shifts[0].id, minGap: 20, autoSyncSec: 60, absenceEnabled: true }, db.settings);
+  applyLocalUiPrefsToDb();
   if (window.api.onAdmsProgress) {
     window.api.onAdmsProgress(st => {
       ui.admsSt = st;

@@ -8,7 +8,67 @@ const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربع�
 const STATUS = { present: 'حاضر', late: 'متأخر', absent: 'غائب', pending: 'لم يبدأ الدوام' };
 
 let db = null, keys = new Set(), saveT = null, syncing = false;
-const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 200, sel: new Set(), filt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, admsSt: null, auditRes: null, auditing: false, fixingAudit: false, locked: false, liveMode: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
+const ui = { tab: 'home', page: 'dashboard', f: {}, limit: 80, sel: new Set(), deptSel: new Set(), filt: [], deptFilt: [], editDash: false, editSide: false, showAlwaysPresent: false, autoLaunch: false, tgSt: null, admsSt: null, netInfo: null, admsTransfer: { active: false, mode: '', total: 0, remaining: 0, startedAt: 0 }, auditRes: null, auditing: false, fixingAudit: false, locked: false, liveMode: false, upd: { state: 'idle', current: '1.0.0', latest: '', notes: '', downloadUrl: '', assetSize: 0, pct: 0, err: '', noRelease: false } };
+
+function gradeOfDeptName(nm) {
+  const s = String(nm || '').trim();
+  if (s.startsWith('10')) return '10';
+  if (s.startsWith('20')) return '20';
+  if (s.startsWith('30')) return '30';
+  return '';
+}
+function gradeOptions(val) {
+  return `<option value="">كل المراحل</option><option value="10" ${val === '10' ? 'selected' : ''}>الأول الثانوي (10)</option><option value="20" ${val === '20' ? 'selected' : ''}>الثاني الثانوي (20)</option><option value="30" ${val === '30' ? 'selected' : ''}>الثالث الثانوي (30)</option>`;
+}
+function sortOptions(val, withDept = true, withId = true) {
+  return `<option value="">الترتيب الافتراضي</option>` +
+    `<option value="az" ${val === 'az' ? 'selected' : ''}>أبجدي (أ ← ي)</option>` +
+    `<option value="za" ${val === 'za' ? 'selected' : ''}>أبجدي عكسي (ي ← أ)</option>` +
+    (withDept ? `<option value="dept" ${val === 'dept' ? 'selected' : ''}>حسب القسم</option>` : '') +
+    (withId ? `<option value="id" ${val === 'id' ? 'selected' : ''}>حسب الرقم</option>` : '');
+}
+function applySortList(list, sortKey, getDeptFn) {
+  if (!sortKey) return list;
+  const arr = list.slice();
+  if (sortKey === 'az') arr.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
+  else if (sortKey === 'za') arr.sort((a, b) => String(b.name || '').localeCompare(String(a.name || ''), 'ar'));
+  else if (sortKey === 'dept') arr.sort((a, b) => String(getDeptFn(a) || '').localeCompare(String(getDeptFn(b) || ''), 'ar', { numeric: true }) || String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
+  else if (sortKey === 'id') arr.sort((a, b) => String(a.id || '').localeCompare(String(b.id || ''), 'en', { numeric: true }));
+  return arr;
+}
+function parseActivationCode(raw) {
+  const m = String(raw || '').trim().match(/^HA(\d+)$/i);
+  if (!m) return 0;
+  const days = parseInt(m[1], 10);
+  return (days > 0 && days <= 36500) ? days : 0;
+}
+function getLicenseInfo() {
+  const lic = (db && db.settings && db.settings.license) || null;
+  if (!lic || !lic.expiresAt) return { active: false, expired: false, daysLeft: 0, expiresAt: 0, lastCode: '' };
+  const msLeft = lic.expiresAt - Date.now();
+  const daysLeft = Math.max(0, Math.ceil(msLeft / 86400000));
+  return { active: msLeft > 0, expired: msLeft <= 0, daysLeft, expiresAt: lic.expiresAt, lastCode: lic.lastCode || '' };
+}
+function admsTransferBanner() {
+  const ast = ui.admsSt;
+  const pend = (ast && ast.totalPending) || 0;
+  const pullOn = !!(ast && ast.pullActive);
+  const tr = ui.admsTransfer;
+  if (!tr.active && pend === 0 && !pullOn) return '';
+  const total = Math.max(tr.total || 0, pend, 1);
+  const done = Math.max(0, total - pend);
+  const pct = pend > 0 ? Math.min(99, Math.round((done / total) * 100)) : (pullOn ? 65 : 100);
+  const msg = tr.mode === 'pull' || pullOn
+    ? (pend > 0 ? `جاري سحب الطلاب والصور والبصمات من الأجهزة عبر ADMS... (المتبقي ${pend} أمر)` : 'بانتظار استلام البيانات من الأجهزة عبر ADMS...')
+    : `جاري إرسال ومزامنة البيانات إلى الأجهزة عبر ADMS... (${done} / ${total} — المتبقي ${pend})`;
+  return `<div class="card pad" style="margin-bottom:14px;border-color:var(--g);background:var(--ghost);display:grid;gap:8px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+      <div style="font-weight:700;color:var(--g)">${esc(msg)}</div>
+      ${pend > 0 ? `<button class="btn sm danger" data-act="admsCancelAll">إيقاف الأوامر المعلقة</button>` : ''}
+    </div>
+    <div style="height:8px;background:var(--line);border-radius:99px;overflow:hidden"><div style="height:100%;width:${pct}%;background:var(--g);transition:width .25s"></div></div>
+  </div>`;
+}
 
 const DEFAULT_TG = {
   enabled: true,
@@ -141,7 +201,7 @@ const TABS = {
   devices: { name: 'الأجهزة', pages: [['devices', '', 'الأجهزة'], ['adms', '', 'سيرفر ADMS'], ['deviceSettings', '', 'إعدادات الأجهزة'], ['punches', '', 'سجلات البصمات']] },
   students: { name: 'الطلاب', pages: [['students', '', 'الطلاب'], ['departments', '', 'الأقسام']] },
   att: { name: 'الحضور والانصراف', pages: [['shifts', '', 'الورديات ووقت التأخير'], ['daily', '', 'التقرير اليومي'], ['absent', '', 'تقرير الغياب'], ['late', '', 'تقرير التأخير'], ['monthly', '', 'التقرير الشهري']] },
-  system: { name: 'النظام', pages: [['settings', '', 'الإعدادات'], ['appearance', '', 'المظهر'], ['telegram', '', 'بوت التيليجرام'], ['activity', '', 'سجل النشاط'], ['backup', '', 'النسخ الاحتياطي'], ['updates', '', 'التحديث']] }
+  system: { name: 'النظام', pages: [['settings', '', 'الإعدادات'], ['appearance', '', 'المظهر'], ['telegram', '', 'بوت التيليجرام'], ['activity', '', 'سجل النشاط'], ['backup', '', 'النسخ الاحتياطي'], ['updates', '', 'التحديث'], ['about', '', 'حول']] }
 };
 const ALL_PAGES = Object.values(TABS).flatMap(t => t.pages);
 const pageMeta = id => ALL_PAGES.find(p => p[0] === id);
@@ -271,7 +331,7 @@ async function syncAll(manual) {
   render();
 }
 let autoT = null;
-function setupAuto() { clearInterval(autoT); const s = db.settings.autoSyncSec; if (s > 0) autoT = setInterval(() => syncAll(false), s * 1000); }
+function setupAuto() { clearInterval(autoT); }
 
 // ---------- أدوات الواجهة ----------
 function statusBadge(s) { return `<span class="badge b-${s}">${STATUS[s]}</span>`; }
@@ -368,10 +428,23 @@ PAGES.dashboard = () => {
     editHint + presetsBar + restoreBar + `<div class="dash-canvas ${ui.editDash ? 'editing' : ''}" style="min-height:${canvasH}px">${cardsHtml}</div>`;
 };
 
-PAGES.devices = () => head('الأجهزة', 'أضف الجهاز بعنوان IP أو اربطه مباشرة عبر سيرفر ADMS المدمج', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn ghost" data-act="syncAll" id="syncBtn" ${syncing ? 'disabled' : ''}>${syncing ? 'جاري المزامنة...' : 'مزامنة الأجهزة'}</button>`) +
-  `<div class="card">${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'المنطقة' }, { h: 'عنوان IP' }, { h: 'المنفذ', n: 1 }, { h: 'الحالة' }, { h: 'آخر مزامنة' }, { h: 'الطلاب', n: 1 }, { h: 'البصمات', n: 1 }, { h: '' }],
-    db.devices.map(d => `<tr><td><b>${esc(d.name)}</b></td><td>${esc(d.sn || '-')}</td><td>${esc(d.area || '-')}</td><td dir="ltr" style="text-align:right">${esc(d.ip)}</td><td class="num">${d.port}</td><td><span class="badge b-${d.status === 'online' ? 'online' : d.status === 'offline' ? 'offline' : 'pending'}" title="${esc(d.error || '')}">${d.status === 'online' ? 'متصل' : d.status === 'offline' ? 'غير متصل' : 'لم يتم الاتصال'}</span></td><td>${d.lastSync ? L.dayKey(d.lastSync) + ' ' + L.hm(d.lastSync) : '-'}</td><td class="num">${d.userCount || 0}</td><td class="num">${d.logCount || 0}</td><td><button class="btn sm ghost" data-act="testDevice" data-id="${d.id}">اختبار</button> <button class="btn sm" data-act="pullDevice" data-id="${d.id}">سحب البيانات</button> <button class="btn sm ghost" data-act="restartDevice" data-id="${d.id}">إعادة تشغيل</button> <button class="btn sm ghost" data-act="editDevice" data-id="${d.id}" title="تعديل">تعديل</button><button class="btn sm danger" data-act="delDevice" data-id="${d.id}" title="حذف">حذف</button></td></tr>`), 'لا توجد أجهزة')}</div>
-  <p class="note">يتصل البرنامج بالجهاز مباشرة عبر الشبكة (المنفذ الافتراضي 4370) أو عبر سيرفر ADMS المدمج.</p>`;
+PAGES.devices = () => {
+  const ast = ui.admsSt;
+  const admsBySn = new Map(((ast && ast.devices) || []).map(x => [x.sn, x]));
+  return head('الأجهزة', 'جميع عمليات المزامنة والتواصل مع أجهزة البصمة تتم عبر سيرفر ADMS المدمج', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn" data-act="admsPushToDevices">مزامنة للأجهزة</button><button class="btn ghost" data-act="admsPullFromDevices">مزامنة من الأجهزة</button>`) +
+  admsTransferBanner() +
+  `<div class="card">${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'المنطقة' }, { h: 'عنوان IP' }, { h: 'الحالة (ADMS)' }, { h: 'آخر اتصال' }, { h: 'الطلاب', n: 1 }, { h: 'البصمات', n: 1 }, { h: '' }],
+    db.devices.map(d => {
+      const ad = d.sn ? admsBySn.get(d.sn) : null;
+      const isOnline = ad ? !ad.offline : (d.status === 'online');
+      const isOffline = ad ? ad.offline : (d.status === 'offline');
+      const lastTs = (ad && ad.lastSeen) || d.lastSync || 0;
+      const badgeCls = isOnline ? 'b-online' : isOffline ? 'b-offline' : 'b-pending';
+      const badgeTxt = isOnline ? 'متصل' : isOffline ? 'منقطع' : 'بانتظار الاتصال';
+      return `<tr><td><b>${esc(d.name)}</b></td><td dir="ltr" style="text-align:right">${esc(d.sn || '-')}</td><td>${esc(d.area || '-')}</td><td dir="ltr" style="text-align:right">${esc(d.ip || '-')}</td><td><span class="badge ${badgeCls}">${badgeTxt}</span></td><td>${lastTs ? L.dayKey(lastTs) + ' ' + L.hm(lastTs) : '-'}</td><td class="num">${d.userCount || db.students.length}</td><td class="num">${d.logCount || 0}</td><td><button class="btn sm ghost" data-act="restartDevice" data-id="${d.id}">إعادة تشغيل</button> <button class="btn sm ghost" data-act="editDevice" data-id="${d.id}">تعديل</button> <button class="btn sm danger" data-act="delDevice" data-id="${d.id}">حذف</button></td></tr>`;
+    }), 'لا توجد أجهزة — اربط جهاز البصمة بسيرفر ADMS وسيظهر هنا تلقائياً')}</div>
+  <p class="note">المزامنة التلقائية للطلاب والأسماء والصور تعمل باتجاه واحد (من التطبيق ← الأجهزة)، بينما بصمات الأصابع وسجلات الحضور تتزامن تلقائياً بالكامل.</p>`;
+};
 
 PAGES.adms = () => {
   const admsCfg = Object.assign({ enabled: true, port: 80 }, db.settings.adms);
@@ -384,13 +457,18 @@ PAGES.adms = () => {
     : `<span class="badge b-pending">جاري التشغيل...</span>`;
   const admsDevs = (ast && Array.isArray(ast.devices)) ? ast.devices : [];
   const devBySn = new Map(db.devices.filter(d => d.sn).map(d => [d.sn, d]));
-  return head('سيرفر ADMS', 'إعدادات سيرفر الدفع السحابي للمزامنة التلقائية الشاملة بين أجهزة البصمة', `<button class="btn" data-act="admsSyncAll">مزامنة شاملة الآن</button>`) +
+  const cmdLog = (ast && Array.isArray(ast.cmdLog)) ? ast.cmdLog : [];
+  const pendCount = (ast && ast.totalPending) || 0;
+  const ni = ui.netInfo;
+  const stMap = { pending: ['b-pending', 'بالانتظار'], sent: ['b-online', 'تم الإرسال'], done: ['b-online', 'تم التنفيذ'], cancelled: ['b-offline', 'ملغي'] };
+  return head('سيرفر ADMS', 'إعدادات سيرفر الدفع السحابي وسجل الأوامر وتثبيت عنوان IP الكمبيوتر', `<button class="btn" data-act="admsPushToDevices">مزامنة للأجهزة</button><button class="btn ghost" data-act="admsPullFromDevices">مزامنة من الأجهزة</button>`) +
+  admsTransferBanner() +
   `<div class="grid" style="gap:16px">
     <div class="card pad" style="display:grid;gap:14px">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
         <div>
           <div style="font-weight:700;font-size:15.5px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">حالة سيرفر ADMS المدمج ${admsBadge}</div>
-          <div class="note" style="margin:4px 0 0">يزامن الطلاب والأسماء والصور وبصمات الأصابع تلقائياً بين جميع الأجهزة المتصلة ويراقب انقطاع الاتصال لحظياً.</div>
+          <div class="note" style="margin:4px 0 0">المزامنة التلقائية تنقل تعديلات الطلاب والأسماء والصور من التطبيق إلى الأجهزة، وتنسخ البصمات الجديدة بين جميع الأجهزة تلقائياً.</div>
         </div>
         <label class="switch"><input type="checkbox" data-act="toggleAdms" ${admsCfg.enabled !== false ? 'checked' : ''}><span></span></label>
       </div>
@@ -411,9 +489,31 @@ PAGES.adms = () => {
         <b>طريقة ربط جهاز البصمة بالسيرفر:</b><br>
         1. افتح قائمة جهاز البصمة ← <b>الاتصالات (Comm)</b> ← <b>إعدادات السيرفر السحابي (ADMS / Cloud Server)</b>.<br>
         2. أدخل عنوان السيرفر <b dir="ltr">${esc(ipStr)}</b> والمنفذ <b dir="ltr">${admsCfg.port}</b> (مع إيقاف HTTPS).<br>
-        3. بمجرد اتصال الجهاز سيظهر تلقائياً في القائمة أدناه وتتم مزامنة كل البيانات تلقائياً.
+        3. بمجرد اتصال الجهاز سيظهر تلقائياً في القائمة أدناه.
       </div>
     </div>
+
+    <div class="card pad" style="display:grid;gap:12px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div>
+          <h3 style="margin:0">تثبيت عنوان IP الكمبيوتر (Static IP)</h3>
+          <div class="note" style="margin:4px 0 0">يثبّت عنوان IP الحالي لجهاز الكمبيوتر في ويندوز حتى لا يتغير من الراوتر وتضطر لتغييره في أجهزة البصمة.</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn sm ghost" data-act="refreshNetInfo">تحديث</button>
+          ${ni && ni.ok ? `<button class="btn sm" data-act="setStaticIp">تثبيت IP الحالي (${esc(ni.ip)})</button>` : ''}
+          ${ni && ni.ok && ni.dhcp === 'Disabled' ? `<button class="btn sm ghost" data-act="setDhcpIp">إرجاع DHCP تلقائي</button>` : ''}
+        </div>
+      </div>
+      ${ni && ni.ok ? `<div style="display:flex;gap:10px;flex-wrap:wrap;font-size:13px">
+        <span class="badge b-pending">المحول: ${esc(ni.adapter)}</span>
+        <span class="badge b-online" dir="ltr">IP: ${esc(ni.ip)}</span>
+        <span class="badge b-pending" dir="ltr">Mask: ${esc(ni.mask)}</span>
+        <span class="badge b-pending" dir="ltr">Gateway: ${esc(ni.gateway || '-')}</span>
+        <span class="badge ${ni.dhcp === 'Disabled' ? 'b-online' : 'b-pending'}">الحالة: ${ni.dhcp === 'Disabled' ? 'مثبّت (Static)' : 'تلقائي (DHCP)'}</span>
+      </div>` : `<div class="note" style="margin:0">${ni && ni.error ? esc(ni.error) : 'جاري قراءة بيانات الشبكة...'}</div>`}
+    </div>
+
     <div class="card">
       <div style="padding:14px 18px;border-bottom:1px solid var(--line);font-weight:700">الأجهزة المتصلة عبر ADMS (${admsDevs.length})</div>
       ${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'الحالة' }, { h: 'آخر نبضة اتصال' }, { h: 'أوامر بالانتظار', n: 1 }],
@@ -424,6 +524,20 @@ PAGES.adms = () => {
           const last = item.lastSeen ? (L.dayKey(item.lastSeen) + ' ' + L.hm(item.lastSeen)) : '-';
           return `<tr><td><b>${esc(name)}</b></td><td dir="ltr" style="text-align:right">${esc(item.sn)}</td><td>${stBadge}</td><td>${last}</td><td class="num">${item.pending}</td></tr>`;
         }), 'لا توجد أجهزة متصلة عبر ADMS حالياً')}
+    </div>
+
+    <div class="card">
+      <div style="padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div style="font-weight:700">سجل أوامر ADMS (${cmdLog.length}) ${pendCount ? `<span class="badge b-pending">بالانتظار: ${pendCount}</span>` : ''}</div>
+        ${pendCount ? `<button class="btn sm danger" data-act="admsCancelAll">إيقاف كل الأوامر المعلقة</button>` : ''}
+      </div>
+      ${table([{ h: '#' }, { h: 'الجهاز' }, { h: 'الأمر' }, { h: 'الحالة' }, { h: 'الوقت' }, { h: '' }],
+        cmdLog.slice(0, 60).map(c => {
+          const d = devBySn.get(c.sn);
+          const nm = d ? d.name : c.sn;
+          const [cls, txt] = stMap[c.status] || ['b-pending', c.status];
+          return `<tr><td class="num">${c.id}</td><td>${esc(nm)}</td><td>${esc(c.label)}</td><td><span class="badge ${cls}">${txt}</span></td><td dir="ltr" style="text-align:right">${L.hm(c.createdAt)}</td><td>${c.status === 'pending' ? `<button class="btn sm danger" data-act="admsCancelCmd" data-cid="${c.id}">إيقاف</button>` : ''}</td></tr>`;
+        }), 'لا توجد أوامر مسجلة بعد')}
     </div>
   </div>`;
 };
@@ -509,24 +623,48 @@ PAGES.punches = () => {
 };
 
 PAGES.students = () => {
-  const f = ui.f; const q = f.sq || '', dp = f.sd || '', fp = f.sfp || '';
+  const f = ui.f; const q = f.sq || '', dp = f.sd || '', fp = f.sfp || '', gr = f.sgr || '', sort = f.ssort || '';
   const punchSet = new Set(db.punches.map(p => String(p[0])));
+  const deptMap = new Map(db.departments.map(d => [d.id, d.name]));
+  const shiftMap = new Map(db.shifts.map(x => [x.id, x.name]));
+  const defShiftName = shiftMap.get(db.settings.defaultShift) || (db.shifts[0] && db.shifts[0].name) || '-';
   const isReg = s => (s.fpCount !== undefined && s.fpCount !== null) ? s.fpCount > 0 : punchSet.has(String(s.id));
   const fpLabel = s => {
     const reg = isReg(s);
     if (!reg) return 'غير مسجلة';
     return (s.fpCount && s.fpCount > 0) ? `مسجلة (${s.fpCount})` : 'مسجلة';
   };
-  let list = db.students.filter(s => (!dp || s.dept === dp) && (!q || L.matchQuery(s.name + ' ' + s.id, q)) && (!fp || (fp === 'yes' ? isReg(s) : !isReg(s))));
-  ui.filt = list.map(s => String(s.id)); const allSel = ui.filt.length > 0 && ui.filt.every(i => ui.sel.has(i));
-  const total = list.length; list = list.slice(0, ui.limit);
-  return head('الطلاب', `المسجلون في البصمة: ${db.students.length}`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="importStudentsModal">استيراد Excel</button><button class="btn ghost" data-act="pushAllStudents">رفع الطلاب للأجهزة</button><button class="btn ghost" data-act="pullUsers">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
-    `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select>${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير الوردية</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div>
-    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الوردية' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], list.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td><div style="display:flex;align-items:center;gap:10px">${avHtml(s, s.name, true)}<span>${esc(s.name)}</span></div></td><td>${esc(deptName(s.dept))}</td><td>${esc(shiftOf(s).name)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
+  let list = db.students.filter(s => {
+    if (dp && s.dept !== dp) return false;
+    if (gr && gradeOfDeptName(deptMap.get(s.dept) || '') !== gr) return false;
+    if (fp && (fp === 'yes' ? !isReg(s) : isReg(s))) return false;
+    if (q && !L.matchQuery(s.name + ' ' + s.id, q)) return false;
+    return true;
+  });
+  list = applySortList(list, sort, s => deptMap.get(s.dept) || '');
+  ui.filt = list.map(s => String(s.id));
+  const allSel = ui.filt.length > 0 && ui.filt.every(i => ui.sel.has(i));
+  const total = list.length;
+  const shown = list.slice(0, ui.limit);
+  return head('الطلاب', `إجمالي الطلاب: ${db.students.length} (المطابق: ${total})`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="importStudentsModal">استيراد Excel</button><button class="btn ghost" data-act="admsPushToDevices">رفع الطلاب للأجهزة</button><button class="btn ghost" data-act="admsPullFromDevices">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
+    admsTransferBanner() +
+    `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sgr">${gradeOptions(gr)}</select><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select><select data-f="ssort">${sortOptions(sort, true, true)}</select><div id="bulkBar" style="display:contents">${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير الوردية</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div></div>
+    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الوردية' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], shown.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td><div style="display:flex;align-items:center;gap:10px">${avHtml(s, s.name, true)}<span>${esc(s.name)}</span></div></td><td>${esc(deptMap.get(s.dept) || '-')}</td><td>${esc(shiftMap.get(s.shift) || defShiftName)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
 };
 
-PAGES.departments = () => head('الأقسام', 'قسّم الطلاب إلى صفوف أو أقسام', `<button class="btn" data-act="addDept">+ إضافة قسم</button>`) +
-  `<div class="card">${table([{ h: 'اسم القسم' }, { h: 'عدد الطلاب', n: 1 }, { h: '' }], db.departments.map(d => `<tr><td><b>${esc(d.name)}</b></td><td class="num">${db.students.filter(s => s.dept === d.id).length}</td><td><button class="btn sm ghost" data-act="editDept" data-id="${d.id}">تعديل</button><button class="btn sm danger" data-act="delDept" data-id="${d.id}">حذف</button></td></tr>`))}</div>`;
+PAGES.departments = () => {
+  const f = ui.f; const gr = f.dgr || '', sort = f.dsort || '', q = f.dq || '';
+  const counts = new Map();
+  for (const s of db.students) counts.set(s.dept, (counts.get(s.dept) || 0) + 1);
+  let list = db.departments.filter(d => (!gr || gradeOfDeptName(d.name) === gr) && (!q || L.matchQuery(d.name, q)));
+  if (sort === 'az') list = list.slice().sort((a, b) => a.name.localeCompare(b.name, 'ar', { numeric: true }));
+  else if (sort === 'za') list = list.slice().sort((a, b) => b.name.localeCompare(a.name, 'ar', { numeric: true }));
+  ui.deptFilt = list.map(d => d.id);
+  const allSel = ui.deptFilt.length > 0 && ui.deptFilt.every(id => ui.deptSel.has(id));
+  return head('الأقسام', 'قسّم الطلاب إلى صفوف أو أقسام', `<button class="btn" data-act="addDept">+ إضافة قسم</button>`) +
+    `<div class="bar"><input data-f="dq" placeholder="بحث باسم القسم" value="${esc(q)}"><select data-f="dgr">${gradeOptions(gr)}</select><select data-f="dsort">${sortOptions(sort, false, false)}</select><div id="deptBulkBar" style="display:contents">${ui.deptSel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.deptSel.size} قسم</b><button class="btn sm danger" data-act="bulkDelDept">حذف المحدد</button><button class="btn sm ghost" data-act="clearDeptSel">إلغاء التحديد</button></div>` : ''}</div></div>
+    <div class="card">${table([{ h: `<input type="checkbox" data-dselall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'اسم القسم' }, { h: 'عدد الطلاب', n: 1 }, { h: '' }], list.map(d => `<tr><td><input type="checkbox" data-dsel="${esc(d.id)}" ${ui.deptSel.has(d.id) ? 'checked' : ''}></td><td><b>${esc(d.name)}</b></td><td class="num">${counts.get(d.id) || 0}</td><td><button class="btn sm ghost" data-act="editDept" data-id="${d.id}">تعديل</button><button class="btn sm danger" data-act="delDept" data-id="${d.id}">حذف</button></td></tr>`), 'لا توجد أقسام')}</div>`;
+};
 
 PAGES.shifts = () => {
   const ab = db.settings.absenceEnabled !== false;
@@ -540,33 +678,38 @@ function reportPage(kind) {
   const f = ui.f; const t = todayStr(); const ab = db.settings.absenceEnabled !== false;
   const titles = { daily: 'التقرير اليومي', absent: 'تقرير الغياب', late: 'تقرير التأخير' };
   const from = f.rfrom || (kind === 'daily' ? t : L.addDays(t, -6)), to = kind === 'daily' ? from : (f.rto || t);
-  const st = f.rst || '', dp = f.rd || '', q = f.rq || '';
+  const st = f.rst || '', dp = f.rd || '', q = f.rq || '', gr = f.rgr || '', sort = f.rsort || '';
   let rows = L.buildReport(db, from, to, { dept: dp, q });
+  if (gr) rows = rows.filter(r => gradeOfDeptName(r.dept) === gr);
   const sm = L.summarize(rows);
   if (kind === 'absent') rows = rows.filter(r => r.status === 'absent');
   else if (kind === 'late') rows = rows.filter(r => r.status === 'late');
   else if (st) rows = rows.filter(r => r.status === st);
-  rows.sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name, 'ar'));
+  if (sort) rows = applySortList(rows, sort, r => r.dept);
+  else rows.sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name, 'ar'));
   ui.rep = { kind, rows };
   const total = rows.length; const shown = rows.slice(0, ui.limit);
   return head(titles[kind], kind === 'daily' ? from : `من ${from} إلى ${to}`, `<button class="btn ghost" data-act="expReport">تصدير Excel</button><button class="btn ghost" data-act="print">طباعة</button>`) +
     `<div class="bar">${kind === 'daily' ? `<input type="date" data-f="rfrom" value="${from}">` : `<label>من</label><input type="date" data-f="rfrom" value="${from}"><label>إلى</label><input type="date" data-f="rto" value="${to}">`}
       ${kind === 'daily' ? `<select data-f="rst"><option value="">كل الحالات</option>${['present', 'late', ...(ab ? ['absent'] : [])].map(k => `<option value="${k}" ${st === k ? 'selected' : ''}>${STATUS[k]}</option>`).join('')}</select>` : ''}
-      <select data-f="rd">${deptOptions(dp, true)}</select><input data-f="rq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"></div>
+      <select data-f="rgr">${gradeOptions(gr)}</select><select data-f="rd">${deptOptions(dp, true)}</select><select data-f="rsort">${sortOptions(sort, true, true)}</select><input data-f="rq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"></div>
     <div class="grid g4" style="margin-bottom:14px;grid-template-columns:repeat(${ab ? 3 : 2},1fr)"><div class="card stat green"><div><b>${sm.present}</b><span>حضور في الوقت</span></div></div><div class="card stat amb"><div><b>${sm.late}</b><span>تأخير</span></div></div>${ab ? `<div class="card stat red"><div><b>${sm.absent}</b><span>غياب</span></div></div>` : ''}</div>
     <div class="card">${table([{ h: 'التاريخ' }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الدخول', n: 1 }, { h: 'التأخير', n: 1 }, { h: 'الحالة' }],
-      shown.map(r => `<tr><td>${r.date} <small style="color:#6b7280">${DAYS[L.parseDay(r.date).getDay()]}</small></td><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td class="num" dir="ltr">${r.first ? L.hm(r.first) : '-'}</td><td class="num">${r.lateMin ? L.fmtMin(r.lateMin) : '-'}</td><td>${statusBadge(r.status)}</td></tr>`), 'لا توجد نتائج')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${ui.limit} من ${total})</p>` : ''}`;
+      shown.map(r => `<tr><td>${r.date} <small style="color:#6b7280">${DAYS[L.parseDay(r.date).getDay()]}</small></td><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td class="num" dir="ltr">${r.first ? L.hm(r.first) : '-'}</td><td class="num">${r.lateMin ? L.fmtMin(r.lateMin) : '-'}</td><td>${statusBadge(r.status)}</td></tr>`), 'لا توجد نتائج')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
 }
 PAGES.daily = () => reportPage('daily'); PAGES.absent = () => reportPage('absent'); PAGES.late = () => reportPage('late');
 
 PAGES.monthly = () => {
   const ab = db.settings.absenceEnabled !== false; const f = ui.f; const month = f.rm || todayStr().slice(0, 7);
   const [y, m] = month.split('-').map(Number); const from = month + '-01', to = month + '-' + L.pad(new Date(y, m, 0).getDate());
-  const q = f.rq || '', dp = f.rd || '';
-  const rows = L.monthly(L.buildReport(db, from, to, { dept: dp, q })).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  const q = f.rq || '', dp = f.rd || '', gr = f.rgr || '', sort = f.rsort || '';
+  let base = L.buildReport(db, from, to, { dept: dp, q });
+  if (gr) base = base.filter(r => gradeOfDeptName(r.dept) === gr);
+  let rows = L.monthly(base);
+  rows = sort ? applySortList(rows, sort, r => r.dept) : rows.sort((a, b) => a.name.localeCompare(b.name, 'ar'));
   ui.rep = { kind: 'monthly', rows };
   return head('التقرير الشهري', 'ملخص الحضور والتأخير والغياب لكل طالب', `<button class="btn ghost" data-act="expReport">تصدير Excel</button><button class="btn ghost" data-act="print">طباعة</button>`) +
-    `<div class="bar"><input type="month" data-f="rm" value="${month}"><select data-f="rd">${deptOptions(dp, true)}</select><input data-f="rq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"></div>
+    `<div class="bar"><input type="month" data-f="rm" value="${month}"><select data-f="rgr">${gradeOptions(gr)}</select><select data-f="rd">${deptOptions(dp, true)}</select><select data-f="rsort">${sortOptions(sort, true, true)}</select><input data-f="rq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"></div>
     <div class="card">${table([{ h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'أيام الحضور', n: 1 }, { h: 'أيام التأخير', n: 1 }, { h: 'مجموع التأخير', n: 1 }, ...(ab ? [{ h: 'أيام الغياب', n: 1 }] : [])],
       rows.slice(0, ui.limit).map(r => `<tr><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td class="num">${r.present}</td><td class="num">${r.late}</td><td class="num">${r.lateMin ? L.fmtMin(r.lateMin) : '-'}</td>${ab ? `<td class="num">${r.absent ? `<span class="badge b-absent">${r.absent}</span>` : 0}</td>` : ''}</tr>`), 'لا توجد بيانات')}</div>${rows.length > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button></p>` : ''}`;
 };
@@ -608,11 +751,19 @@ PAGES.settings = () => { const s = db.settings; const curLang = s.lang === 'en' 
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
       <div>
         <b>قفل التطبيق بكلمة مرور</b>
-        <div class="note" style="margin:2px 0 0">يطلب كلمة مرور عند فتح التطبيق مع زر قفل سريع في الأعلى.</div>
+        <div class="note" style="margin:2px 0 0">يطلب كلمة مرور عند فتح التطبيق أو عند إغلاق النافذة (زر X) حتى لو بقي يعمل في الخلفية.</div>
       </div>
       <label class="switch"><input type="checkbox" data-set="lockOn" ${s.appLock && s.appLock.enabled ? 'checked' : ''}><span></span></label>
     </div>
     <div class="fld"><label>كلمة مرور القفل</label><input type="password" data-set="lockPass" value="${esc((s.appLock && s.appLock.password) || '')}" placeholder="اكتب كلمة المرور هنا"></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:6px;border-top:1px solid var(--line)">
+      <div>
+        <b>القفل التلقائي بعد عدم الاستخدام</b>
+        <div class="note" style="margin:2px 0 0">يقفل التطبيق تلقائياً بعد المدة المحددة بدون تفاعل.</div>
+      </div>
+      <label class="switch"><input type="checkbox" data-set="lockAutoOn" ${(!s.appLock || s.appLock.autoLockEnabled !== false) ? 'checked' : ''}><span></span></label>
+    </div>
+    <div class="fld" style="max-width:220px"><label>مدة القفل التلقائي (بالدقائق)</label><input type="number" data-set="lockAutoMin" min="1" max="1440" value="${(s.appLock && s.appLock.autoLockMin) || 30}" dir="ltr"></div>
   </div>
   <div><button class="btn" data-act="saveSettings">حفظ الإعدادات</button></div>
   <div class="note">مجلد البيانات: <span id="ddir" dir="ltr"></span></div></div>`; };
@@ -758,6 +909,51 @@ PAGES.updates = () => {
   </div>`;
 };
 
+PAGES.about = () => {
+  const lic = getLicenseInfo();
+  const expStr = lic.expiresAt ? L.dayKey(lic.expiresAt) : '-';
+  const badge = lic.active
+    ? (lic.daysLeft <= 3 ? `<span class="badge b-late">ينتهي قريباً (${lic.daysLeft} يوم)</span>` : `<span class="badge b-online">مفعّل</span>`)
+    : `<span class="badge b-offline">غير مفعّل / منتهي</span>`;
+  return head('حول', 'معلومات الإصدار وحالة تنشيط HawazinTime') +
+  `<div class="grid" style="max-width:720px;gap:16px">
+    <div class="card pad" style="display:grid;gap:14px">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
+        <div>
+          <div style="font-size:20px;font-weight:700">HawazinTime</div>
+          <div class="note" style="margin:3px 0 0">نظام الحضور والانصراف المتكامل عبر ADMS</div>
+        </div>
+        <div style="font-size:20px;font-weight:700;color:var(--g)" dir="ltr">v${esc(ui.upd.current)}</div>
+      </div>
+      <div class="grid g3" style="gap:12px">
+        <div class="card pad" style="background:var(--ghost)">
+          <div class="note" style="margin:0">حالة التنشيط</div>
+          <div style="margin-top:6px">${badge}</div>
+        </div>
+        <div class="card pad" style="background:var(--ghost)">
+          <div class="note" style="margin:0">الأيام المتبقية</div>
+          <div style="font-size:22px;font-weight:700;margin-top:4px;color:${lic.daysLeft <= 3 ? 'var(--red)' : 'var(--g)'}">${lic.daysLeft} يوم</div>
+        </div>
+        <div class="card pad" style="background:var(--ghost)">
+          <div class="note" style="margin:0">تاريخ الانتهاء</div>
+          <div style="font-size:16px;font-weight:700;margin-top:6px" dir="ltr">${expStr}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card pad" style="display:grid;gap:12px">
+      <div>
+        <h3 style="margin:0">إضافة أيام / تجديد التنشيط</h3>
+        <div class="note" style="margin:4px 0 0">أدخل رمز التنشيط لإضافة أيام جديدة إلى المدة الحالية (وسيتم تنبيهك تلقائياً عبر التيليجرام قبل الانتهاء بـ 3 أيام).</div>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <input id="aboutLicInp" placeholder="أدخل رمز التنشيط" dir="ltr" style="flex:1;min-width:200px;text-align:center;font-weight:700;letter-spacing:1px">
+        <button class="btn" data-act="extendLicense">تفعيل وإضافة الأيام</button>
+      </div>
+    </div>
+  </div>`;
+};
+
 // ---------- العرض ----------
 let lastPage = '';
 function render() {
@@ -796,8 +992,11 @@ function render() {
   if (ui.page === 'telegram') {
     window.api.tgStatus().then(st => { if (JSON.stringify(ui.tgSt) !== JSON.stringify(st)) { ui.tgSt = st; render(); } });
   }
-  if ((ui.page === 'devices' || ui.page === 'adms') && window.api.admsStatus) {
+  if ((ui.page === 'devices' || ui.page === 'adms' || ui.page === 'students') && window.api.admsStatus) {
     window.api.admsStatus().then(st => { if (JSON.stringify(ui.admsSt) !== JSON.stringify(st)) { ui.admsSt = st; render(); } });
+  }
+  if (ui.page === 'adms' && !ui.netInfo && window.api.netGetInfo) {
+    window.api.netGetInfo().then(ni => { ui.netInfo = ni; if (ui.page === 'adms') render(); });
   }
   const topEnd = $('.top-end');
   if (topEnd) {
@@ -820,6 +1019,27 @@ function render() {
 }
 
 function renderOverlays() {
+  const lic = getLicenseInfo();
+  let actScr = $('#activationScreen');
+  if (!lic.active) {
+    if (!actScr) {
+      actScr = document.createElement('div');
+      actScr.id = 'activationScreen'; actScr.className = 'lock-wrap';
+      actScr.style.zIndex = '9999';
+      actScr.innerHTML = `<div class="lock-card">
+        <div class="lock-logo"><img src="logo.png" alt=""></div>
+        <h2 style="margin:0">${lic.expired ? 'انتهت صلاحية تنشيط HawazinTime' : 'تنشيط HawazinTime'}</h2>
+        <div class="note" style="margin:0">${lic.expired ? 'انتهت مدة التنشيط السابقة، أدخل رمز تنشيط جديد للمتابعة' : 'أدخل رمز التنشيط لتفعيل النظام'}</div>
+        <input type="text" id="actInp" placeholder="أدخل رمز التنشيط" dir="ltr" style="text-align:center;font-size:17px;font-weight:700;letter-spacing:1.5px">
+        <div class="lock-err" id="actErr"></div>
+        <button class="btn" data-act="activateApp">تنشيط التطبيق</button>
+      </div>`;
+      document.body.appendChild(actScr);
+      setTimeout(() => { const inp = $('#actInp'); if (inp) inp.focus(); }, 60);
+    }
+    return;
+  } else if (actScr) actScr.remove();
+
   let lk = $('#lockScreen');
   if (ui.locked) {
     if (!lk) {
@@ -876,14 +1096,111 @@ function renderOverlays() {
 // ---------- الأحداث ----------
 const A = {
   syncAll: () => syncAll(true),
-  more: () => { ui.limit += 300; render(); },
+  more: () => { ui.limit += 150; render(); },
   print: () => window.print(),
   addDevice: () => deviceForm(null),
   editDevice: el => deviceForm(db.devices.find(d => d.id === el.dataset.id)),
   delDevice: el => modal('حذف الجهاز', 'هل تريد حذف هذا الجهاز من البرنامج؟ (لن تُحذف البصمات المحفوظة)', () => { db.devices = db.devices.filter(d => d.id !== el.dataset.id); save(); render(); }, 'حذف'),
-  testDevice: async el => { const d = db.devices.find(x => x.id === el.dataset.id); el.disabled = true; el.textContent = '...'; const r = await window.api.testDevice({ ip: d.ip, port: d.port }); d.status = r.ok ? 'online' : 'offline'; d.error = r.error || ''; if (r.ok && r.info) { d.userCount = r.info.userCounts ?? d.userCount; d.logCount = r.info.logCounts ?? d.logCount; } save(); toast(r.ok ? `تم الاتصال بالجهاز ${d.name} بنجاح` : `تعذر الاتصال بـ ${d.ip}: ${r.error}`, r.ok ? 'ok' : 'err'); render(); },
-  pullDevice: async el => { const d = db.devices.find(x => x.id === el.dataset.id); el.disabled = true; el.textContent = 'جاري السحب...'; const r = await syncDevice(d, true); if (r.ok) d.lastUsersTs = Date.now(); toast(r.ok ? `جهاز ${d.name}: ${r.addedStudents} طالب جديد، ${r.addedLogs} بصمة جديدة` : `تعذر الاتصال بـ ${d.ip}: ${r.error}`, r.ok ? 'ok' : 'err'); render(); },
-  restartDevice: el => { const d = db.devices.find(x => x.id === el.dataset.id); if (!d) return; modal('إعادة تشغيل الجهاز', `هل تريد إعادة تشغيل جهاز البصمة ${esc(d.name)} (${esc(d.ip)}) عن بُعد؟`, async () => { const r = await window.api.restartDevice({ ip: d.ip, port: d.port }); toast(r.ok ? `تم إرسال أمر إعادة التشغيل للجهاز ${d.name}` : `تعذر الاتصال بـ ${d.ip}`, r.ok ? 'ok' : 'err'); if (r.ok) { addLog('sync', `إعادة تشغيل جهاز البصمة ${d.name}`); save(); } }, 'إعادة تشغيل'); },
+  restartDevice: el => {
+    const d = db.devices.find(x => x.id === el.dataset.id); if (!d) return;
+    modal('إعادة تشغيل الجهاز', `هل تريد إعادة تشغيل جهاز البصمة ${esc(d.name)} عن بُعد عبر ADMS؟`, async () => {
+      const r = d.sn && window.api.admsReboot ? await window.api.admsReboot(d.sn) : await window.api.restartDevice({ ip: d.ip, port: d.port });
+      toast(r.ok ? `تم إرسال أمر إعادة التشغيل للجهاز ${d.name}` : `تعذر إرسال أمر إعادة التشغيل`, r.ok ? 'ok' : 'err');
+      if (r.ok) { addLog('sync', `إعادة تشغيل جهاز البصمة ${d.name}`); save(); }
+    }, 'إعادة تشغيل');
+  },
+  admsPushToDevices: async () => {
+    const r = await window.api.admsPushToDevices({});
+    if (!r.ok) return toast('لا توجد أجهزة متصلة بسيرفر ADMS حالياً', 'err');
+    ui.admsTransfer = { active: true, mode: 'push', total: r.queued || 1, remaining: r.queued || 0, startedAt: Date.now() };
+    ui.admsSt = await window.api.admsStatus();
+    toast(`بدأت المزامنة إلى ${r.count} جهاز عبر ADMS (${r.queued} أمر)`, 'ok');
+    addLog('sync', `ADMS: مزامنة البيانات للأجهزة (${r.count} جهاز، ${r.queued} أمر)`);
+    save(); render();
+  },
+  admsPullFromDevices: async () => {
+    const r = await window.api.admsPullFromDevices({});
+    if (!r.ok) return toast('لا توجد أجهزة متصلة بسيرفر ADMS حالياً', 'err');
+    ui.admsTransfer = { active: true, mode: 'pull', total: r.queued || 1, remaining: r.queued || 0, startedAt: Date.now() };
+    ui.admsSt = await window.api.admsStatus();
+    toast(`تم طلب سحب الطلاب والصور والبصمات من ${r.count} جهاز عبر ADMS`, 'ok');
+    addLog('sync', `ADMS: طلب سحب الطلاب والصور والبصمات من ${r.count} جهاز`);
+    save(); render();
+  },
+  admsCancelCmd: async el => {
+    const r = await window.api.admsCancelCmd(el.dataset.cid);
+    if (r && r.ok) { toast('تم إيقاف الأمر', 'ok'); ui.admsSt = await window.api.admsStatus(); render(); }
+  },
+  admsCancelAll: async () => {
+    const r = await window.api.admsCancelAll({});
+    ui.admsTransfer.active = false;
+    ui.admsSt = await window.api.admsStatus();
+    toast(`تم إيقاف ${r.cancelled || 0} أمر معلق`, 'ok');
+    render();
+  },
+  refreshNetInfo: async () => {
+    ui.netInfo = null; render();
+    ui.netInfo = await window.api.netGetInfo();
+    render();
+  },
+  setStaticIp: async () => {
+    const ni = ui.netInfo; if (!ni || !ni.ok) return;
+    modal('تثبيت عنوان IP ثابت', `سيتم تثبيت العنوان <b dir="ltr">${esc(ni.ip)}</b> على محول الشبكة <b>${esc(ni.adapter)}</b> (سيطلب ويندوز موافقة المسؤول). هل تريد المتابعة؟`, async () => {
+      const r = await window.api.netSetStaticIp(ni);
+      toast(r.ok ? `تم تثبيت عنوان IP (${ni.ip}) بنجاح` : (r.error || 'تعذر التثبيت'), r.ok ? 'ok' : 'err');
+      ui.netInfo = await window.api.netGetInfo();
+      render();
+    }, 'نعم، ثبّت IP');
+  },
+  setDhcpIp: async () => {
+    const ni = ui.netInfo; if (!ni || !ni.ok) return;
+    const r = await window.api.netSetDhcp({ adapter: ni.adapter });
+    toast(r.ok ? 'تم إرجاع إعدادات الشبكة إلى تلقائي (DHCP)' : (r.error || 'تعذر التغيير'), r.ok ? 'ok' : 'err');
+    ui.netInfo = await window.api.netGetInfo();
+    render();
+  },
+  activateApp: () => {
+    const inp = $('#actInp'), err = $('#actErr');
+    const code = inp ? inp.value.trim() : '';
+    const days = parseActivationCode(code);
+    if (!days) {
+      if (err) err.textContent = 'رمز التنشيط غير صحيح';
+      if (inp) { inp.focus(); inp.select(); }
+      return;
+    }
+    const now = Date.now();
+    db.settings.license = { activatedAt: now, expiresAt: now + days * 86400000, lastCode: code.toUpperCase(), lastWarnDate: '' };
+    addLog('sys', `تم تنشيط التطبيق لمدة ${days} يوم`);
+    save(); render();
+    toast(`تم تنشيط HawazinTime بنجاح لمدة ${days} يوم`, 'ok');
+  },
+  extendLicense: () => {
+    const inp = $('#aboutLicInp');
+    const code = inp ? inp.value.trim() : '';
+    const days = parseActivationCode(code);
+    if (!days) return toast('رمز التنشيط غير صحيح', 'err');
+    const cur = db.settings.license && db.settings.license.expiresAt ? db.settings.license.expiresAt : 0;
+    const base = Math.max(Date.now(), cur);
+    db.settings.license = { activatedAt: (db.settings.license && db.settings.license.activatedAt) || Date.now(), expiresAt: base + days * 86400000, lastCode: code.toUpperCase(), lastWarnDate: '' };
+    addLog('sys', `تمت إضافة ${days} يوم لصلاحية التنشيط`);
+    save(); render();
+    toast(`تمت إضافة ${days} يوم بنجاح`, 'ok');
+  },
+  clearDeptSel: () => { ui.deptSel.clear(); updateDeptBulkBar(); },
+  bulkDelDept: () => {
+    const ids = [...ui.deptSel];
+    if (!ids.length) return;
+    if (ids.length >= db.departments.length) return toast('يجب أن يبقى قسم واحد على الأقل', 'err');
+    modal('حذف الأقسام المحددة', `سيتم حذف ${ids.length} قسم ونقل طلابها إلى أول قسم متبقٍّ. هل أنت متأكد؟`, () => {
+      const idSet = new Set(ids);
+      db.departments = db.departments.filter(d => !idSet.has(d.id));
+      const fallback = db.departments[0] ? db.departments[0].id : '';
+      db.students.forEach(s => { if (idSet.has(s.dept)) s.dept = fallback; });
+      ui.deptSel.clear();
+      save(); render();
+      toast(`تم حذف ${ids.length} قسم`, 'ok');
+    }, 'نعم، احذف');
+  },
   syncDevicesTime: async el => {
     el.disabled = true; toast('جاري ضبط وقت أجهزة البصمة...', 'ok');
     const r = await window.api.syncDevicesTime({ devices: db.devices.map(d => ({ ip: d.ip, port: d.port })) });
@@ -967,7 +1284,7 @@ const A = {
   },
   pullUsers: () => syncAll(true),
   toggleAbsence: () => { db.settings.absenceEnabled = db.settings.absenceEnabled === false; save(); render(); toast(db.settings.absenceEnabled ? 'تم تفعيل احتساب الغياب' : 'تم تعطيل الغياب بالكامل', 'ok'); },
-  clearSel: () => { ui.sel.clear(); render(); },
+  clearSel: () => { ui.sel.clear(); updateBulkBar(); },
   bulkDept: () => modal('تغيير قسم ' + ui.sel.size + ' طالب', `<div class="fld"><label>القسم الجديد</label><select name="dept">${deptOptions('')}</select></div>`, v => { db.students.forEach(s => { if (ui.sel.has(String(s.id))) s.dept = v.dept; }); save(); ui.sel.clear(); render(); toast('تم تغيير القسم', 'ok'); }),
   bulkShift: () => modal('تغيير وردية ' + ui.sel.size + ' طالب', `<div class="fld"><label>الوردية الجديدة</label><select name="shift"><option value="">الافتراضية</option>${db.shifts.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></div>`, v => { db.students.forEach(s => { if (ui.sel.has(String(s.id))) s.shift = v.shift; }); save(); ui.sel.clear(); render(); toast('تم تغيير الوردية', 'ok'); }),
   bulkDel: () => modal('حذف الطلاب المحددين', 'سيتم حذف ' + ui.sel.size + ' طالب من البرنامج ومن أجهزة البصمة المتصلة. هل أنت متأكد؟', () => { const ids = [...ui.sel]; db.students = db.students.filter(s => !ui.sel.has(String(s.id))); ui.sel.clear(); save(); render(); deleteUsersBg(ids); }, 'نعم، احذف'),
@@ -1117,8 +1434,10 @@ const A = {
     s.nameEnc = $('[data-set=enc]').value;
     const lockOn = !!$('[data-set=lockOn]').checked;
     const lockPass = ($('[data-set=lockPass]').value || '').trim();
+    const lockAutoOn = !!$('[data-set=lockAutoOn]').checked;
+    const lockAutoMin = Math.max(1, Math.min(1440, +($('[data-set=lockAutoMin]').value) || 30));
     if (lockOn && !lockPass) { toast('أدخل كلمة مرور لتفعيل قفل التطبيق', 'err'); return; }
-    s.appLock = { enabled: lockOn, password: lockPass };
+    s.appLock = { enabled: lockOn, password: lockPass, autoLockEnabled: lockAutoOn, autoLockMin: lockAutoMin };
     addLog('edit', 'تم تحديث إعدادات التطبيق');
     save(); setupAuto(); toast('تم حفظ الإعدادات', 'ok'); render();
   },
@@ -1268,7 +1587,27 @@ function demoData() {
     for (const id of ids) { const r = Math.random(); if (r < 0.1) continue; const mins = r < 0.35 ? Math.floor(Math.random() * 40) + 5 : -Math.floor(Math.random() * 25) - 1; const t = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m + mins, Math.floor(Math.random() * 60)).getTime(); if (t > Date.now()) continue; const k = id + '|' + t; if (!keys.has(k)) { keys.add(k); db.punches.push([id, t, dev]); } } }
 }
 
+function updateBulkBar() {
+  const bar = $('#bulkBar');
+  if (bar) {
+    bar.innerHTML = ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير الوردية</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : '';
+  }
+  const sa = $('[data-selall]');
+  if (sa) sa.checked = ui.filt.length > 0 && ui.filt.every(i => ui.sel.has(i));
+  document.querySelectorAll('[data-sel]').forEach(cb => { cb.checked = ui.sel.has(cb.dataset.sel); });
+}
+function updateDeptBulkBar() {
+  const bar = $('#deptBulkBar');
+  if (bar) {
+    bar.innerHTML = ui.deptSel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.deptSel.size} قسم</b><button class="btn sm danger" data-act="bulkDelDept">حذف المحدد</button><button class="btn sm ghost" data-act="clearDeptSel">إلغاء التحديد</button></div>` : '';
+  }
+  const sa = $('[data-dselall]');
+  if (sa) sa.checked = ui.deptFilt.length > 0 && ui.deptFilt.every(i => ui.deptSel.has(i));
+  document.querySelectorAll('[data-dsel]').forEach(cb => { cb.checked = ui.deptSel.has(cb.dataset.dsel); });
+}
+
 document.addEventListener('keydown', e => {
+  if ($('#activationScreen') && e.key === 'Enter') { e.preventDefault(); A.activateApp(); return; }
   if (ui.locked && e.key === 'Enter') { e.preventDefault(); A.unlockApp(); return; }
   if (ui.liveMode && e.key === 'Escape') { e.preventDefault(); A.closeLive(); return; }
   if (ui.page === 'students' && e.ctrlKey && e.altKey && (e.code === 'KeyH' || (e.key && e.key.toLowerCase() === 'h'))) {
@@ -1282,13 +1621,21 @@ document.addEventListener('click', e => {
   const tb = e.target.closest('[data-tab]'); if (tb) return go(TABS[tb.dataset.tab].pages[0][0]);
   const a = e.target.closest('[data-act]'); if (a && A[a.dataset.act]) A[a.dataset.act](a);
 });
-function onField(e) { const k = e.target.dataset && e.target.dataset.f; if (!k) return; ui.f[k] = e.target.value; ui.limit = 200; render(); }
-document.addEventListener('input', e => { if (e.target.type === 'text' || e.target.tagName === 'INPUT' && !e.target.type) onField(e); });
+let filterDebT = null;
+function onField(e, debounce = false) {
+  const k = e.target.dataset && e.target.dataset.f; if (!k) return;
+  ui.f[k] = e.target.value; ui.limit = 80;
+  if (debounce) { clearTimeout(filterDebT); filterDebT = setTimeout(() => render(), 180); }
+  else render();
+}
+document.addEventListener('input', e => { if (e.target.type === 'text' || (e.target.tagName === 'INPUT' && !e.target.type)) onField(e, true); });
 document.addEventListener('change', e => {
   const t = e.target;
-  if (t.dataset && t.dataset.sel !== undefined) { t.checked ? ui.sel.add(t.dataset.sel) : ui.sel.delete(t.dataset.sel); return render(); }
-  if (t.hasAttribute && t.hasAttribute('data-selall')) { ui.filt.forEach(i => t.checked ? ui.sel.add(i) : ui.sel.delete(i)); return render(); }
-  onField(e);
+  if (t.dataset && t.dataset.sel !== undefined) { t.checked ? ui.sel.add(t.dataset.sel) : ui.sel.delete(t.dataset.sel); return updateBulkBar(); }
+  if (t.hasAttribute && t.hasAttribute('data-selall')) { ui.filt.forEach(i => t.checked ? ui.sel.add(i) : ui.sel.delete(i)); return updateBulkBar(); }
+  if (t.dataset && t.dataset.dsel !== undefined) { t.checked ? ui.deptSel.add(t.dataset.dsel) : ui.deptSel.delete(t.dataset.dsel); return updateDeptBulkBar(); }
+  if (t.hasAttribute && t.hasAttribute('data-dselall')) { ui.deptFilt.forEach(i => t.checked ? ui.deptSel.add(i) : ui.deptSel.delete(i)); return updateDeptBulkBar(); }
+  onField(e, false);
 });
 
 // ---------- تفاعل الإحصائيات (Tooltip + Donut) ----------
@@ -1556,9 +1903,34 @@ document.addEventListener('dragend', () => {
   db = await window.api.load();
   if (!db) { db = seed(); save(); }
   db.settings = Object.assign({ weekend: [5, 6], holidays: [], defaultShift: db.shifts[0].id, minGap: 20, autoSyncSec: 60, absenceEnabled: true }, db.settings);
-  if (window.api.setRealtime) {
-    setTimeout(() => window.api.setRealtime({ enabled: true, devices: db.devices.map(d => ({ id: d.id, ip: d.ip, port: d.port })) }), 4500);
+  if (window.api.onAdmsProgress) {
+    window.api.onAdmsProgress(st => {
+      ui.admsSt = st;
+      if (ui.admsTransfer.active && (!st.totalPending && !st.pullActive)) {
+        ui.admsTransfer.active = false;
+      }
+      if (ui.page === 'devices' || ui.page === 'adms' || ui.page === 'students') render();
+    });
   }
+  if (window.api.onLockOnClose) {
+    window.api.onLockOnClose(() => {
+      if (db && db.settings && db.settings.appLock && db.settings.appLock.enabled && db.settings.appLock.password) {
+        ui.locked = true; ui.liveMode = false; renderOverlays();
+      }
+    });
+  }
+  let lastActivityTs = Date.now();
+  const markActive = () => { lastActivityTs = Date.now(); };
+  ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'].forEach(ev => window.addEventListener(ev, markActive, { passive: true }));
+  setInterval(() => {
+    if (!db || !db.settings || !db.settings.appLock) return;
+    const lk = db.settings.appLock;
+    if (!lk.enabled || !lk.password || lk.autoLockEnabled === false || ui.locked) return;
+    const min = Math.max(1, Number(lk.autoLockMin) || 30);
+    if (Date.now() - lastActivityTs >= min * 60000) {
+      ui.locked = true; ui.liveMode = false; renderOverlays();
+    }
+  }, 20000);
   if (db.settings.appLock && db.settings.appLock.enabled && db.settings.appLock.password) ui.locked = true;
   getTg();
   db.shifts.forEach(x => { if (!x.lateFrom) { const m = L.toMin(x.start) + (x.grace || 0); x.lateFrom = L.pad(Math.floor(m / 60)) + ':' + L.pad(m % 60); x.prep = '05:00'; x.lateTo = '09:00'; } });
@@ -1591,7 +1963,6 @@ document.addEventListener('dragend', () => {
   }
   playSplash(3650, false);
   if (window.api.onReplaySplash) window.api.onReplaySplash(() => playSplash(3650, true));
-  setTimeout(() => syncAll(false), 3900);
   setTimeout(async () => {
     try {
       const r = await window.api.checkUpdate();

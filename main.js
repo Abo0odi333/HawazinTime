@@ -111,6 +111,7 @@ function writeDbFile(db) {
   fs.writeFileSync(tmp, JSON.stringify(db));
   if (fs.existsSync(dbFile)) fs.copyFileSync(dbFile, dbFile + '.bak');
   fs.renameSync(tmp, dbFile);
+  if (typeof broadcastShareDbChanged === 'function') broadcastShareDbChanged();
 }
 
 const SHARE_HTTP_PORT = 47821;
@@ -1767,8 +1768,82 @@ const shareState = {
   hostId: crypto.randomBytes(6).toString('hex'),
   requests: new Map(), // clientId -> { clientId, clientName, ip, status, pin, token, createdAt }
   peers: new Map(),    // hostId -> { hostId, hostName, ip, port, lastSeen }
+  sseClients: new Map(), // res -> { token, clientId }
+  rev: 1,
+  clientReq: null,
+  clientReconnT: null,
   bcastTimer: null
 };
+
+function broadcastShareDbChanged() {
+  shareState.rev++;
+  const msg = `data: ${JSON.stringify({ type: 'db', rev: shareState.rev })}\n\n`;
+  for (const res of [...shareState.sseClients.keys()]) {
+    try { res.write(msg); } catch { shareState.sseClients.delete(res); }
+  }
+}
+
+function stopClientSyncStream() {
+  if (shareState.clientReconnT) { clearTimeout(shareState.clientReconnT); shareState.clientReconnT = null; }
+  if (shareState.clientReq) { try { shareState.clientReq.destroy(); } catch {} shareState.clientReq = null; }
+}
+
+function startClientSyncStream() {
+  stopClientSyncStream();
+  const c = readConnectCfg();
+  if (!c.enabled || !c.hostIp || !c.token) return;
+  const url = `http://${c.hostIp}:${c.hostPort || SHARE_HTTP_PORT}/share/events?token=${encodeURIComponent(c.token)}`;
+  try {
+    const req = http.get(url, res => {
+      if (res.statusCode === 401) {
+        c.token = '';
+        writeConnectCfg(c);
+        if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:revoked');
+        stopClientSyncStream();
+        return;
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        shareState.clientReconnT = setTimeout(startClientSyncStream, 2000);
+        return;
+      }
+      let buf = '';
+      res.on('data', chunk => {
+        buf += chunk.toString('utf8');
+        const parts = buf.split('\n\n');
+        buf = parts.pop() || '';
+        for (const part of parts) {
+          const line = part.split('\n').find(l => l.startsWith('data:'));
+          if (!line) continue;
+          try {
+            const ev = JSON.parse(line.slice(5).trim());
+            if (ev.type === 'revoked') {
+              c.token = '';
+              writeConnectCfg(c);
+              if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:revoked');
+              stopClientSyncStream();
+              return;
+            }
+            if (ev.type === 'db' && mainWin && !mainWin.isDestroyed()) {
+              mainWin.webContents.send('db:reload');
+            }
+          } catch {}
+        }
+      });
+      res.on('end', () => {
+        const cur = readConnectCfg();
+        if (cur.enabled && cur.token) shareState.clientReconnT = setTimeout(startClientSyncStream, 2000);
+      });
+    });
+    req.on('error', () => {
+      const cur = readConnectCfg();
+      if (cur.enabled && cur.token) shareState.clientReconnT = setTimeout(startClientSyncStream, 2500);
+    });
+    shareState.clientReq = req;
+  } catch {
+    shareState.clientReconnT = setTimeout(startClientSyncStream, 2500);
+  }
+}
 
 function notifyShareUpdate() {
   if (mainWin && !mainWin.isDestroyed()) {
@@ -1832,6 +1907,18 @@ function startShareServer() {
             return sendJson(200, { status: 'none' });
           }
           return sendJson(200, { status: r.status, hostName: os.hostname(), token: r.status === 'approved' ? r.token : undefined });
+        }
+
+        if (p === '/share/events' && req.method === 'GET') {
+          const token = u.searchParams.get('token') || req.headers['x-share-token'] || '';
+          const db = readDbFile();
+          const client = token && db && db.settings && Array.isArray(db.settings.sharedClients) && db.settings.sharedClients.find(x => x.token === token);
+          if (!client) return sendJson(401, { ok: false, error: 'Unauthorized' });
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' });
+          res.write(`data: ${JSON.stringify({ type: 'hello', rev: shareState.rev })}\n\n`);
+          shareState.sseClients.set(res, { token, clientId: client.clientId });
+          req.on('close', () => shareState.sseClients.delete(res));
+          return;
         }
 
         if (p === '/share/db' && req.method === 'GET') {
@@ -1950,6 +2037,9 @@ function startShareServer() {
 }
 
 function stopShareServer() {
+  stopClientSyncStream();
+  for (const res of [...shareState.sseClients.keys()]) { try { res.end(); } catch {} }
+  shareState.sseClients.clear();
   if (shareState.bcastTimer) { clearInterval(shareState.bcastTimer); shareState.bcastTimer = null; }
   if (shareState.httpSrv) { try { shareState.httpSrv.close(); } catch {} shareState.httpSrv = null; }
   if (shareState.udpSock) { try { shareState.udpSock.close(); } catch {} shareState.udpSock = null; }
@@ -1977,6 +2067,12 @@ ipcMain.handle('share:revokeClient', (_e, { clientId }) => {
     if (target) appendActivityLog(db, 'sys', `مشاركة الصلاحية: تم إلغاء صلاحية الجهاز «${target.clientName}»`);
     writeDbFile(db);
   }
+  for (const [res, meta] of [...shareState.sseClients.entries()]) {
+    if (meta.clientId === String(clientId || '')) {
+      try { res.write(`data: ${JSON.stringify({ type: 'revoked' })}\n\n`); res.end(); } catch {}
+      shareState.sseClients.delete(res);
+    }
+  }
   shareState.requests.delete(String(clientId || ''));
   notifyShareUpdate();
   return { ok: true };
@@ -1984,7 +2080,7 @@ ipcMain.handle('share:revokeClient', (_e, { clientId }) => {
 ipcMain.handle('share:setConnectMode', (_e, { enabled }) => {
   const c = readConnectCfg();
   c.enabled = !!enabled;
-  if (!c.enabled) { c.token = ''; c.hostIp = ''; c.hostName = ''; }
+  if (!c.enabled) { c.token = ''; c.hostIp = ''; c.hostName = ''; stopClientSyncStream(); }
   writeConnectCfg(c);
   notifyShareUpdate();
   return c;
@@ -2038,6 +2134,7 @@ ipcMain.handle('share:verifyPin', async (_e, { pin }) => {
     c.token = data.token;
     c.hostName = data.hostName || c.hostName;
     writeConnectCfg(c);
+    startClientSyncStream();
     return { ok: true, connectMode: c };
   } catch {
     return { ok: false, error: 'تعذر التحقق من الرمز' };
@@ -2050,6 +2147,7 @@ app.whenReady().then(() => {
   setInterval(runDailyAutoBackup, 6 * 3600 * 1000);
   startAdmsServer();
   startShareServer();
+  startClientSyncStream();
   setInterval(checkAdmsHeartbeat, 20000);
   startTelegramBot();
   setInterval(checkDailyAutoReport, 30000);

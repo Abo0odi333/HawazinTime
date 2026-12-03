@@ -1956,11 +1956,20 @@ function notifyShareUpdate() {
   }
 }
 
+function getShareAuthCfg(db) {
+  const s = (db && db.settings && db.settings.shareAuth) || {};
+  return {
+    passwordOnly: !!s.passwordOnly,
+    password: (s.password !== undefined && String(s.password).trim()) ? String(s.password).trim() : 'HA20ZN30'
+  };
+}
+
 function getShareStatusPayload() {
   const db = readDbFile();
   const now = Date.now();
   const c = readConnectCfg();
   const clients = (db && db.settings && Array.isArray(db.settings.sharedClients)) ? db.settings.sharedClients : [];
+  const auth = getShareAuthCfg(db);
   const peers = [];
   for (const [hid, p] of shareState.peers.entries()) {
     if (now - p.lastSeen > 15000) { shareState.peers.delete(hid); continue; }
@@ -1975,6 +1984,7 @@ function getShareStatusPayload() {
     ips: getLocalIps(),
     port: SHARE_HTTP_PORT,
     connectMode: c,
+    auth,
     peers,
     requests,
     clients: clients.map(x => ({ clientId: x.clientId, clientName: x.clientName, ip: x.ip, approvedAt: x.approvedAt }))
@@ -2061,6 +2071,12 @@ function startShareServer() {
                 const cid = String(body.clientId || '').trim();
                 const cname = String(body.clientName || 'جهاز').trim();
                 if (!cid) return sendJson(400, { ok: false });
+                const curDb = readDbFile();
+                const auth = getShareAuthCfg(curDb);
+                if (auth.passwordOnly) {
+                  shareState.requests.set(cid, { clientId: cid, clientName: cname, ip: reqIp, status: 'password_required', pin: '', token: '', createdAt: Date.now() });
+                  return sendJson(200, { ok: true, status: 'password_required', hostName: os.hostname() });
+                }
                 const entry = { clientId: cid, clientName: cname, ip: reqIp, status: 'pending', pin: '', token: '', createdAt: Date.now() };
                 shareState.requests.set(cid, entry);
                 notifyShareUpdate();
@@ -2069,21 +2085,27 @@ function startShareServer() {
               }
               if (p === '/share/verify') {
                 const cid = String(body.clientId || '').trim();
-                const pin = String(body.pin || '').trim();
+                const pin = String(body.pin || body.password || '').trim();
                 const r = shareState.requests.get(cid);
-                if (!r || r.status !== 'pin_ready' || !r.pin || r.pin !== pin) {
-                  return sendJson(400, { ok: false, error: 'الرمز غير صحيح' });
+                const db = readDbFile();
+                const auth = getShareAuthCfg(db);
+                if (auth.passwordOnly) {
+                  if (!pin || pin !== auth.password) return sendJson(400, { ok: false, error: 'كلمة المرور غير صحيحة' });
+                } else {
+                  if (!r || r.status !== 'pin_ready' || !r.pin || r.pin !== pin) {
+                    return sendJson(400, { ok: false, error: 'الرمز غير صحيح' });
+                  }
                 }
                 const token = crypto.randomBytes(24).toString('hex');
-                r.status = 'approved';
-                r.token = token;
-                const db = readDbFile();
+                const cname = (r && r.clientName) || String(body.clientName || 'جهاز');
+                const cip = (r && r.ip) || reqIp;
+                if (r) { r.status = 'approved'; r.token = token; }
                 if (db) {
                   if (!db.settings) db.settings = {};
                   if (!Array.isArray(db.settings.sharedClients)) db.settings.sharedClients = [];
                   db.settings.sharedClients = db.settings.sharedClients.filter(x => x.clientId !== cid);
-                  db.settings.sharedClients.push({ clientId: cid, clientName: r.clientName, ip: r.ip, token, approvedAt: Date.now() });
-                  appendActivityLog(db, 'sys', `مشاركة الصلاحية: تم ربط الجهاز «${r.clientName}» (${r.ip})`);
+                  db.settings.sharedClients.push({ clientId: cid, clientName: cname, ip: cip, token, approvedAt: Date.now() });
+                  appendActivityLog(db, 'sys', `مشاركة الصلاحية: تم ربط الجهاز «${cname}» (${cip})`);
                   writeDbFile(db);
                   if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
                 }
@@ -2383,7 +2405,7 @@ ipcMain.handle('share:requestConnect', async (_e, { ip, port }) => {
     if (!res.ok || !data.ok) return { ok: false, error: 'تعذر إرسال الطلب للجهاز الرئيسي' };
     c.enabled = true; c.hostIp = ip; c.hostPort = hostPort; c.hostName = data.hostName || ip; c.token = '';
     writeConnectCfg(c);
-    return { ok: true, status: 'pending', hostName: c.hostName, clientId: c.clientId };
+    return { ok: true, status: data.status || 'pending', hostName: c.hostName, clientId: c.clientId };
   } catch {
     return { ok: false, error: 'تعذر الاتصال بالجهاز الرئيسي، تأكد من أنه على نفس الشبكة' };
   }
@@ -2413,7 +2435,7 @@ ipcMain.handle('share:verifyPin', async (_e, { pin }) => {
     const res = await fetch(`http://${c.hostIp}:${c.hostPort || SHARE_HTTP_PORT}/share/verify`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clientId: c.clientId, pin: String(pin || '').trim() })
+      body: JSON.stringify({ clientId: c.clientId, clientName: os.hostname(), pin: String(pin || '').trim() })
     });
     const data = await res.json();
     if (!res.ok || !data.ok) return { ok: false, error: data.error || 'الرمز غير صحيح' };

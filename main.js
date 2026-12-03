@@ -9,7 +9,7 @@ const Logic = require('./renderer/logic.js');
 
 const GITHUB_REPO = 'Abo0odi333/HawazinTime';
 const DEFAULT_TG = {
-  enabled: true,
+  enabled: false,
   password: 'HA20ZN30',
   token: '',
   whitelist: [],
@@ -73,6 +73,7 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false }
   });
   mainWin.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  ensureTray();
   mainWin.on('close', e => {
     if (isQuitting) return;
     const db = readDbFile();
@@ -250,12 +251,74 @@ ipcMain.handle('app:openBackupsDir', () => {
   shell.openPath(bdir);
   return bdir;
 });
-function showDesktopNotif(title, body) {
+ipcMain.handle('backups:list', () => {
+  try {
+    const bdir = path.join(dataDir, 'backups');
+    fs.mkdirSync(bdir, { recursive: true });
+    const files = fs.readdirSync(bdir).filter(f => /\.json$/i.test(f));
+    const list = files.map(name => {
+      const full = path.join(bdir, name);
+      const st = fs.statSync(full);
+      let students = 0, punches = 0;
+      try {
+        const j = JSON.parse(fs.readFileSync(full, 'utf8'));
+        students = Array.isArray(j.students) ? j.students.length : 0;
+        punches = Array.isArray(j.punches) ? j.punches.length : 0;
+      } catch {}
+      return { name, size: st.size, mtime: st.mtimeMs, students, punches };
+    }).sort((a, b) => b.mtime - a.mtime);
+    return { ok: true, dir: bdir, list };
+  } catch (e) { return { ok: false, list: [], error: errText(e) }; }
+});
+
+ipcMain.handle('backups:createNow', () => {
+  try {
+    const bdir = path.join(dataDir, 'backups');
+    fs.mkdirSync(bdir, { recursive: true });
+    if (!fs.existsSync(dbFile)) return { ok: false, error: 'لا توجد بيانات للنسخ' };
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    const name = `HawazinTime-manual-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}.json`;
+    fs.copyFileSync(dbFile, path.join(bdir, name));
+    return { ok: true, name };
+  } catch (e) { return { ok: false, error: errText(e) }; }
+});
+
+ipcMain.handle('backups:restoreFile', (_e, { name }) => {
+  try {
+    const safeName = path.basename(String(name || ''));
+    const bdir = path.join(dataDir, 'backups');
+    const full = path.join(bdir, safeName);
+    if (!fs.existsSync(full)) return { ok: false, error: 'الملف غير موجود' };
+    const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+    if (!parsed || !Array.isArray(parsed.students) || !Array.isArray(parsed.devices)) {
+      return { ok: false, error: 'ملف النسخة غير صالح' };
+    }
+    // نسخة أمان تلقائية قبل الاستعادة
+    if (fs.existsSync(dbFile)) {
+      const d = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      const safety = `HawazinTime-before-restore-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}.json`;
+      try { fs.copyFileSync(dbFile, path.join(bdir, safety)); } catch {}
+    }
+    writeDbFile(parsed);
+    return { ok: true, db: parsed };
+  } catch (e) { return { ok: false, error: errText(e) }; }
+});
+
+function showDesktopNotif(title, body, page) {
   try {
     const db = readDbFile();
     if (db && db.settings && db.settings.desktopNotif === false) return false;
     if (!Notification.isSupported()) return false;
-    new Notification({ title: title || 'HawazinTime', body: body || '', icon: path.join(__dirname, 'assets', 'icon.png') }).show();
+    const n = new Notification({ title: title || 'HawazinTime', body: body || '', icon: path.join(__dirname, 'assets', 'icon.png') });
+    n.on('click', () => {
+      showMainWindow();
+      if (page && mainWin && !mainWin.isDestroyed()) {
+        try { mainWin.webContents.send('app:navigate', page); } catch {}
+      }
+    });
+    n.show();
     return true;
   } catch { return false; }
 }
@@ -265,7 +328,7 @@ function appendActivityLog(db, type, text) {
   db.logs.unshift({ ts: Date.now(), type: type || 'sys', text: String(text || '') });
   if (db.logs.length > 250) db.logs.length = 250;
 }
-ipcMain.handle('app:notify', (_e, { title, body }) => showDesktopNotif(title, body));
+ipcMain.handle('app:notify', (_e, { title, body, page }) => showDesktopNotif(title, body, page));
 ipcMain.handle('app:getAutoLaunch', () => {
   try { return !!app.getLoginItemSettings().openAtLogin; } catch { return false; }
 });
@@ -834,6 +897,93 @@ ipcMain.handle('update:check', async () => {
   }
 });
 
+function spawnSteamUpdateDialog() {
+  try {
+    const { spawn } = require('child_process');
+    const ps = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$f = New-Object System.Windows.Forms.Form
+$f.Text = 'HawazinTime'
+$f.Size = New-Object System.Drawing.Size(420, 145)
+$f.StartPosition = 'CenterScreen'
+$f.FormBorderStyle = 'FixedDialog'
+$f.MaximizeBox = $false
+$f.MinimizeBox = $false
+$f.TopMost = $true
+$f.BackColor = [System.Drawing.Color]::White
+$l1 = New-Object System.Windows.Forms.Label
+$l1.Text = 'Updating HawazinTime...'
+$l1.Location = New-Object System.Drawing.Point(18, 16)
+$l1.AutoSize = $true
+$l1.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+$pb = New-Object System.Windows.Forms.ProgressBar
+$pb.Location = New-Object System.Drawing.Point(18, 44)
+$pb.Size = New-Object System.Drawing.Size(368, 22)
+$pb.Style = 'Marquee'
+$pb.MarqueeAnimationSpeed = 25
+$l2 = New-Object System.Windows.Forms.Label
+$l2.Text = 'Extracting package...'
+$l2.Location = New-Object System.Drawing.Point(18, 76)
+$l2.AutoSize = $true
+$l2.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+$l2.ForeColor = [System.Drawing.Color]::DimGray
+$f.Controls.AddRange(@($l1, $pb, $l2))
+$t = New-Object System.Windows.Forms.Timer
+$t.Interval = 600
+$script:ticks = 0
+$t.Add_Tick({
+  $script:ticks++
+  if ($script:ticks -gt 6 -and (Get-Process -Name 'HawazinTime' -ErrorAction SilentlyContinue)) { $f.Close() }
+  if ($script:ticks -gt 60) { $f.Close() }
+})
+$t.Start()
+[void]$f.ShowDialog()
+`;
+    const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', ps], { detached: true, stdio: 'ignore' });
+    child.unref();
+  } catch {}
+}
+
+ipcMain.handle('update:downloadOnly', async (e, { downloadUrl, version }) => {
+  if (!downloadUrl) return { ok: false, error: 'رابط التحميل غير متوفر' };
+  try {
+    const tmpExe = path.join(os.tmpdir(), `HawazinTime-Setup-${String(version || 'latest').replace(/[^0-9a-zA-Z.-]/g, '')}.exe`);
+    if (fs.existsSync(tmpExe) && fs.statSync(tmpExe).size > 1000000) {
+      return { ok: true, filePath: tmpExe, version };
+    }
+    const res = await fetch(downloadUrl, { headers: { 'User-Agent': 'HawazinTime-Updater' } });
+    if (!res.ok || !res.body) return { ok: false, error: `تعذر تحميل التحديث (${res.status})` };
+    const total = Number(res.headers.get('content-length') || 0);
+    const out = fs.createWriteStream(tmpExe);
+    const reader = res.body.getReader();
+    let downloaded = 0, lastPct = -1;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      out.write(Buffer.from(value));
+      downloaded += value.length;
+      const pct = total ? Math.min(100, Math.round((downloaded / total) * 100)) : 0;
+      if (pct !== lastPct) { lastPct = pct; e.sender.send('update:progress', { pct, downloaded, total }); }
+    }
+    await new Promise((resolve, reject) => { out.end(); out.on('close', resolve); out.on('error', reject); });
+    showDesktopNotif('تحديث جاهز — HawazinTime', `تم تحميل الإصدار v${version || ''} — اضغط هنا لإعادة التشغيل والتثبيت`, 'updates');
+    return { ok: true, filePath: tmpExe, version };
+  } catch (err) {
+    return { ok: false, error: errText(err) };
+  }
+});
+
+ipcMain.handle('update:applyDownloaded', async (_e, { filePath }) => {
+  if (!filePath || !fs.existsSync(filePath)) return { ok: false, error: 'ملف التحديث غير موجود' };
+  spawnSteamUpdateDialog();
+  const openErr = await shell.openPath(filePath);
+  if (openErr) return { ok: false, error: openErr };
+  isQuitting = true;
+  setTimeout(() => app.quit(), 800);
+  return { ok: true, restarting: true };
+});
+
 ipcMain.handle('update:install', async (e, { downloadUrl }) => {
   if (!downloadUrl) return { ok: false, error: 'رابط التحميل غير متوفر' };
   try {
@@ -855,6 +1005,7 @@ ipcMain.handle('update:install', async (e, { downloadUrl }) => {
     }
     await new Promise((resolve, reject) => { out.end(); out.on('close', resolve); out.on('error', reject); });
     if (isSetup) {
+      spawnSteamUpdateDialog();
       const openErr = await shell.openPath(tmpExe);
       if (openErr) return { ok: false, error: openErr };
       isQuitting = true;
@@ -1122,7 +1273,7 @@ async function handleTgUpdate(token, upd) {
       db.settings.telegram.whitelist.push({ id: chatId, name: fullName, username: from.username || '', addedAt: Date.now() });
       appendActivityLog(db, 'tg', `تيليجرام: انضمام ${fullName} إلى القائمة البيضاء`);
       writeDbFile(db);
-      showDesktopNotif('بوت التيليجرام — HawazinTime', `انضم ${fullName} إلى القائمة البيضاء`);
+      showDesktopNotif('بوت التيليجرام — HawazinTime', `انضم ${fullName} إلى القائمة البيضاء`, 'telegram');
       if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
       await tgCall(token, 'sendMessage', { chat_id: chatId, text: '✅ تم وضعك في القائمة البيضاء بنجاح!\n\nالأوامر المتاحة:\n• «الحضور» — ملفات تقارير اليوم\n• «ملخص» — ملخص سريع بالأرقام\n• «تقرير شهري» — ملف Excel الشهري\n• «طالب الاسم» — البحث عن حالة طالب' });
     } else if (tgState.awaitingPass.has(chatId)) {
@@ -1475,7 +1626,7 @@ function startAdmsServer() {
             appendActivityLog(curDb, 'sync', `ADMS: عودة اتصال جهاز البصمة ${nm} (${sn})`);
             writeDbFile(curDb);
             if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
-            showDesktopNotif('عودة اتصال جهاز البصمة', `عاد اتصال الجهاز ${nm} (${sn})`);
+            showDesktopNotif('عودة اتصال جهاز البصمة', `عاد اتصال الجهاز ${nm} (${sn})`, 'devices');
             const tg = getTgConfig(curDb);
             if (tg.enabled && tg.token && tg.whitelist.length) {
               for (const wu of tg.whitelist) tgCall(tg.token, 'sendMessage', { chat_id: wu.id, text: `✅ عاد اتصال جهاز البصمة «${nm}» (SN: ${sn})` }).catch(() => {});
@@ -1724,31 +1875,55 @@ function prefixToMask(prefix) {
 }
 
 ipcMain.handle('net:getInfo', () => new Promise(resolve => {
+  // 1) قراءة فورية ومضمونة من os.networkInterfaces()
+  let fallback = null;
+  const nets = os.networkInterfaces();
+  for (const [adapter, list] of Object.entries(nets)) {
+    for (const n of (list || [])) {
+      if (n.family === 'IPv4' && !n.internal && !n.address.startsWith('169.254.')) {
+        fallback = { adapter, ip: n.address, mask: n.netmask || '255.255.255.0', gateway: '', dns: '8.8.8.8', dhcp: '' };
+        if (/wi-?fi|ethernet|wlan|eth/i.test(adapter)) break;
+      }
+    }
+    if (fallback && /wi-?fi|ethernet|wlan|eth/i.test(fallback.adapter)) break;
+  }
   const { execFile } = require('child_process');
-  const ps = `$cfg = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq 'Up' } | Select-Object -First 1;
-if (-not $cfg) { $cfg = Get-NetIPConfiguration | Where-Object { $_.IPv4Address -ne $null } | Select-Object -First 1 };
-if (-not $cfg) { '{}' } else {
-  $ip = $cfg.IPv4Address | Select-Object -First 1;
-  $gw = ($cfg.IPv4DefaultGateway | Select-Object -First 1).NextHop;
-  $dns = ($cfg.DNSServer | Where-Object { $_.AddressFamily -eq 2 } | Select-Object -First 1).ServerAddresses | Select-Object -First 1;
-  $iface = Get-NetIPInterface -InterfaceIndex $cfg.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue;
-  [PSCustomObject]@{
-    adapter = $cfg.InterfaceAlias;
-    ip = if ($ip) { $ip.IPAddress } else { '' };
-    prefix = if ($ip) { [int]$ip.PrefixLength } else { 24 };
-    gateway = if ($gw) { $gw } else { '' };
-    dns = if ($dns) { $dns } else { '8.8.8.8' };
-    dhcp = if ($iface) { [string]$iface.Dhcp } else { '' }
-  } | ConvertTo-Json -Compress
-}`;
-  execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], { timeout: 8000 }, (err, stdout) => {
-    if (err || !stdout) return resolve({ ok: false, error: 'تعذر قراءة إعدادات الشبكة' });
+  const ps = `try {
+  $cfg = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq 'Up' } | Select-Object -First 1
+  if (-not $cfg) { $cfg = Get-NetIPConfiguration | Where-Object { $_.IPv4Address -ne $null } | Select-Object -First 1 }
+  if ($cfg) {
+    $ip = $cfg.IPv4Address | Select-Object -First 1
+    $gw = ($cfg.IPv4DefaultGateway | Select-Object -First 1).NextHop
+    $dns = ($cfg.DNSServer | Where-Object { $_.AddressFamily -eq 2 } | Select-Object -First 1).ServerAddresses | Select-Object -First 1
+    $iface = Get-NetIPInterface -InterfaceIndex $cfg.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
+    [PSCustomObject]@{
+      adapter = [string]$cfg.InterfaceAlias
+      ip = if ($ip) { [string]$ip.IPAddress } else { '' }
+      prefix = if ($ip) { [int]$ip.PrefixLength } else { 24 }
+      gateway = if ($gw) { [string]$gw } else { '' }
+      dns = if ($dns) { [string]$dns } else { '8.8.8.8' }
+      dhcp = if ($iface) { [string]$iface.Dhcp } else { '' }
+    } | ConvertTo-Json -Compress
+  }
+} catch {}`;
+  execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], { timeout: 7000 }, (err, stdout) => {
     try {
-      const data = JSON.parse(stdout.trim());
-      if (!data || !data.ip) return resolve({ ok: false, error: 'لا يوجد اتصال شبكة نشط' });
-      data.mask = prefixToMask(data.prefix);
-      resolve({ ok: true, ...data });
-    } catch { resolve({ ok: false, error: 'تعذر تحليل بيانات الشبكة' }); }
+      const txt = String(stdout || '').trim();
+      if (txt && txt.startsWith('{')) {
+        const data = JSON.parse(txt);
+        if (data && data.ip) {
+          data.mask = prefixToMask(data.prefix);
+          return resolve({ ok: true, ...data });
+        }
+      }
+    } catch {}
+    if (fallback) {
+      // استنتاج البوابة الافتراضية تلقائياً (.1) كاحتياط
+      const parts = fallback.ip.split('.');
+      if (parts.length === 4) fallback.gateway = `${parts[0]}.${parts[1]}.${parts[2]}.1`;
+      return resolve({ ok: true, ...fallback });
+    }
+    resolve({ ok: false, error: 'لا يوجد اتصال شبكة نشط' });
   });
 }));
 
@@ -1820,7 +1995,7 @@ function checkAdmsHeartbeat() {
         if (dev) { dev.status = 'offline'; dirty = true; }
         appendActivityLog(db, 'sync', `تنبيه: انقطع اتصال جهاز البصمة ${nm} (${sn})`);
         dirty = true;
-        showDesktopNotif('انقطاع جهاز بصمة — HawazinTime', `انقطع اتصال الجهاز ${nm} (${sn}) عن السيرفر`);
+        showDesktopNotif('انقطاع جهاز بصمة — HawazinTime', `انقطع اتصال الجهاز ${nm} (${sn}) عن السيرفر`, 'devices');
         if (tg.enabled && tg.token && tg.whitelist.length) {
           for (const wu of tg.whitelist) {
             tgCall(tg.token, 'sendMessage', { chat_id: wu.id, text: `⚠️ تنبيه: انقطع اتصال جهاز البصمة «${nm}» (SN: ${sn}) عن السيرفر!` }).catch(() => {});
@@ -2080,7 +2255,7 @@ function startShareServer() {
                 const entry = { clientId: cid, clientName: cname, ip: reqIp, status: 'pending', pin: '', token: '', createdAt: Date.now() };
                 shareState.requests.set(cid, entry);
                 notifyShareUpdate();
-                showDesktopNotif('طلب مشاركة صلاحية — HawazinTime', `الجهاز «${cname}» (${reqIp}) يطلب الاتصال بلوحة النظام`);
+                showDesktopNotif('طلب مشاركة صلاحية — HawazinTime', `الجهاز «${cname}» (${reqIp}) يطلب الاتصال بلوحة النظام`, 'share');
                 return sendJson(200, { ok: true, status: 'pending', hostName: os.hostname() });
               }
               if (p === '/share/verify') {
@@ -2215,11 +2390,15 @@ function startShareServer() {
                   }
                   delete body._explicitWipe;
                   body.settings = body.settings || {};
-                  // الحفاظ على إعدادات المضيف الخاصة (الترخيص، المتصلون، المظهر، واللغة)
+                  // الحفاظ على إعدادات المضيف الخاصة (الترخيص، المتصلون، المظهر، اللغة، اللوحة، الشريط، القفل، وتنسيق الوقت)
                   if (cur.settings && cur.settings.license) body.settings.license = cur.settings.license;
                   if (cur.settings && cur.settings.sharedClients) body.settings.sharedClients = cur.settings.sharedClients;
                   if (cur.settings && cur.settings.theme) body.settings.theme = cur.settings.theme;
                   if (cur.settings && cur.settings.lang !== undefined) body.settings.lang = cur.settings.lang;
+                  if (cur.settings && cur.settings.dashLayout) body.settings.dashLayout = cur.settings.dashLayout;
+                  if (cur.settings && cur.settings.homeSide) body.settings.homeSide = cur.settings.homeSide;
+                  if (cur.settings && cur.settings.appLock) body.settings.appLock = cur.settings.appLock;
+                  if (cur.settings && cur.settings.timeFormat) body.settings.timeFormat = cur.settings.timeFormat;
                   writeDbFile(body);
                   if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
                 }
@@ -2377,17 +2556,31 @@ ipcMain.handle('share:recheckHost', async () => {
   const c = readConnectCfg();
   if (!c.hostIp) return { ok: false, error: 'لا يوجد جهاز رئيسي محدد' };
   const port = c.hostPort || SHARE_HTTP_PORT;
+  const cVer = app.getVersion();
   try {
+    let hVer = '';
     const res = await fetch(`http://${c.hostIp}:${port}/share/info`);
-    if (!res.ok) return { ok: false, error: 'تعذر الوصول للجهاز الرئيسي' };
-    const info = await res.json();
-    const hVer = info.hostVersion || '';
-    const cVer = app.getVersion();
+    if (res.ok) {
+      const info = await res.json().catch(() => ({}));
+      hVer = info.hostVersion || '';
+    }
+    if (!hVer && c.token) {
+      const dbRes = await fetch(`http://${c.hostIp}:${port}/share/db`, {
+        headers: { 'x-share-token': c.token, 'x-app-version': cVer }
+      });
+      if (dbRes.status === 426) {
+        const j = await dbRes.json().catch(() => ({}));
+        hVer = j.hostVersion || '';
+      } else if (dbRes.ok) {
+        startClientSyncStream();
+        return { ok: true, match: true, hostVersion: cVer, clientVersion: cVer };
+      }
+    }
     if (hVer && hVer === cVer) {
       startClientSyncStream();
       return { ok: true, match: true, hostVersion: hVer, clientVersion: cVer };
     }
-    return { ok: true, match: false, hostVersion: hVer, clientVersion: cVer };
+    return { ok: true, match: false, hostVersion: hVer || 'إصدار أقدم', clientVersion: cVer };
   } catch {
     return { ok: false, error: 'الجهاز الرئيسي غير متصل حالياً' };
   }

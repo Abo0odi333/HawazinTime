@@ -21,14 +21,23 @@ const DEFAULT_TG = {
 let mainWin = null, tray = null, isQuitting = false;
 
 function showMainWindow() {
-  if (!mainWin) return;
+  if (!mainWin || mainWin.isDestroyed()) {
+    createWindow();
+    return;
+  }
   const wasHidden = !mainWin.isVisible();
   if (mainWin.isMinimized()) mainWin.restore();
   if (wasHidden) {
     try { mainWin.webContents.send('app:replaySplash'); } catch {}
   }
   mainWin.show();
-  mainWin.focus();
+  try {
+    mainWin.setAlwaysOnTop(true);
+    mainWin.moveTop();
+    app.focus({ steal: true });
+    mainWin.focus();
+    setTimeout(() => { try { if (mainWin && !mainWin.isDestroyed()) mainWin.setAlwaysOnTop(false); } catch {} }, 150);
+  } catch { mainWin.focus(); }
 }
 
 const gotLock = app.requestSingleInstanceLock();
@@ -900,47 +909,44 @@ ipcMain.handle('update:check', async () => {
 function spawnSteamUpdateDialog() {
   try {
     const { spawn } = require('child_process');
-    const ps = `
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-$f = New-Object System.Windows.Forms.Form
-$f.Text = 'HawazinTime'
-$f.Size = New-Object System.Drawing.Size(420, 145)
-$f.StartPosition = 'CenterScreen'
-$f.FormBorderStyle = 'FixedDialog'
-$f.MaximizeBox = $false
-$f.MinimizeBox = $false
-$f.TopMost = $true
-$f.BackColor = [System.Drawing.Color]::White
-$l1 = New-Object System.Windows.Forms.Label
-$l1.Text = 'Updating HawazinTime...'
-$l1.Location = New-Object System.Drawing.Point(18, 16)
-$l1.AutoSize = $true
-$l1.Font = New-Object System.Drawing.Font('Segoe UI', 10)
-$pb = New-Object System.Windows.Forms.ProgressBar
-$pb.Location = New-Object System.Drawing.Point(18, 44)
-$pb.Size = New-Object System.Drawing.Size(368, 22)
-$pb.Style = 'Marquee'
-$pb.MarqueeAnimationSpeed = 25
-$l2 = New-Object System.Windows.Forms.Label
-$l2.Text = 'Extracting package...'
-$l2.Location = New-Object System.Drawing.Point(18, 76)
-$l2.AutoSize = $true
-$l2.Font = New-Object System.Drawing.Font('Segoe UI', 9)
-$l2.ForeColor = [System.Drawing.Color]::DimGray
-$f.Controls.AddRange(@($l1, $pb, $l2))
-$t = New-Object System.Windows.Forms.Timer
-$t.Interval = 600
-$script:ticks = 0
-$t.Add_Tick({
-  $script:ticks++
-  if ($script:ticks -gt 6 -and (Get-Process -Name 'HawazinTime' -ErrorAction SilentlyContinue)) { $f.Close() }
-  if ($script:ticks -gt 60) { $f.Close() }
-})
-$t.Start()
-[void]$f.ShowDialog()
-`;
-    const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', ps], { detached: true, stdio: 'ignore' });
+    const ps = [
+      'Add-Type -AssemblyName System.Windows.Forms',
+      'Add-Type -AssemblyName System.Drawing',
+      '$f = New-Object System.Windows.Forms.Form',
+      '$f.Text = "HawazinTime"',
+      '$f.Size = New-Object System.Drawing.Size(420, 145)',
+      '$f.StartPosition = "CenterScreen"',
+      '$f.FormBorderStyle = "FixedDialog"',
+      '$f.MaximizeBox = $false',
+      '$f.MinimizeBox = $false',
+      '$f.TopMost = $true',
+      '$f.BackColor = [System.Drawing.Color]::White',
+      '$l1 = New-Object System.Windows.Forms.Label',
+      '$l1.Text = "Updating HawazinTime..."',
+      '$l1.Location = New-Object System.Drawing.Point(18, 16)',
+      '$l1.AutoSize = $true',
+      '$l1.Font = New-Object System.Drawing.Font("Segoe UI", 10)',
+      '$pb = New-Object System.Windows.Forms.ProgressBar',
+      '$pb.Location = New-Object System.Drawing.Point(18, 44)',
+      '$pb.Size = New-Object System.Drawing.Size(368, 22)',
+      '$pb.Style = "Marquee"',
+      '$pb.MarqueeAnimationSpeed = 25',
+      '$l2 = New-Object System.Windows.Forms.Label',
+      '$l2.Text = "Extracting package..."',
+      '$l2.Location = New-Object System.Drawing.Point(18, 76)',
+      '$l2.AutoSize = $true',
+      '$l2.Font = New-Object System.Drawing.Font("Segoe UI", 9)',
+      '$l2.ForeColor = [System.Drawing.Color]::DimGray',
+      '$f.Controls.AddRange(@($l1, $pb, $l2))',
+      '$t = New-Object System.Windows.Forms.Timer',
+      '$t.Interval = 600',
+      '$script:ticks = 0',
+      '$t.Add_Tick({ $script:ticks++; if ($script:ticks -gt 6 -and (Get-Process -Name "HawazinTime" -ErrorAction SilentlyContinue)) { $f.Close() }; if ($script:ticks -gt 80) { $f.Close() } })',
+      '$t.Start()',
+      '[void]$f.ShowDialog()'
+    ].join('\r\n');
+    const enc = Buffer.from(ps, 'utf16le').toString('base64');
+    const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc], { detached: true, stdio: 'ignore' });
     child.unref();
   } catch {}
 }

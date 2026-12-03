@@ -80,6 +80,7 @@ function createWindow() {
     if (toTray) {
       e.preventDefault();
       ensureTray();
+      try { mainWin.webContents.send('app:lockOnClose'); } catch {}
       mainWin.hide();
     }
   });
@@ -371,71 +372,31 @@ function encodeUserData72({ uid, role = 0, password = '', name = '', cardno = 0,
   return buf;
 }
 
-// رفع / تحديث الطلاب على أجهزة البصمة (مزامنة ثنائية الاتجاه: ADMS + TCP 4370)
-ipcMain.handle('device:pushUsers', async (_e, { devices, users }) => {
+// رفع أو تحديث طلاب على أجهزة البصمة عبر سيرفر ADMS
+ipcMain.handle('device:pushUsers', async (_e, { users }) => {
+  let queued = 0;
   for (const st of (users || [])) {
     const id = String(st.id);
     const nm = String(st.name || id).replace(/[\t\r\n]/g, ' ');
-    queueAdmsAll(`DATA UPDATE USERINFO PIN=${id}\tName=${nm}\tPri=0\tPasswd=\tCard=${st.card || ''}\tGrp=1\tTZ=0000000100000000`);
+    queued += queueAdmsAll(`DATA UPDATE USERINFO PIN=${id}\tName=${nm}\tPri=0\tPasswd=\tCard=${st.card || ''}\tGrp=1\tTZ=0000000100000000`);
+    if (st.photo && st.photo.includes(',')) {
+      const b64 = st.photo.split(',')[1];
+      const sz = Buffer.from(b64, 'base64').length;
+      queued += queueAdmsAll(`DATA UPDATE USERPIC PIN=${id}\tFileName=${id}.jpg\tSize=${sz}\tContent=${b64}`);
+    }
   }
-  const CMD_USER_WRQ = 8, CMD_REFRESHDATA = 1013;
-  let okCount = 0, failCount = 0;
-  for (const dev of (devices || [])) {
-    let zk;
-    try {
-      zk = await connect(dev.ip, dev.port);
-      const cur = await withTimeout(zk.getUsers(), 45000, 'timeout');
-      const byId = new Map();
-      let maxUid = 0;
-      for (const u of (cur.data || [])) {
-        byId.set(String(u.userId), u);
-        if (u.uid > maxUid) maxUid = u.uid;
-      }
-      for (const st of (users || [])) {
-        const id = String(st.id);
-        const ex = byId.get(id);
-        const uid = ex ? ex.uid : ++maxUid;
-        const pkt = encodeUserData72({
-          uid,
-          role: ex ? (ex.role || 0) : 0,
-          password: ex ? (ex.password || '') : '',
-          name: st.name || id,
-          cardno: ex ? (ex.cardno || 0) : (st.card || 0),
-          userId: id
-        });
-        await withTimeout(zk.executeCmd(CMD_USER_WRQ, pkt), 10000, 'push user timeout');
-      }
-      try { await withTimeout(zk.executeCmd(CMD_REFRESHDATA, ''), 8000, 'refresh'); } catch {}
-      okCount++;
-    } catch { failCount++; }
-    finally { try { if (zk) await zk.disconnect(); } catch {} }
-  }
-  return { ok: okCount > 0, okCount, failCount };
+  const db = readDbFile();
+  const sns = new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))]);
+  return { ok: sns.size > 0, okCount: sns.size, failCount: 0, queued };
 });
 
-// حذف طلاب من أجهزة البصمة (ADMS + TCP 4370)
-ipcMain.handle('device:deleteUsers', async (_e, { devices, userIds }) => {
-  for (const id of (userIds || [])) queueAdmsAll(`DATA DELETE USERINFO PIN=${String(id)}`);
-  const CMD_DELETE_USER = 18, CMD_REFRESHDATA = 1013;
-  const idSet = new Set((userIds || []).map(String));
-  let okCount = 0, failCount = 0;
-  for (const dev of (devices || [])) {
-    let zk;
-    try {
-      zk = await connect(dev.ip, dev.port);
-      const cur = await withTimeout(zk.getUsers(), 45000, 'timeout');
-      for (const u of (cur.data || [])) {
-        if (!idSet.has(String(u.userId))) continue;
-        const b = Buffer.alloc(2);
-        b.writeUInt16LE(u.uid & 0xffff, 0);
-        await withTimeout(zk.executeCmd(CMD_DELETE_USER, b), 10000, 'del user timeout');
-      }
-      try { await withTimeout(zk.executeCmd(CMD_REFRESHDATA, ''), 8000, 'refresh'); } catch {}
-      okCount++;
-    } catch { failCount++; }
-    finally { try { if (zk) await zk.disconnect(); } catch {} }
-  }
-  return { ok: okCount > 0, okCount, failCount };
+// حذف طلاب من أجهزة البصمة عبر سيرفر ADMS
+ipcMain.handle('device:deleteUsers', async (_e, { userIds }) => {
+  let queued = 0;
+  for (const id of (userIds || [])) queued += queueAdmsAll(`DATA DELETE USERINFO PIN=${String(id)}`);
+  const db = readDbFile();
+  const sns = new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))]);
+  return { ok: sns.size > 0, okCount: sns.size, failCount: 0, queued };
 });
 
 // استخراج قوالب البصمات الخام مع أرقام المستخدمين لنسخها بين الأجهزة
@@ -1156,7 +1117,12 @@ ipcMain.handle('tg:restart', async () => { await startTelegramBot(); return { ru
 ipcMain.handle('tg:status', () => ({ running: tgState.running, botUsername: tgState.botUsername, error: tgState.error }));
 
 // ---------- سيرفر ADMS (ZKTeco iClock Push) المدمج للمزامنة التلقائية الشاملة ----------
-const admsState = { server: null, running: false, port: 80, error: '', connectedSns: new Set(), syncedSns: new Set(), lastSeen: new Map(), alertedOffline: new Set(), queues: new Map(), cmdSeq: 1 };
+const admsState = {
+  server: null, running: false, port: 80, error: '',
+  connectedSns: new Set(), syncedSns: new Set(),
+  lastSeen: new Map(), alertedOffline: new Set(),
+  queues: new Map(), cmdLog: [], cmdSeq: 1, pullUntil: 0
+};
 
 function getLocalIps() {
   const ips = [];
@@ -1169,40 +1135,75 @@ function getLocalIps() {
   return ips.length ? ips : ['127.0.0.1'];
 }
 
+function describeAdmsCmd(cmdBody) {
+  const s = String(cmdBody || '');
+  const pinM = s.match(/PIN=([^\t\s]+)/i);
+  const pin = pinM ? pinM[1] : '';
+  if (/^DATA UPDATE USERINFO/i.test(s)) return `رفع/تحديث طالب (${pin})`;
+  if (/^DATA UPDATE USERPIC/i.test(s)) return `رفع صورة طالب (${pin})`;
+  if (/^DATA UPDATE FINGERTMP/i.test(s)) return `نسخ بصمة طالب (${pin})`;
+  if (/^DATA DELETE USERINFO/i.test(s)) return `حذف طالب (${pin})`;
+  if (/^DATA QUERY USERINFO/i.test(s)) return 'سحب قائمة الطلاب والأسماء';
+  if (/^DATA QUERY FINGERTMP/i.test(s)) return 'سحب قوالب بصمات الأصابع';
+  if (/^DATA QUERY USERPIC/i.test(s)) return 'سحب صور الطلاب';
+  if (/^DATA QUERY ATTLOG/i.test(s) || /^CHECK$/i.test(s)) return 'سحب سجلات البصمات';
+  if (/^REBOOT$/i.test(s)) return 'إعادة تشغيل الجهاز';
+  return s.slice(0, 48);
+}
+
+function notifyAdmsProgress() {
+  if (mainWin && !mainWin.isDestroyed()) {
+    try { mainWin.webContents.send('adms:progress', getAdmsStatusPayload()); } catch {}
+  }
+}
+
 function queueAdmsCmd(sn, cmdBody) {
-  if (!sn || !cmdBody) return;
+  if (!sn || !cmdBody) return null;
+  const id = admsState.cmdSeq++;
+  const entry = {
+    id, sn, cmd: `C:${id}:${cmdBody}`, label: describeAdmsCmd(cmdBody),
+    status: 'pending', createdAt: Date.now(), sentAt: 0, doneAt: 0
+  };
   let q = admsState.queues.get(sn);
   if (!q) admsState.queues.set(sn, q = []);
-  q.push(`C:${admsState.cmdSeq++}:${cmdBody}`);
-  if (q.length > 2000) q.splice(0, q.length - 2000);
+  q.push(entry);
+  if (q.length > 3000) q.splice(0, q.length - 3000);
+  admsState.cmdLog.unshift(entry);
+  if (admsState.cmdLog.length > 300) admsState.cmdLog.length = 300;
+  return entry;
 }
 
 function queueAdmsAll(cmdBody, excludeSn) {
   const db = readDbFile();
   const sns = new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))]);
+  let queued = 0;
   for (const sn of sns) {
     if (excludeSn && sn === excludeSn) continue;
-    queueAdmsCmd(sn, cmdBody);
+    if (queueAdmsCmd(sn, cmdBody)) queued++;
   }
+  notifyAdmsProgress();
+  return queued;
 }
 
 function queueFullSyncToSn(sn, db) {
-  if (!sn || !db) return;
+  if (!sn || !db) return 0;
+  let queued = 0;
   for (const s of (db.students || [])) {
     const id = String(s.id);
     const nm = String(s.name || id).replace(/[\t\r\n]/g, ' ');
-    queueAdmsCmd(sn, `DATA UPDATE USERINFO PIN=${id}\tName=${nm}\tPri=0\tPasswd=\tCard=${s.card || ''}\tGrp=1\tTZ=0000000100000000`);
+    if (queueAdmsCmd(sn, `DATA UPDATE USERINFO PIN=${id}\tName=${nm}\tPri=0\tPasswd=\tCard=${s.card || ''}\tGrp=1\tTZ=0000000100000000`)) queued++;
     if (s.photo && s.photo.includes(',')) {
       const b64 = s.photo.split(',')[1];
       const sz = Buffer.from(b64, 'base64').length;
-      queueAdmsCmd(sn, `DATA UPDATE USERPIC PIN=${id}\tFileName=${id}.jpg\tSize=${sz}\tContent=${b64}`);
+      if (queueAdmsCmd(sn, `DATA UPDATE USERPIC PIN=${id}\tFileName=${id}.jpg\tSize=${sz}\tContent=${b64}`)) queued++;
     }
   }
   const tpls = db.fpTemplates || {};
   for (const tp of Object.values(tpls)) {
     if (!tp || !tp.id || !tp.tmp) continue;
-    queueAdmsCmd(sn, `DATA UPDATE FINGERTMP PIN=${tp.id}\tFID=${tp.fid}\tSize=${tp.size || tp.tmp.length}\tValid=1\tTMP=${tp.tmp}`);
+    if (queueAdmsCmd(sn, `DATA UPDATE FINGERTMP PIN=${tp.id}\tFID=${tp.fid}\tSize=${tp.size || tp.tmp.length}\tValid=1\tTMP=${tp.tmp}`)) queued++;
   }
+  return queued;
 }
 
 function parseKvLine(line) {
@@ -1226,7 +1227,7 @@ function touchAdmsDevice(db, sn, reqIp) {
   } else {
     dev.status = 'online';
     dev.lastSync = Date.now();
-    if (ip && ip !== '127.0.0.1' && dev.ip === '0.0.0.0') dev.ip = ip;
+    if (ip && ip !== '127.0.0.1' && (!dev.ip || dev.ip === '0.0.0.0')) dev.ip = ip;
   }
   return dev;
 }
@@ -1237,6 +1238,7 @@ function handleAdmsPostData(sn, table, rawBody, reqIp) {
   const dev = touchAdmsDevice(db, sn, reqIp);
   const lines = String(rawBody || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   let dirty = false, newPunches = 0;
+  const pullActive = Date.now() < admsState.pullUntil;
 
   if (table === 'ATTLOG') {
     const punchKeys = new Set((db.punches || []).map(p => p[0] + '|' + p[1]));
@@ -1260,12 +1262,15 @@ function handleAdmsPostData(sn, table, rawBody, reqIp) {
       dirty = true; newPunches++;
       if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('device:rtPunch', { deviceId: dev ? dev.id : sn, userId: pin, timeMs: ts });
     }
-  } else if (table === 'OPERLOG' || table === 'USER' || table === 'USERINFO' || table === 'FINGERTMP' || table === 'USERPIC') {
+    if (dev && newPunches > 0) dev.logCount = (dev.logCount || 0) + newPunches;
+  } else if (table === 'OPERLOG' || table === 'USER' || table === 'USERINFO' || table === 'FINGERTMP' || table === 'USERPIC' || table === 'BIODATA' || table === 'BIOPHOTO') {
     const byId = new Map((db.students || []).map(s => [String(s.id), s]));
     const defDept = db.departments && db.departments[0] ? db.departments[0].id : '';
     if (!db.fpTemplates) db.fpTemplates = {};
     for (const line of lines) {
       if (line.startsWith('USER ') || line.startsWith('USERINFO ')) {
+        // الطلاب والأسماء لا تتغير تلقائياً من الأجهزة إلا عند الضغط على «مزامنة من الأجهزة / سحب الطلاب»
+        if (!pullActive) continue;
         const kv = parseKvLine(line.replace(/^(USER|USERINFO)\s+/, ''));
         const pin = kv.PIN;
         if (!pin) continue;
@@ -1276,9 +1281,8 @@ function handleAdmsPostData(sn, table, rawBody, reqIp) {
           db.students.push(st); byId.set(pin, st); dirty = true;
         } else {
           st.onDevice = true;
-          if (nm && st.fromDevice && st.name !== nm) { st.name = nm; dirty = true; }
+          if (nm && (!st.name || st.name === ('طالب ' + pin))) { st.name = nm; dirty = true; }
         }
-        queueAdmsAll(`DATA UPDATE USERINFO PIN=${pin}\tName=${st.name}\tPri=0\tPasswd=\tCard=${st.card || ''}\tGrp=1\tTZ=0000000100000000`, sn);
       } else if (line.startsWith('FP ') || line.startsWith('FINGERTMP ')) {
         const kv = parseKvLine(line.replace(/^(FP|FINGERTMP)\s+/, ''));
         const pin = kv.PIN, fid = kv.FID || '0', tmp = kv.TMP || '';
@@ -1291,17 +1295,21 @@ function handleAdmsPostData(sn, table, rawBody, reqIp) {
           st.fpCount = Object.values(db.fpTemplates).filter(x => x && String(x.id) === String(pin)).length;
         }
         dirty = true;
-        // Broadcast enrolled fingerprint automatically to ALL OTHER devices!
+        // نسخ بصمة الإصبع تلقائياً لباقي الأجهزة
         queueAdmsAll(`DATA UPDATE FINGERTMP PIN=${pin}\tFID=${fid}\tSize=${kv.Size || tmp.length}\tValid=1\tTMP=${tmp}`, sn);
-      } else if (line.startsWith('USERPIC ')) {
-        const kv = parseKvLine(line.replace(/^USERPIC\s+/, ''));
-        const pin = kv.PIN, content = kv.Content || '';
+      } else if (line.startsWith('USERPIC ') || line.startsWith('BIOPHOTO ')) {
+        const kv = parseKvLine(line.replace(/^(USERPIC|BIOPHOTO)\s+/, ''));
+        const pin = kv.PIN || (kv.FileName ? kv.FileName.replace(/\.\w+$/, '') : '');
+        const content = kv.Content || '';
         if (!pin || !content) continue;
         const st = byId.get(pin);
-        if (st) { st.photo = 'data:image/jpeg;base64,' + content; dirty = true; }
-        queueAdmsAll(`DATA UPDATE USERPIC PIN=${pin}\tFileName=${pin}.jpg\tSize=${kv.Size || Buffer.from(content, 'base64').length}\tContent=${content}`, sn);
+        if (st && (pullActive || !st.photo)) {
+          st.photo = 'data:image/jpeg;base64,' + content;
+          dirty = true;
+        }
       }
     }
+    if (dev) dev.userCount = (db.students || []).length;
   }
 
   if (dirty) {
@@ -1395,19 +1403,46 @@ function startAdmsServer() {
       if (pathname === '/iclock/getrequest' && req.method === 'GET') {
         const q = admsState.queues.get(sn);
         if (q && q.length) {
-          const batch = q.splice(0, 15).join('\n') + '\n';
-          res.writeHead(200, { 'Content-Type': 'text/plain' });
-          res.end(batch);
-        } else {
-          res.writeHead(200, { 'Content-Type': 'text/plain' });
-          res.end('OK');
+          const picked = [];
+          while (q.length && picked.length < 15) {
+            const item = q.shift();
+            if (item && item.status === 'pending') {
+              item.status = 'sent';
+              item.sentAt = Date.now();
+              picked.push(item.cmd);
+            }
+          }
+          if (picked.length) {
+            notifyAdmsProgress();
+            res.writeHead(200, { 'Content-Type': 'text/plain' });
+            res.end(picked.join('\n') + '\n');
+            return;
+          }
         }
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('OK');
         return;
       }
 
       if (pathname === '/iclock/devicecmd' && req.method === 'POST') {
-        req.on('data', () => {});
+        const chunks = [];
+        req.on('data', c => chunks.push(c));
         req.on('end', () => {
+          try {
+            const body = Buffer.concat(chunks).toString('utf8');
+            const matches = body.matchAll(/ID=(\d+)/gi);
+            let updated = false;
+            for (const m of matches) {
+              const cid = Number(m[1]);
+              const entry = admsState.cmdLog.find(x => x.id === cid);
+              if (entry && entry.status !== 'cancelled') {
+                entry.status = 'done';
+                entry.doneAt = Date.now();
+                updated = true;
+              }
+            }
+            if (updated) notifyAdmsProgress();
+          } catch {}
           res.writeHead(200, { 'Content-Type': 'text/plain' });
           res.end('OK');
         });
@@ -1434,18 +1469,29 @@ function startAdmsServer() {
 
 function getAdmsStatusPayload() {
   const sns = new Set([...admsState.connectedSns, ...admsState.lastSeen.keys(), ...admsState.queues.keys()]);
-  const devices = [...sns].map(sn => ({
-    sn,
-    lastSeen: admsState.lastSeen.get(sn) || 0,
-    pending: (admsState.queues.get(sn) || []).length,
-    offline: admsState.alertedOffline.has(sn)
-  }));
+  let totalPending = 0;
+  const devices = [...sns].map(sn => {
+    const pend = (admsState.queues.get(sn) || []).filter(x => x.status === 'pending').length;
+    totalPending += pend;
+    return {
+      sn,
+      lastSeen: admsState.lastSeen.get(sn) || 0,
+      pending: pend,
+      offline: admsState.alertedOffline.has(sn)
+    };
+  });
   return {
     running: admsState.running,
     port: admsState.port,
     ips: getLocalIps(),
     connected: [...admsState.connectedSns],
     devices,
+    totalPending,
+    pullActive: Date.now() < admsState.pullUntil,
+    cmdLog: admsState.cmdLog.slice(0, 120).map(x => ({
+      id: x.id, sn: x.sn, label: x.label, status: x.status,
+      createdAt: x.createdAt, sentAt: x.sentAt, doneAt: x.doneAt
+    })),
     error: admsState.error
   };
 }
@@ -1457,9 +1503,157 @@ ipcMain.handle('adms:restart', () => {
 ipcMain.handle('adms:syncAll', () => {
   const db = readDbFile();
   const sns = new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))]);
-  for (const sn of sns) queueFullSyncToSn(sn, db);
-  return { ok: true, count: sns.size };
+  let queued = 0;
+  for (const sn of sns) queued += queueFullSyncToSn(sn, db);
+  notifyAdmsProgress();
+  return { ok: true, count: sns.size, queued };
 });
+ipcMain.handle('adms:pushToDevices', (_e, opts) => {
+  const db = readDbFile();
+  const targetSn = opts && opts.sn ? String(opts.sn) : '';
+  const sns = targetSn ? [targetSn] : [...new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))])];
+  let queued = 0;
+  for (const sn of sns) queued += queueFullSyncToSn(sn, db);
+  notifyAdmsProgress();
+  return { ok: sns.length > 0, count: sns.length, queued };
+});
+ipcMain.handle('adms:pullFromDevices', (_e, opts) => {
+  const db = readDbFile();
+  const targetSn = opts && opts.sn ? String(opts.sn) : '';
+  const sns = targetSn ? [targetSn] : [...new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))])];
+  admsState.pullUntil = Date.now() + 5 * 60 * 1000;
+  let queued = 0;
+  for (const sn of sns) {
+    if (queueAdmsCmd(sn, 'DATA QUERY USERINFO')) queued++;
+    if (queueAdmsCmd(sn, 'DATA QUERY FINGERTMP')) queued++;
+    if (queueAdmsCmd(sn, 'DATA QUERY USERPIC')) queued++;
+    if (queueAdmsCmd(sn, 'CHECK')) queued++;
+  }
+  notifyAdmsProgress();
+  return { ok: sns.length > 0, count: sns.length, queued };
+});
+ipcMain.handle('adms:cancelCmd', (_e, { id }) => {
+  const cid = Number(id);
+  const entry = admsState.cmdLog.find(x => x.id === cid);
+  if (entry && entry.status === 'pending') {
+    entry.status = 'cancelled';
+    const q = admsState.queues.get(entry.sn);
+    if (q) {
+      const idx = q.findIndex(x => x.id === cid);
+      if (idx >= 0) q.splice(idx, 1);
+    }
+    notifyAdmsProgress();
+    return { ok: true };
+  }
+  return { ok: false };
+});
+ipcMain.handle('adms:cancelAll', (_e, opts) => {
+  const targetSn = opts && opts.sn ? String(opts.sn) : '';
+  let cancelled = 0;
+  for (const [sn, q] of admsState.queues.entries()) {
+    if (targetSn && sn !== targetSn) continue;
+    for (const item of q) {
+      if (item.status === 'pending') { item.status = 'cancelled'; cancelled++; }
+    }
+    q.length = 0;
+  }
+  notifyAdmsProgress();
+  return { ok: true, cancelled };
+});
+ipcMain.handle('adms:reboot', (_e, { sn }) => {
+  if (!sn) return { ok: false };
+  queueAdmsCmd(String(sn), 'REBOOT');
+  notifyAdmsProgress();
+  return { ok: true };
+});
+
+// ---------- تثبيت عنوان IP ثابت للكمبيوتر (Windows) ----------
+function prefixToMask(prefix) {
+  const p = Math.max(0, Math.min(32, Number(prefix) || 24));
+  const mask = p === 0 ? 0 : (~0 << (32 - p)) >>> 0;
+  return [(mask >>> 24) & 255, (mask >>> 16) & 255, (mask >>> 8) & 255, mask & 255].join('.');
+}
+
+ipcMain.handle('net:getInfo', () => new Promise(resolve => {
+  const { execFile } = require('child_process');
+  const ps = `$cfg = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq 'Up' } | Select-Object -First 1;
+if (-not $cfg) { $cfg = Get-NetIPConfiguration | Where-Object { $_.IPv4Address -ne $null } | Select-Object -First 1 };
+if (-not $cfg) { '{}' } else {
+  $ip = $cfg.IPv4Address | Select-Object -First 1;
+  $gw = ($cfg.IPv4DefaultGateway | Select-Object -First 1).NextHop;
+  $dns = ($cfg.DNSServer | Where-Object { $_.AddressFamily -eq 2 } | Select-Object -First 1).ServerAddresses | Select-Object -First 1;
+  $iface = Get-NetIPInterface -InterfaceIndex $cfg.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue;
+  [PSCustomObject]@{
+    adapter = $cfg.InterfaceAlias;
+    ip = if ($ip) { $ip.IPAddress } else { '' };
+    prefix = if ($ip) { [int]$ip.PrefixLength } else { 24 };
+    gateway = if ($gw) { $gw } else { '' };
+    dns = if ($dns) { $dns } else { '8.8.8.8' };
+    dhcp = if ($iface) { [string]$iface.Dhcp } else { '' }
+  } | ConvertTo-Json -Compress
+}`;
+  execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], { timeout: 8000 }, (err, stdout) => {
+    if (err || !stdout) return resolve({ ok: false, error: 'تعذر قراءة إعدادات الشبكة' });
+    try {
+      const data = JSON.parse(stdout.trim());
+      if (!data || !data.ip) return resolve({ ok: false, error: 'لا يوجد اتصال شبكة نشط' });
+      data.mask = prefixToMask(data.prefix);
+      resolve({ ok: true, ...data });
+    } catch { resolve({ ok: false, error: 'تعذر تحليل بيانات الشبكة' }); }
+  });
+}));
+
+ipcMain.handle('net:setStaticIp', (_e, { adapter, ip, mask, gateway, dns }) => new Promise(resolve => {
+  if (!adapter || !ip || !mask) return resolve({ ok: false, error: 'بيانات الشبكة غير مكتملة' });
+  const { execFile } = require('child_process');
+  const safe = s => String(s || '').replace(/["'`$;|&]/g, '');
+  const ad = safe(adapter), i = safe(ip), m = safe(mask), g = safe(gateway), d = safe(dns || '8.8.8.8');
+  const cmds = [
+    `netsh interface ip set address name="${ad}" static ${i} ${m}${g ? ' ' + g : ''}`,
+    `netsh interface ip set dns name="${ad}" static ${d}`
+  ].join(' ; ');
+  const ps = `Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command','${cmds.replace(/'/g, "''")}'`;
+  execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], { timeout: 30000 }, err => {
+    if (err) return resolve({ ok: false, error: 'تم إلغاء طلب صلاحيات المسؤول أو تعذر التثبيت' });
+    resolve({ ok: true });
+  });
+}));
+
+ipcMain.handle('net:setDhcp', (_e, { adapter }) => new Promise(resolve => {
+  if (!adapter) return resolve({ ok: false, error: 'اسم المحول غير معروف' });
+  const { execFile } = require('child_process');
+  const ad = String(adapter || '').replace(/["'`$;|&]/g, '');
+  const cmds = `netsh interface ip set address name="${ad}" dhcp ; netsh interface ip set dns name="${ad}" dhcp`;
+  const ps = `Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command','${cmds.replace(/'/g, "''")}'`;
+  execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], { timeout: 30000 }, err => {
+    if (err) return resolve({ ok: false, error: 'تم إلغاء طلب صلاحيات المسؤول' });
+    resolve({ ok: true });
+  });
+}));
+
+// ---------- تنبيه انتهاء التنشيط قبل 3 أيام عبر التيليجرام ----------
+async function checkLicenseExpiryAlert() {
+  try {
+    const db = readDbFile();
+    if (!db || !db.settings || !db.settings.license || !db.settings.license.expiresAt) return;
+    const lic = db.settings.license;
+    const daysLeft = Math.ceil((lic.expiresAt - Date.now()) / 86400000);
+    const today = todayKeyLocal();
+    if (daysLeft <= 3 && lic.lastWarnDate !== today) {
+      const tg = getTgConfig(db);
+      if (tg.enabled && tg.token && tg.whitelist.length) {
+        const msg = daysLeft <= 0
+          ? '⛔ تنبيه: انتهت صلاحية تنشيط برنامج HawazinTime! يرجى إدخال رمز تنشيط جديد من صفحة «حول».'
+          : `⚠️ تنبيه: تبقى ${daysLeft} ${daysLeft === 1 ? 'يوم' : 'أيام'} على انتهاء تنشيط برنامج HawazinTime! يرجى تجديد الرمز من صفحة «حول».`;
+        for (const wu of tg.whitelist) {
+          await tgCall(tg.token, 'sendMessage', { chat_id: wu.id, text: msg }).catch(() => {});
+        }
+        lic.lastWarnDate = today;
+        writeDbFile(db);
+      }
+    }
+  } catch {}
+}
 
 function checkAdmsHeartbeat() {
   try {
@@ -1500,6 +1694,8 @@ app.whenReady().then(() => {
   setInterval(checkAdmsHeartbeat, 20000);
   startTelegramBot();
   setInterval(checkDailyAutoReport, 30000);
+  setTimeout(checkLicenseExpiryAlert, 12000);
+  setInterval(checkLicenseExpiryAlert, 6 * 3600 * 1000);
 });
 app.on('before-quit', () => { isQuitting = true; stopTelegramBot(); stopRealtimeAll(); stopAdmsServer(); });
 app.on('window-all-closed', () => { if (isQuitting) app.quit(); });

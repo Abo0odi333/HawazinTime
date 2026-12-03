@@ -1,24 +1,9 @@
-!ifndef BUILD_UNINSTALLER
-  !macro customFinishPage
-    Function StartAppNow
-      ${if} ${isUpdated}
-        StrCpy $1 "--updated"
-      ${else}
-        StrCpy $1 ""
-      ${endif}
-      ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$1"
-    FunctionEnd
+!macro customInit
+  IfFileExists "$INSTDIR\HawazinTime.exe" 0 +2
+    SetSilent silent
+!macroend
 
-    Function FinishPagePre
-      ${if} ${isUpdated}
-        Call StartAppNow
-        Abort
-      ${endif}
-    FunctionEnd
-
-    !define MUI_PAGE_CUSTOMFUNCTION_PRE FinishPagePre
-    !define MUI_FINISHPAGE_RUN
-    !define MUI_FINISHPAGE_RUN_FUNCTION "StartAppNow"
-    !insertmacro MUI_PAGE_FINISH
-  !macroend
-!endif
+!macro customInstall
+  IfSilent 0 +2
+    Exec '"$INSTDIR\HawazinTime.exe"'
+!macroend

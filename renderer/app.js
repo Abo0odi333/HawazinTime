@@ -644,8 +644,8 @@ PAGES.students = () => {
   const shown = list.slice(0, ui.limit);
   return head('الطلاب', `إجمالي الطلاب: ${db.students.length} (المطابق: ${total})`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="importStudentsModal">استيراد Excel</button><button class="btn ghost" data-act="admsPushToDevices">رفع الطلاب للأجهزة</button><button class="btn ghost" data-act="admsPullFromDevices">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
     admsTransferBanner() +
-    `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sgr">${gradeOptions(gr)}</select><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select><select data-f="ssort">${sortOptions(sort, true, true)}</select><div id="bulkBar" style="display:contents">${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير الوردية</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div></div>
-    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الوردية' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], shown.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td><div style="display:flex;align-items:center;gap:10px">${avHtml(s, s.name, true)}<span>${esc(s.name)}</span></div></td><td>${esc(deptMap.get(s.dept) || '-')}</td><td>${esc(shiftMap.get(s.shift) || defShiftName)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
+    `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sgr">${gradeOptions(gr)}</select><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select><select data-f="ssort">${sortOptions(sort, true, true)}</select><div id="bulkBar" style="display:contents">${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div></div>
+    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'وقت التحضير' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], shown.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td><div style="display:flex;align-items:center;gap:10px">${avHtml(s, s.name, true)}<span>${esc(s.name)}</span></div></td><td>${esc(deptMap.get(s.dept) || '-')}</td><td>${esc(shiftMap.get(s.shift) || defShiftName)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
 };
 
 PAGES.departments = () => {
@@ -665,9 +665,9 @@ PAGES.departments = () => {
 PAGES.shifts = () => {
   const ab = db.settings.absenceEnabled !== false;
   const s = db.settings;
-  return head('وقت التحضير والتأخير', 'حدد وقت بدء التحضير، ووقت بداية التأخير، وانتهائه، وأيام الإجازة', `<button class="btn" data-act="addShift">+ إضافة وردية</button>`) +
+  return head('وقت التحضير والتأخير', 'حدد وقت بدء التحضير، ووقت بداية التأخير، وانتهائه، وأيام الإجازة', `<button class="btn" data-act="addShift">+ إضافة وقت تحضير</button>`) +
   `<div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px"><div><b>احتساب الغياب</b><div class="note" style="margin:2px 0 0">${ab ? 'مفعّل: من لم يبصم قبل انتهاء وقت التأخير يُحسب غائباً.' : 'معطّل بالكامل: لا يظهر الغياب في أي شاشة أو تقرير أو ملف Excel، ومن بصم بعد انتهاء التأخير يُحسب متأخراً.'}</div></div><label class="switch"><input type="checkbox" data-act="toggleAbsence" ${ab ? 'checked' : ''}><span></span></label></div>
-  <div class="card">${table([{ h: 'اسم الوردية' }, { h: 'بدء التحضير', n: 1 }, { h: 'بداية التأخير', n: 1 }, { h: 'انتهاء التأخير', n: 1 }, { h: '' }], db.shifts.map(sh => `<tr><td><b>${esc(sh.name)}</b>${sh.id === db.settings.defaultShift ? '<span class="tag">الافتراضية</span>' : ''}</td><td class="num" dir="ltr">${fmtHmStr(sh.prep)}</td><td class="num" dir="ltr">${fmtHmStr(sh.lateFrom)}</td><td class="num" dir="ltr">${fmtHmStr(sh.lateTo)}</td><td>${sh.id !== db.settings.defaultShift ? `<button class="btn sm ghost" data-act="defShift" data-id="${sh.id}">جعلها افتراضية</button> ` : ''}<button class="btn sm ghost" data-act="editShift" data-id="${sh.id}">تعديل</button>${db.shifts.length > 1 ? `<button class="btn sm danger" data-act="delShift" data-id="${sh.id}">حذف</button>` : ''}</td></tr>`))}</div>
+  <div class="card">${table([{ h: 'اسم وقت التحضير' }, { h: 'بدء التحضير', n: 1 }, { h: 'بداية التأخير', n: 1 }, { h: 'انتهاء التأخير', n: 1 }, { h: '' }], db.shifts.map(sh => `<tr><td><b>${esc(sh.name)}</b>${sh.id === db.settings.defaultShift ? '<span class="tag">الافتراضية</span>' : ''}</td><td class="num" dir="ltr">${fmtHmStr(sh.prep)}</td><td class="num" dir="ltr">${fmtHmStr(sh.lateFrom)}</td><td class="num" dir="ltr">${fmtHmStr(sh.lateTo)}</td><td>${sh.id !== db.settings.defaultShift ? `<button class="btn sm ghost" data-act="defShift" data-id="${sh.id}">جعلها افتراضية</button> ` : ''}<button class="btn sm ghost" data-act="editShift" data-id="${sh.id}">تعديل</button>${db.shifts.length > 1 ? `<button class="btn sm danger" data-act="delShift" data-id="${sh.id}">حذف</button>` : ''}</td></tr>`))}</div>
   <div class="card pad" style="margin-top:16px;display:grid;gap:14px">
     <div class="fld"><label><b>أيام الإجازة الأسبوعية</b></label><div class="chk">${DAYS.map((d, i) => `<label><input type="checkbox" data-attset="wk" value="${i}" ${s.weekend.includes(i) ? 'checked' : ''}>${d}</label>`).join('')}</div></div>
     <div class="fld"><label><b>الإجازات الرسمية</b> (تاريخ في كل سطر بصيغة 2026-12-25)</label><textarea data-attset="hol" rows="3">${esc(s.holidays.join('\n'))}</textarea></div>
@@ -1214,15 +1214,20 @@ function render() {
   if (ui.page === 'share' && window.api.shareStatus) {
     window.api.shareStatus().then(st => { if (JSON.stringify(ui.shareSt) !== JSON.stringify(st)) { ui.shareSt = st; render(); } });
   }
-  const topEnd = $('.top-end');
-  if (topEnd) {
+  const topBar = $('.top');
+  if (topBar) {
     let sb = $('#topSearchBtn');
     if (!sb) {
       sb = document.createElement('button');
       sb.id = 'topSearchBtn'; sb.className = 'top-search-btn'; sb.dataset.act = 'openQuickSearch';
-      sb.textContent = 'بحث سريع (Ctrl+K)';
-      topEnd.prepend(sb);
+      sb.innerHTML = `<span>بحث...</span><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`;
+      const brand = topBar.querySelector('.brand');
+      if (brand && brand.nextSibling) topBar.insertBefore(sb, brand.nextSibling);
+      else topBar.prepend(sb);
     }
+  }
+  const topEnd = $('.top-end');
+  if (topEnd) {
     const cm = ui.shareSt && ui.shareSt.connectMode;
     let hp = $('#hostPill');
     if (cm && cm.enabled && cm.token) {
@@ -1828,7 +1833,7 @@ const A = {
   toggleAbsence: () => { db.settings.absenceEnabled = db.settings.absenceEnabled === false; save(); render(); toast(db.settings.absenceEnabled ? 'تم تفعيل احتساب الغياب' : 'تم تعطيل الغياب بالكامل', 'ok'); },
   clearSel: () => { ui.sel.clear(); updateBulkBar(); },
   bulkDept: () => modal('تغيير قسم ' + ui.sel.size + ' طالب', `<div class="fld"><label>القسم الجديد</label><select name="dept">${deptOptions('')}</select></div>`, v => { db.students.forEach(s => { if (ui.sel.has(String(s.id))) s.dept = v.dept; }); save(); ui.sel.clear(); render(); toast('تم تغيير القسم', 'ok'); }),
-  bulkShift: () => modal('تغيير وردية ' + ui.sel.size + ' طالب', `<div class="fld"><label>الوردية الجديدة</label><select name="shift"><option value="">الافتراضية</option>${db.shifts.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></div>`, v => { db.students.forEach(s => { if (ui.sel.has(String(s.id))) s.shift = v.shift; }); save(); ui.sel.clear(); render(); toast('تم تغيير الوردية', 'ok'); }),
+  bulkShift: () => modal('تغيير وقت تحضير ' + ui.sel.size + ' طالب', `<div class="fld"><label>وقت التحضير الجديد</label><select name="shift"><option value="">الافتراضي</option>${db.shifts.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></div>`, v => { db.students.forEach(s => { if (ui.sel.has(String(s.id))) s.shift = v.shift; }); save(); ui.sel.clear(); render(); toast('تم تغيير وقت التحضير', 'ok'); }),
   bulkDel: () => modal('حذف الطلاب المحددين', 'سيتم حذف ' + ui.sel.size + ' طالب من البرنامج ومن أجهزة البصمة المتصلة. هل أنت متأكد؟', () => { const ids = [...ui.sel]; db.students = db.students.filter(s => !ui.sel.has(String(s.id))); ui.sel.clear(); save(); render(); deleteUsersBg(ids); }, 'نعم، احذف'),
   addStudent: () => studentForm(null),
   pushAllStudents: () => pushUsersBg(db.students, false),
@@ -1968,7 +1973,8 @@ const A = {
   editShift: el => shiftForm(db.shifts.find(s => s.id === el.dataset.id)),
   delShift: el => { const id = el.dataset.id; db.shifts = db.shifts.filter(s => s.id !== id); if (db.settings.defaultShift === id) db.settings.defaultShift = db.shifts[0].id; db.students.forEach(s => { if (s.shift === id) s.shift = ''; }); save(); render(); },
   defShift: el => { db.settings.defaultShift = el.dataset.id; save(); render(); },
-  saveSettings: (silent = false) => {
+  saveSettings: (_el, isAuto = false) => {
+    const silent = isAuto === true;
     const s = db.settings;
     const encEl = $('[data-set=enc]');
     if (encEl) s.nameEnc = encEl.value;
@@ -1981,16 +1987,22 @@ const A = {
       const lockPass = (lockPassEl.value || '').trim();
       const lockAutoOn = lockAutoOnEl ? !!lockAutoOnEl.checked : true;
       const lockAutoMin = Math.max(1, Math.min(1440, +(lockAutoMinEl ? lockAutoMinEl.value : 30) || 30));
-      if (lockOn && !lockPass) { if (!silent) toast('أدخل كلمة مرور لتفعيل قفل التطبيق', 'err'); return; }
+      if (lockOn && !lockPass) {
+        if (!silent) toast('أدخل كلمة مرور أولاً لتفعيل قفل التطبيق', 'err');
+        s.appLock = { enabled: false, password: '', autoLockEnabled: lockAutoOn, autoLockMin };
+        saveLocalUiPrefs();
+        return;
+      }
       s.appLock = { enabled: lockOn, password: lockPass, autoLockEnabled: lockAutoOn, autoLockMin };
       saveLocalUiPrefs();
     }
     if (!silent) addLog('edit', 'تم تحديث إعدادات التطبيق');
     if (!isConnectedClient()) save();
-    if (!silent) { toast('تم حفظ الإعدادات', 'ok'); render(); }
+    if (!silent) toast('تم حفظ الإعدادات', 'ok');
+    render();
   },
   expPunches: () => { const names = new Map(db.students.map(s => [String(s.id), s.name])); const dv = new Map(db.devices.map(d => [d.id, d.name])); xlsx('البصمات.xlsx', [{ name: 'البصمات', headers: ['رقم الطالب', 'الاسم', 'التاريخ', 'الوقت', 'الجهاز'], widths: [18, 34, 14, 12, 12], rows: db.punches.slice().sort((a, b) => b[1] - a[1]).map(p => [p[0], names.get(p[0]) || '', L.dayKey(p[1]), L.hm(p[1]), dv.get(p[2]) || '']) }]); },
-  expStudents: () => xlsx('الطلاب.xlsx', [{ name: 'الطلاب', headers: ['الهوية', 'الاسم', 'القسم', 'الوردية'], widths: [18, 34, 16, 20], rows: db.students.map(s => [s.id, s.name, deptName(s.dept), shiftOf(s).name]) }]),
+  expStudents: () => xlsx('الطلاب.xlsx', [{ name: 'الطلاب', headers: ['الهوية', 'الاسم', 'القسم', 'وقت التحضير'], widths: [18, 34, 16, 20], rows: db.students.map(s => [s.id, s.name, deptName(s.dept), shiftOf(s).name]) }]),
   expReport: () => {
     const r = ui.rep; if (!r) return; const ab = db.settings.absenceEnabled !== false;
     if (r.kind === 'monthly') return xlsx('التقرير-الشهري.xlsx', [{ name: 'الشهري', headers: ['الهوية', 'الاسم', 'أيام الحضور', 'أيام التأخير', 'مجموع التأخير', ...(ab ? ['أيام الغياب'] : [])], widths: [18, 34, 14, 14, 16, 14], rows: r.rows.map(x => [x.id, x.name, x.present, x.late, x.lateMin ? L.fmtMin(x.lateMin) : '', ...(ab ? [x.absent] : [])]) }]);
@@ -2150,7 +2162,7 @@ function studentForm(s) {
       <button type="button" class="btn sm danger" id="clearPhotoBtn" ${draftPhoto ? '' : 'hidden'}>إزالة الصورة</button>
     </div>
   </div></div>`;
-  modal(s ? 'تعديل الطالب' : 'إضافة طالب', photoBlock + fld('رقم الطالب (نفس رقمه في الجهاز)', 'id', s && s.id, s ? 'readonly' : '') + fld('الاسم', 'name', s && s.name) + `<div class="fld"><label>القسم</label><select name="dept">${deptOptions(s && s.dept)}</select></div><div class="fld"><label>الوردية</label><select name="shift"><option value="">الافتراضية</option>${shifts}</select></div>`, v => {
+  modal(s ? 'تعديل الطالب' : 'إضافة طالب', photoBlock + fld('رقم الطالب (نفس رقمه في الجهاز)', 'id', s && s.id, s ? 'readonly' : '') + fld('الاسم', 'name', s && s.name) + `<div class="fld"><label>القسم</label><select name="dept">${deptOptions(s && s.dept)}</select></div><div class="fld"><label>وقت التحضير</label><select name="shift"><option value="">الافتراضي</option>${shifts}</select></div>`, v => {
     const id = normDigits(v.id);
     if (!id || !v.name.trim()) { toast('أدخل الرقم والاسم', 'err'); return false; }
     if (!s && db.students.some(x => normDigits(x.id) === id)) { toast('رقم الطالب موجود مسبقاً', 'err'); return false; }
@@ -2178,7 +2190,7 @@ function studentForm(s) {
 }
 function nameForm(title, val, apply) { modal(title, fld('الاسم', 'name', val), v => { if (!v.name.trim()) return false; apply(v.name.trim()); save(); render(); }); }
 function shiftForm(s) {
-  modal(s ? 'تعديل الوردية' : 'إضافة وردية', fld('اسم الوردية', 'name', s && s.name) + fld('وقت بدء التحضير', 'prep', s ? s.prep : '05:00', 'type="time"') + fld('وقت بداية احتساب التأخير', 'lateFrom', s ? s.lateFrom : '07:00', 'type="time"') + fld('وقت انتهاء التأخير', 'lateTo', s ? s.lateTo : '09:00', 'type="time"'), v => {
+  modal(s ? 'تعديل وقت التحضير' : 'إضافة وقت تحضير', fld('اسم وقت التحضير', 'name', s && s.name) + fld('وقت بدء التحضير', 'prep', s ? s.prep : '05:00', 'type="time"') + fld('وقت بداية احتساب التأخير', 'lateFrom', s ? s.lateFrom : '07:00', 'type="time"') + fld('وقت انتهاء التأخير', 'lateTo', s ? s.lateTo : '09:00', 'type="time"'), v => {
     if (!v.name.trim() || !v.prep || !v.lateFrom || !v.lateTo) { toast('أكمل كل الحقول', 'err'); return false; }
     if (!(v.prep < v.lateFrom && v.lateFrom < v.lateTo)) { toast('الترتيب الصحيح: بدء التحضير ثم بداية التأخير ثم انتهاء التأخير', 'err'); return false; }
     const o = s || { id: uid() }; Object.assign(o, { name: v.name.trim(), prep: v.prep, lateFrom: v.lateFrom, lateTo: v.lateTo, start: v.lateFrom, end: (s && s.end) || '13:00', grace: 0, earlyLeave: 0 });
@@ -2198,7 +2210,7 @@ function demoData() {
 function updateBulkBar() {
   const bar = $('#bulkBar');
   if (bar) {
-    bar.innerHTML = ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير الوردية</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : '';
+    bar.innerHTML = ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : '';
   }
   const sa = $('[data-selall]');
   if (sa) sa.checked = ui.filt.length > 0 && ui.filt.every(i => ui.sel.has(i));
@@ -2308,7 +2320,7 @@ document.addEventListener('input', e => { if (e.target.type === 'text' || (e.tar
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.dataset && t.dataset.actChg && A[t.dataset.actChg]) return A[t.dataset.actChg](t);
-  if (t.dataset && t.dataset.set) { A.saveSettings(true); return; }
+  if (t.dataset && t.dataset.set) { A.saveSettings(t, true); return; }
   if (t.dataset && t.dataset.attset) {
     db.settings.weekend = [...document.querySelectorAll('[data-attset=wk]:checked')].map(x => +x.value);
     const holEl = $('[data-attset=hol]');

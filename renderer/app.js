@@ -428,6 +428,12 @@ PAGES.dashboard = () => {
     editHint + presetsBar + restoreBar + `<div class="dash-canvas ${ui.editDash ? 'editing' : ''}" style="min-height:${canvasH}px">${cardsHtml}</div>`;
 };
 
+function devStatusHtml(state) {
+  if (state === 'transferring') return `<span class="dev-st st-transfer"><img src="icons/transfer.gif" class="st-gif" alt=""><span>جاري النقل</span></span>`;
+  if (state === 'online') return `<span class="dev-st st-online"><img src="icons/online.gif" class="st-gif" alt=""><span>متصل</span></span>`;
+  return `<span class="dev-st st-offline"><img src="icons/offline.gif" class="st-gif" alt=""><span>منفصل</span></span>`;
+}
+
 PAGES.devices = () => {
   const ast = ui.admsSt;
   const admsBySn = new Map(((ast && ast.devices) || []).map(x => [x.sn, x]));
@@ -436,12 +442,9 @@ PAGES.devices = () => {
   `<div class="card">${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'المنطقة' }, { h: 'عنوان IP' }, { h: 'الحالة (ADMS)' }, { h: 'آخر اتصال' }, { h: 'الطلاب', n: 1 }, { h: 'البصمات', n: 1 }, { h: '' }],
     db.devices.map(d => {
       const ad = d.sn ? admsBySn.get(d.sn) : null;
-      const isOnline = ad ? !ad.offline : (d.status === 'online');
-      const isOffline = ad ? ad.offline : (d.status === 'offline');
-      const lastTs = (ad && ad.lastSeen) || d.lastSync || 0;
-      const badgeCls = isOnline ? 'b-online' : isOffline ? 'b-offline' : 'b-pending';
-      const badgeTxt = isOnline ? 'متصل' : isOffline ? 'منقطع' : 'بانتظار الاتصال';
-      return `<tr><td><b>${esc(d.name)}</b></td><td dir="ltr" style="text-align:right">${esc(d.sn || '-')}</td><td>${esc(d.area || '-')}</td><td dir="ltr" style="text-align:right">${esc(d.ip || '-')}</td><td><span class="badge ${badgeCls}">${badgeTxt}</span></td><td>${lastTs ? L.dayKey(lastTs) + ' ' + L.hm(lastTs) : '-'}</td><td class="num">${d.userCount || db.students.length}</td><td class="num">${d.logCount || 0}</td><td><button class="btn sm ghost" data-act="restartDevice" data-id="${d.id}">إعادة تشغيل</button> <button class="btn sm ghost" data-act="editDevice" data-id="${d.id}">تعديل</button> <button class="btn sm danger" data-act="delDevice" data-id="${d.id}">حذف</button></td></tr>`;
+      const st = ad ? ad.state : 'offline';
+      const lastTs = (ad && ad.lastSeen) || 0;
+      return `<tr><td><b>${esc(d.name)}</b></td><td dir="ltr" style="text-align:right">${esc(d.sn || '-')}</td><td>${esc(d.area || '-')}</td><td dir="ltr" style="text-align:right">${esc(d.ip || '-')}</td><td>${devStatusHtml(st)}</td><td>${lastTs ? L.dayKey(lastTs) + ' ' + L.hm(lastTs) : '-'}</td><td class="num">${d.userCount || db.students.length}</td><td class="num">${d.logCount || 0}</td><td><button class="btn sm ghost" data-act="restartDevice" data-id="${d.id}">إعادة تشغيل</button> <button class="btn sm ghost" data-act="editDevice" data-id="${d.id}">تعديل</button> <button class="btn sm danger" data-act="delDevice" data-id="${d.id}">حذف</button></td></tr>`;
     }), 'لا توجد أجهزة — اربط جهاز البصمة بسيرفر ADMS وسيظهر هنا تلقائياً')}</div>
   <p class="note">المزامنة التلقائية للطلاب والأسماء والصور تعمل باتجاه واحد (من التطبيق ← الأجهزة)، بينما بصمات الأصابع وسجلات الحضور تتزامن تلقائياً بالكامل.</p>`;
 };
@@ -520,7 +523,7 @@ PAGES.adms = () => {
         admsDevs.map(item => {
           const d = devBySn.get(item.sn);
           const name = d ? d.name : ('جهاز ' + item.sn.slice(-4));
-          const stBadge = item.offline ? '<span class="badge b-offline">منقطع</span>' : '<span class="badge b-online">متصل</span>';
+          const stBadge = devStatusHtml(item.state || (item.online ? 'online' : 'offline'));
           const last = item.lastSeen ? (L.dayKey(item.lastSeen) + ' ' + L.hm(item.lastSeen)) : '-';
           return `<tr><td><b>${esc(name)}</b></td><td dir="ltr" style="text-align:right">${esc(item.sn)}</td><td>${stBadge}</td><td>${last}</td><td class="num">${item.pending}</td></tr>`;
         }), 'لا توجد أجهزة متصلة عبر ADMS حالياً')}
@@ -1911,6 +1914,15 @@ document.addEventListener('dragend', () => {
       }
       if (ui.page === 'devices' || ui.page === 'adms' || ui.page === 'students') render();
     });
+  }
+  if (window.api.admsStatus) {
+    setInterval(() => {
+      if (ui.page === 'devices' || ui.page === 'adms') {
+        window.api.admsStatus().then(st => {
+          if (JSON.stringify(ui.admsSt) !== JSON.stringify(st)) { ui.admsSt = st; render(); }
+        }).catch(() => {});
+      }
+    }, 5000);
   }
   if (window.api.onLockOnClose) {
     window.api.onLockOnClose(() => {

@@ -1175,14 +1175,23 @@ function render() {
   }
   const topBar = $('.top');
   if (topBar) {
-    let sb = $('#topSearchBtn');
+    let sb = $('#topSearch');
     if (!sb) {
-      sb = document.createElement('button');
-      sb.id = 'topSearchBtn'; sb.className = 'top-search-btn'; sb.dataset.act = 'openQuickSearch';
-      sb.innerHTML = `<span>بحث...</span><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`;
+      sb = document.createElement('div');
+      sb.id = 'topSearch'; sb.className = 'top-search';
+      sb.innerHTML = `<svg class="top-search-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input id="qsInp" class="top-search-inp" placeholder="بحث..." autocomplete="off"><div id="qsList" class="qs-drop"></div>`;
       const brand = topBar.querySelector('.brand');
       if (brand && brand.nextSibling) topBar.insertBefore(sb, brand.nextSibling);
       else topBar.prepend(sb);
+      const inp = $('#qsInp');
+      sb.addEventListener('click', e => { if (!e.target.closest('.qs-drop')) inp.focus(); });
+      inp.addEventListener('focus', () => { ui.quickSearch = true; sb.classList.add('open'); fillQsList(); });
+      inp.addEventListener('input', () => { ui.qsQuery = inp.value; ui.quickSearch = true; sb.classList.add('open'); fillQsList(); });
+      inp.addEventListener('keydown', e => {
+        if (e.key === 'Escape') { e.preventDefault(); A.closeQuickSearch(); }
+        else if (e.key === 'Enter') { const first = $('#qsList .qs-item'); if (first) first.click(); }
+      });
+      document.addEventListener('mousedown', e => { if (ui.quickSearch && !sb.contains(e.target)) A.closeQuickSearch(); });
     }
   }
   const topEnd = $('.top-end');
@@ -1989,8 +1998,8 @@ const A = {
     const r = await window.api.applyDownloadedUpdate(ui.upd.readyFile);
     if (!r || !r.ok) toast((r && r.error) || 'تعذر تثبيت التحديث', 'err');
   },
-  openQuickSearch: () => { ui.quickSearch = true; ui.qsQuery = ''; renderQuickSearch(); },
-  closeQuickSearch: () => { ui.quickSearch = false; const el = $('#qsWrap'); if (el) el.remove(); },
+  openQuickSearch: () => { ui.quickSearch = true; const sb = $('#topSearch'), inp = $('#qsInp'); if (sb) sb.classList.add('open'); if (inp) { inp.focus(); inp.select(); } fillQsList(); },
+  closeQuickSearch: () => { ui.quickSearch = false; ui.qsQuery = ''; const sb = $('#topSearch'), inp = $('#qsInp'); if (sb) sb.classList.remove('open'); if (inp) { inp.value = ''; inp.blur(); } },
   toggleAlwaysPresent: el => { const s = db.students.find(x => String(x.id) === el.dataset.id); if (s) { s.alwaysPresent = !!el.checked; save(); toast(s.alwaysPresent ? `تم تفعيل الحضور الدائم لـ ${s.name}` : `تم إلغاء الحضور الدائم لـ ${s.name}`, 'ok'); } },
   toggleAutoLaunch: async el => { ui.autoLaunch = await window.api.setAutoLaunch(!!el.checked); toast(ui.autoLaunch ? 'تم تفعيل التشغيل التلقائي مع الجهاز' : 'تم إيقاف التشغيل التلقائي', 'ok'); render(); },
   toggleTray: async el => { db.settings.minimizeToTray = !!el.checked; await window.api.save(db); toast(db.settings.minimizeToTray ? 'سيبقى التطبيق في الخلفية عند الإغلاق' : 'سيُغلق التطبيق نهائياً عند الإغلاق', 'ok'); },
@@ -2132,25 +2141,6 @@ function updateDeptBulkBar() {
   document.querySelectorAll('[data-dsel]').forEach(cb => { cb.checked = ui.deptSel.has(cb.dataset.dsel); });
 }
 
-function renderQuickSearch() {
-  let w = $('#qsWrap');
-  if (!ui.quickSearch) { if (w) w.remove(); return; }
-  if (!w) {
-    w = document.createElement('div');
-    w.id = 'qsWrap'; w.className = 'qs-wrap';
-    w.innerHTML = `<div class="qs-box"><input id="qsInp" class="qs-inp" placeholder="ابحث عن أي صفحة أو إعداد أو طالب... (ESC للإغلاق)" autocomplete="off"><div id="qsList" class="qs-list"></div></div>`;
-    document.body.appendChild(w);
-    w.addEventListener('click', e => { if (e.target === w) A.closeQuickSearch(); });
-    const inp = $('#qsInp');
-    inp.addEventListener('input', () => { ui.qsQuery = inp.value; fillQsList(); });
-    inp.addEventListener('keydown', e => {
-      if (e.key === 'Escape') { e.preventDefault(); A.closeQuickSearch(); }
-      else if (e.key === 'Enter') { const first = $('#qsList .qs-item'); if (first) first.click(); }
-    });
-    setTimeout(() => inp.focus(), 30);
-  }
-  fillQsList();
-}
 function fillQsList() {
   const listEl = $('#qsList'); if (!listEl) return;
   const q = (ui.qsQuery || '').trim();

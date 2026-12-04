@@ -1,5 +1,14 @@
 !macro customInit
-  IfFileExists "$DOCUMENTS\HawazinTime\*.*" is_installed not_installed
+  StrCpy $0 "0"
+  SetShellVarContext current
+  IfFileExists "$DOCUMENTS\HawazinTime\*.*" 0 +2
+    StrCpy $0 "1"
+  SetShellVarContext all
+  IfFileExists "$PROGRAMFILES64\HawazinTime\HawazinTime.exe" 0 +2
+    StrCpy $0 "1"
+  IfFileExists "$INSTDIR\HawazinTime.exe" 0 +2
+    StrCpy $0 "1"
+  StrCmp $0 "1" is_installed not_installed
   is_installed:
     SetSilent silent
     Delete "$TEMP\hawazin_upd_done"
@@ -9,31 +18,27 @@
     FileWrite $8 '[System.Windows.Forms.Application]::EnableVisualStyles()$\r$\n'
     FileWrite $8 '$$flag = Join-Path $$env:TEMP "hawazin_upd_done"$\r$\n'
     FileWrite $8 '$$f = New-Object System.Windows.Forms.Form$\r$\n'
-    FileWrite $8 '$$f.Text = "HawazinTime"$\r$\n'
-    FileWrite $8 '$$f.Size = New-Object System.Drawing.Size(420, 145)$\r$\n'
+    FileWrite $8 '$$f.Text = "HawazinTime Setup"$\r$\n'
+    FileWrite $8 '$$f.Size = New-Object System.Drawing.Size(430, 175)$\r$\n'
     FileWrite $8 '$$f.StartPosition = "CenterScreen"$\r$\n'
     FileWrite $8 '$$f.FormBorderStyle = "FixedDialog"$\r$\n'
     FileWrite $8 '$$f.MaximizeBox = $$false$\r$\n'
     FileWrite $8 '$$f.MinimizeBox = $$false$\r$\n'
     FileWrite $8 '$$f.TopMost = $$true$\r$\n'
-    FileWrite $8 '$$f.BackColor = [System.Drawing.Color]::White$\r$\n'
+    FileWrite $8 '$$f.BackColor = [System.Drawing.Color]::FromArgb(249, 249, 249)$\r$\n'
+    FileWrite $8 '$$exe = Join-Path $$env:ProgramFiles "HawazinTime\HawazinTime.exe"$\r$\n'
+    FileWrite $8 'if (Test-Path $$exe) { try { $$ic = [System.Drawing.Icon]::ExtractAssociatedIcon($$exe); $$f.Icon = $$ic; $$pic = New-Object System.Windows.Forms.PictureBox; $$pic.Image = $$ic.ToBitmap(); $$pic.SizeMode = "StretchImage"; $$pic.Location = New-Object System.Drawing.Point(20, 22); $$pic.Size = New-Object System.Drawing.Size(42, 42); $$f.Controls.Add($$pic) } catch {} }$\r$\n'
     FileWrite $8 '$$l1 = New-Object System.Windows.Forms.Label$\r$\n'
-    FileWrite $8 '$$l1.Text = "Updating HawazinTime..."$\r$\n'
-    FileWrite $8 '$$l1.Location = New-Object System.Drawing.Point(18, 16)$\r$\n'
+    FileWrite $8 '$$l1.Text = "Installing, please wait..."$\r$\n'
+    FileWrite $8 '$$l1.Location = New-Object System.Drawing.Point(78, 30)$\r$\n'
     FileWrite $8 '$$l1.AutoSize = $$true$\r$\n'
-    FileWrite $8 '$$l1.Font = New-Object System.Drawing.Font("Segoe UI", 10)$\r$\n'
+    FileWrite $8 '$$l1.Font = New-Object System.Drawing.Font("Segoe UI", 10.5)$\r$\n'
     FileWrite $8 '$$pb = New-Object System.Windows.Forms.ProgressBar$\r$\n'
-    FileWrite $8 '$$pb.Location = New-Object System.Drawing.Point(18, 44)$\r$\n'
-    FileWrite $8 '$$pb.Size = New-Object System.Drawing.Size(368, 22)$\r$\n'
+    FileWrite $8 '$$pb.Location = New-Object System.Drawing.Point(18, 96)$\r$\n'
+    FileWrite $8 '$$pb.Size = New-Object System.Drawing.Size(378, 22)$\r$\n'
     FileWrite $8 '$$pb.Style = "Marquee"$\r$\n'
-    FileWrite $8 '$$pb.MarqueeAnimationSpeed = 25$\r$\n'
-    FileWrite $8 '$$l2 = New-Object System.Windows.Forms.Label$\r$\n'
-    FileWrite $8 '$$l2.Text = "Extracting package..."$\r$\n'
-    FileWrite $8 '$$l2.Location = New-Object System.Drawing.Point(18, 76)$\r$\n'
-    FileWrite $8 '$$l2.AutoSize = $$true$\r$\n'
-    FileWrite $8 '$$l2.Font = New-Object System.Drawing.Font("Segoe UI", 9)$\r$\n'
-    FileWrite $8 '$$l2.ForeColor = [System.Drawing.Color]::DimGray$\r$\n'
-    FileWrite $8 '$$f.Controls.AddRange(@($$l1, $$pb, $$l2))$\r$\n'
+    FileWrite $8 '$$pb.MarqueeAnimationSpeed = 24$\r$\n'
+    FileWrite $8 '$$f.Controls.AddRange(@($$l1, $$pb))$\r$\n'
     FileWrite $8 '$$t = New-Object System.Windows.Forms.Timer$\r$\n'
     FileWrite $8 '$$t.Interval = 250$\r$\n'
     FileWrite $8 '$$script:n = 0$\r$\n'
@@ -41,7 +46,7 @@
     FileWrite $8 '$$t.Start()$\r$\n'
     FileWrite $8 '[void]$$f.ShowDialog()$\r$\n'
     FileClose $8
-    Exec 'powershell.exe -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "$TEMP\hawazin_upd_ui.ps1"'
+    Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "$TEMP\hawazin_upd_ui.ps1"'
   not_installed:
 !macroend
 

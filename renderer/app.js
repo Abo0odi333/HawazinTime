@@ -262,12 +262,20 @@ function getAreas() {
 
 function go(page, keepTab) { ui.sel.clear(); ui.page = page; if (!keepTab) ui.tab = pageTab(page); ui.limit = 200; render(); }
 
+// قوالب الدوام المعتمدة في المملكة العربية السعودية (وزارة التعليم)
+const SA_SHIFT_PRESETS = {
+  summer: { label: 'الدوام الصيفي', name: 'الدوام الصيفي', prep: '06:15', lateFrom: '07:00', lateTo: '08:30', start: '07:00', end: '13:15' },
+  winter: { label: 'الدوام الشتوي', name: 'الدوام الشتوي', prep: '06:45', lateFrom: '07:30', lateTo: '09:00', start: '07:30', end: '13:45' },
+  ramadan: { label: 'دوام رمضان', name: 'دوام رمضان', prep: '08:30', lateFrom: '09:00', lateTo: '10:30', start: '09:00', end: '13:00' }
+};
+
 // ---------- البيانات ----------
 function seed() {
+  const def = SA_SHIFT_PRESETS.summer;
   return {
     v: 1,
     settings: { weekend: [5, 6], holidays: [], defaultShift: 's1', minGap: 20, autoSyncSec: 60, absenceEnabled: true },
-    shifts: [{ id: 's1', name: 'الدوام الصباحي', prep: '05:00', lateFrom: '07:00', lateTo: '09:00', start: '07:00', end: '13:00', grace: 0, earlyLeave: 0 }],
+    shifts: [{ id: 's1', name: def.name, prep: def.prep, lateFrom: def.lateFrom, lateTo: def.lateTo, start: def.start, end: def.end, grace: 0, earlyLeave: 0 }],
     departments: [{ id: 'd1', name: 'Decider' }],
     devices: [
       ['201', 'CGDQ203260209'], ['202', 'CGDQ203260098'], ['203', 'CGDQ203260083'], ['204', 'CGDQ203360120']
@@ -330,61 +338,6 @@ async function deleteUsersBg(userIds) {
     save();
   }
 }
-
-// ---------- المزامنة ----------
-async function syncDevice(dev, withUsers) {
-  const r = await window.api.syncDevice({ ip: dev.ip, port: dev.port, since: dev.lastLogTs || 0, withUsers, enc: db.settings.nameEnc || 'auto' });
-  if (!r.ok) { dev.status = 'offline'; dev.error = r.error; return { dev, ok: false, error: r.error }; }
-  dev.status = 'online'; dev.error = ''; dev.lastSync = Date.now();
-  if (r.info) { dev.userCount = r.info.userCounts ?? dev.userCount; dev.logCount = r.info.logCounts ?? dev.logCount; }
-  let addedStudents = 0, addedLogs = 0;
-  const known = new Map(db.students.map(s => [String(s.id), s]));
-  const defDept = db.departments[0] && db.departments[0].id;
-  for (const u of r.users) {
-    const s = known.get(u.id);
-    if (!s) {
-      const n = { id: u.id, name: u.name || ('طالب ' + u.id), dept: defDept, shift: '', card: u.card, fromDevice: !!u.name, onDevice: true };
-      if (u.fpCount !== null && u.fpCount !== undefined) n.fpCount = u.fpCount;
-      db.students.push(n); known.set(u.id, n); addedStudents++;
-    } else {
-      s.onDevice = true;
-      if (u.fpCount !== null && u.fpCount !== undefined) s.fpCount = u.fpCount;
-      if (u.name && s.fromDevice) s.name = u.name;
-    }
-  }
-  for (const [u, t] of r.logs) {
-    const k = u + '|' + t; if (keys.has(k)) continue;
-    keys.add(k); db.punches.push([u, t, dev.id]); addedLogs++;
-    if (t > dev.lastLogTs) dev.lastLogTs = t;
-    if (!known.has(u)) { const n = { id: u, name: 'طالب ' + u, dept: defDept, shift: '', fromDevice: true, onDevice: true }; db.students.push(n); known.set(u, n); addedStudents++; }
-    else known.get(u).onDevice = true;
-  }
-  save();
-  return { dev, ok: true, addedStudents, addedLogs };
-}
-
-async function syncAll(manual) {
-  if (syncing) return; syncing = true;
-  const btn = $('#syncBtn'); if (btn) { btn.disabled = true; btn.textContent = 'جاري المزامنة...'; }
-  let st = 0, lg = 0, fail = 0;
-  for (const dev of db.devices) {
-    const withUsers = manual || !dev.lastUsersTs || Date.now() - dev.lastUsersTs > 30 * 60000;
-    const r = await syncDevice(dev, withUsers);
-    if (r.ok) { st += r.addedStudents; lg += r.addedLogs; if (withUsers) dev.lastUsersTs = Date.now(); } else fail++;
-  }
-  syncing = false;
-  if (btn) { btn.disabled = false; btn.textContent = 'مزامنة الأجهزة'; }
-  if (manual || lg || st) {
-    toast(`تمت المزامنة: ${lg} بصمة جديدة، ${st} طالب جديد` + (fail ? ` — تعذر الاتصال بـ ${fail} جهاز` : ''), fail ? 'err' : 'ok');
-    addLog('sync', `مزامنة الأجهزة: ${lg} بصمة جديدة، ${st} طالب جديد` + (fail ? ` (تعذر الاتصال بـ ${fail} جهاز)` : ''));
-    save();
-  }
-  if (lg > 0 && window.api.notify) window.api.notify('بصمات جديدة — HawazinTime', `تم تسجيل ${lg} بصمة جديدة`);
-  else if (fail > 0 && manual && window.api.notify) window.api.notify('تنبيه أجهزة البصمة', `تعذر الاتصال بـ ${fail} جهاز بصمة`);
-  render();
-}
-let autoT = null;
-function setupAuto() { clearInterval(autoT); }
 
 // ---------- أدوات الواجهة ----------
 function statusBadge(s) { return `<span class="badge b-${s}">${STATUS[s]}</span>`; }
@@ -665,8 +618,14 @@ PAGES.departments = () => {
 PAGES.shifts = () => {
   const ab = db.settings.absenceEnabled !== false;
   const s = db.settings;
+  const defSh = db.shifts.find(x => x.id === s.defaultShift) || db.shifts[0];
+  const presetBtns = Object.entries(SA_SHIFT_PRESETS).map(([k, p]) => {
+    const active = defSh && defSh.prep === p.prep && defSh.lateFrom === p.lateFrom && defSh.lateTo === p.lateTo;
+    return `<button class="btn ${active ? '' : 'ghost'}" data-act="applyShiftPreset" data-id="${k}"><span>${p.label}</span> <small dir="ltr" style="opacity:.85;margin-inline-start:6px">${fmtHmStr(p.prep)} – ${fmtHmStr(p.lateFrom)}</small></button>`;
+  }).join('');
   return head('وقت التحضير والتأخير', 'حدد وقت بدء التحضير، ووقت بداية التأخير، وانتهائه، وأيام الإجازة', `<button class="btn" data-act="addShift">+ إضافة وقت تحضير</button>`) +
   `<div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px"><div><b>احتساب الغياب</b><div class="note" style="margin:2px 0 0">${ab ? 'مفعّل: من لم يبصم قبل انتهاء وقت التأخير يُحسب غائباً.' : 'معطّل بالكامل: لا يظهر الغياب في أي شاشة أو تقرير أو ملف Excel، ومن بصم بعد انتهاء التأخير يُحسب متأخراً.'}</div></div><label class="switch"><input type="checkbox" data-act="toggleAbsence" ${ab ? 'checked' : ''}><span></span></label></div>
+  <div class="card pad" style="margin-bottom:16px"><div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px"><div><b>قوالب الدوام المعتمدة (السعودية)</b><div class="note" style="margin:2px 0 0">بدّل أوقات التحضير والتأخير الافتراضية بضغطة زر حسب الموسم الدراسي</div></div><div style="display:flex;gap:8px;flex-wrap:wrap">${presetBtns}</div></div></div>
   <div class="card">${table([{ h: 'اسم وقت التحضير' }, { h: 'بدء التحضير', n: 1 }, { h: 'بداية التأخير', n: 1 }, { h: 'انتهاء التأخير', n: 1 }, { h: '' }], db.shifts.map(sh => `<tr><td><b>${esc(sh.name)}</b>${sh.id === db.settings.defaultShift ? '<span class="tag">الافتراضية</span>' : ''}</td><td class="num" dir="ltr">${fmtHmStr(sh.prep)}</td><td class="num" dir="ltr">${fmtHmStr(sh.lateFrom)}</td><td class="num" dir="ltr">${fmtHmStr(sh.lateTo)}</td><td>${sh.id !== db.settings.defaultShift ? `<button class="btn sm ghost" data-act="defShift" data-id="${sh.id}">جعلها افتراضية</button> ` : ''}<button class="btn sm ghost" data-act="editShift" data-id="${sh.id}">تعديل</button>${db.shifts.length > 1 ? `<button class="btn sm danger" data-act="delShift" data-id="${sh.id}">حذف</button>` : ''}</td></tr>`))}</div>
   <div class="card pad" style="margin-top:16px;display:grid;gap:14px">
     <div class="fld"><label><b>أيام الإجازة الأسبوعية</b></label><div class="chk">${DAYS.map((d, i) => `<label><input type="checkbox" data-attset="wk" value="${i}" ${s.weekend.includes(i) ? 'checked' : ''}>${d}</label>`).join('')}</div></div>
@@ -1465,7 +1424,6 @@ function renderOverlays() {
 
 // ---------- الأحداث ----------
 const A = {
-  syncAll: () => syncAll(true),
   more: () => { ui.limit += 150; render(); },
   print: () => window.print(),
   addDevice: () => deviceForm(null),
@@ -1473,8 +1431,9 @@ const A = {
   delDevice: el => modal('حذف الجهاز', 'هل تريد حذف هذا الجهاز من البرنامج؟ (لن تُحذف البصمات المحفوظة)', () => { db.devices = db.devices.filter(d => d.id !== el.dataset.id); save(); render(); }, 'حذف'),
   restartDevice: el => {
     const d = db.devices.find(x => x.id === el.dataset.id); if (!d) return;
+    if (!d.sn) return toast('الجهاز لا يملك رقم تسلسلي (SN)', 'err');
     modal('إعادة تشغيل الجهاز', `هل تريد إعادة تشغيل جهاز البصمة ${esc(d.name)} عن بُعد عبر ADMS؟`, async () => {
-      const r = d.sn && window.api.admsReboot ? await window.api.admsReboot(d.sn) : await window.api.restartDevice({ ip: d.ip, port: d.port });
+      const r = await window.api.admsReboot(d.sn);
       toast(r.ok ? `تم إرسال أمر إعادة التشغيل للجهاز ${d.name}` : `تعذر إرسال أمر إعادة التشغيل`, r.ok ? 'ok' : 'err');
       if (r.ok) { addLog('sync', `إعادة تشغيل جهاز البصمة ${d.name}`); save(); }
     }, 'إعادة تشغيل');
@@ -1742,25 +1701,6 @@ const A = {
       toast(`تم حذف ${ids.length} قسم`, 'ok');
     }, 'نعم، احذف');
   },
-  syncDevicesTime: async el => {
-    el.disabled = true; toast('جاري ضبط وقت أجهزة البصمة...', 'ok');
-    const r = await window.api.syncDevicesTime({ devices: db.devices.map(d => ({ ip: d.ip, port: d.port })) });
-    el.disabled = false;
-    toast(r.okCount ? `تم ضبط الوقت على ${r.okCount} جهاز` + (r.failCount ? ` (تعذر ${r.failCount})` : '') : 'تعذر الاتصال بأجهزة البصمة', r.okCount ? 'ok' : 'err');
-    if (r.okCount) { addLog('sync', `تم ضبط وقت ${r.okCount} جهاز بصمة مع وقت الكمبيوتر`); save(); }
-  },
-  cloneFingerprints: async el => {
-    el.disabled = true; toast('جاري قراءة ونسخ البصمات بين الأجهزة...', 'ok');
-    const r = await window.api.cloneFingerprints({ devices: db.devices.map(d => ({ ip: d.ip, port: d.port })) });
-    el.disabled = false;
-    toast(r.ok ? `تمت المزامنة على ${r.okDevices} جهاز: نسخ ${r.pushedUsers} طالب و ${r.pushedTpls} بصمة إصبع` : 'تعذر الاتصال بأجهزة البصمة', r.ok ? 'ok' : 'err');
-    if (r.ok) { addLog('sync', `نسخ البصمات بين ${r.okDevices} جهاز (${r.pushedTpls} بصمة)`); save(); }
-  },
-  toggleRealtime: async el => {
-    db.settings.realtimeEnabled = !!el.checked; save();
-    const r = await window.api.setRealtime({ enabled: db.settings.realtimeEnabled, devices: db.devices.map(d => ({ id: d.id, ip: d.ip, port: d.port })) });
-    toast(db.settings.realtimeEnabled ? `تم تفعيل الاستماع الفوري (${r.active} جهاز متصل)` : 'تم إيقاف الاستماع الفوري', 'ok');
-  },
   toggleAdms: async el => {
     db.settings.adms = Object.assign({ enabled: true, port: 80, autoPush: true }, db.settings.adms, { enabled: !!el.checked });
     await window.api.save(db);
@@ -1788,48 +1728,6 @@ const A = {
     addLog('sync', `ADMS: جدولة مزامنة شاملة على ${r.count} جهاز`);
     save();
   },
-  runSyncAudit: async () => {
-    if (!db.devices.length) return toast('أضف جهاز بصمة أولاً', 'err');
-    ui.auditing = true; render();
-    try {
-      const r = await window.api.syncAudit({
-        devices: db.devices.map(d => ({ id: d.id, name: d.name, ip: d.ip, port: d.port, sn: d.sn || '' })),
-        students: db.students.map(s => ({ id: s.id, name: s.name }))
-      });
-      ui.auditRes = r;
-      const missingDevs = r.results.filter(x => x.online && !x.synced).length;
-      toast(missingDevs ? `انتهى الفحص: يوجد نواقص في ${missingDevs} جهاز` : 'انتهى الفحص: جميع الأجهزة المتصلة متطابقة 100%', missingDevs ? 'err' : 'ok');
-      addLog('sync', `فحص تطابق الأجهزة: ${r.results.filter(x => x.online && x.synced).length}/${r.results.length} متطابق`);
-      save();
-    } catch (e) {
-      toast('تعذر إتمام الفحص', 'err');
-    } finally {
-      ui.auditing = false; render();
-    }
-  },
-  fixSyncAudit: async () => {
-    if (!db.devices.length) return toast('أضف جهاز بصمة أولاً', 'err');
-    ui.fixingAudit = true; render();
-    try {
-      toast('جاري إصلاح ومزامنة النواقص بين جميع الأجهزة...', 'ok');
-      const devs = db.devices.map(d => ({ id: d.id, name: d.name, ip: d.ip, port: d.port, sn: d.sn || '' }));
-      if (db.students.length) {
-        await window.api.pushUsers({ devices: devs, users: db.students.map(s => ({ id: s.id, name: s.name })) });
-      }
-      const cr = await window.api.cloneFingerprints({ devices: devs });
-      if (window.api.admsSyncAll) await window.api.admsSyncAll();
-      const audit = await window.api.syncAudit({ devices: devs, students: db.students.map(s => ({ id: s.id, name: s.name })) });
-      ui.auditRes = audit;
-      toast(`تمت مزامنة النواقص: ${cr.pushedUsers || 0} طالب و ${cr.pushedTpls || 0} بصمة إصبع`, 'ok');
-      addLog('sync', `إصلاح نواقص الأجهزة: ${cr.pushedUsers || 0} طالب، ${cr.pushedTpls || 0} بصمة`);
-      save();
-    } catch (e) {
-      toast('حدث خطأ أثناء إصلاح النواقص', 'err');
-    } finally {
-      ui.fixingAudit = false; render();
-    }
-  },
-  pullUsers: () => syncAll(true),
   toggleAbsence: () => { db.settings.absenceEnabled = db.settings.absenceEnabled === false; save(); render(); toast(db.settings.absenceEnabled ? 'تم تفعيل احتساب الغياب' : 'تم تعطيل الغياب بالكامل', 'ok'); },
   clearSel: () => { ui.sel.clear(); updateBulkBar(); },
   bulkDept: () => modal('تغيير قسم ' + ui.sel.size + ' طالب', `<div class="fld"><label>القسم الجديد</label><select name="dept">${deptOptions('')}</select></div>`, v => { db.students.forEach(s => { if (ui.sel.has(String(s.id))) s.dept = v.dept; }); save(); ui.sel.clear(); render(); toast('تم تغيير القسم', 'ok'); }),
@@ -1973,6 +1871,14 @@ const A = {
   editShift: el => shiftForm(db.shifts.find(s => s.id === el.dataset.id)),
   delShift: el => { const id = el.dataset.id; db.shifts = db.shifts.filter(s => s.id !== id); if (db.settings.defaultShift === id) db.settings.defaultShift = db.shifts[0].id; db.students.forEach(s => { if (s.shift === id) s.shift = ''; }); save(); render(); },
   defShift: el => { db.settings.defaultShift = el.dataset.id; save(); render(); },
+  applyShiftPreset: el => {
+    const p = SA_SHIFT_PRESETS[el.dataset.id]; if (!p) return;
+    const sh = db.shifts.find(x => x.id === db.settings.defaultShift) || db.shifts[0];
+    if (!sh) return;
+    Object.assign(sh, { name: p.name, prep: p.prep, lateFrom: p.lateFrom, lateTo: p.lateTo, start: p.start, end: p.end });
+    addLog('sys', `تطبيق قالب ${p.label} (${p.prep} - ${p.lateFrom})`);
+    save(); render(); toast(`تم تطبيق ${p.label}`, 'ok');
+  },
   saveSettings: (_el, isAuto = false) => {
     const silent = isAuto === true;
     const s = db.settings;
@@ -2016,7 +1922,7 @@ const A = {
     xlsx('الحضور-' + (ui.f.rfrom || todayStr()) + '.xlsx', sheets);
   },
   backup: async () => { const p = await window.api.saveFile('HawazinTime-backup-' + todayStr() + '.json', JSON.stringify(db), false); if (p) toast('تم حفظ النسخة الاحتياطية', 'ok'); },
-  restore: async () => { const t = await window.api.openFile(); if (!t) return; try { const d = JSON.parse(t); if (!d.students || !d.devices) throw 0; db = d; indexKeys(); save(); setupAuto(); toast('تم استرجاع النسخة', 'ok'); render(); } catch { toast('ملف النسخة غير صالح', 'err'); } },
+  restore: async () => { const t = await window.api.openFile(); if (!t) return; try { const d = JSON.parse(t); if (!d.students || !d.devices) throw 0; db = d; indexKeys(); save(); toast('تم استرجاع النسخة', 'ok'); render(); } catch { toast('ملف النسخة غير صالح', 'err'); } },
   demo: () => { demoData(); save(); toast('تمت إضافة البيانات التجريبية', 'ok'); go('dashboard'); },
   wipe: () => modal('تأكيد الحذف', 'سيتم حذف كل الطلاب والبصمات من البرنامج. هل أنت متأكد؟', () => { db.students = []; db.punches = []; db.devices.forEach(d => { d.lastLogTs = 0; d.lastUsersTs = 0; }); keys.clear(); save(); render(); }, 'نعم، احذف'),
   checkUpdate: async () => {
@@ -2706,7 +2612,7 @@ document.addEventListener('dragend', () => {
   if (db.settings.appLock && db.settings.appLock.enabled && db.settings.appLock.password) ui.locked = true;
   getTg();
   db.shifts.forEach(x => { if (!x.lateFrom) { const m = L.toMin(x.start) + (x.grace || 0); x.lateFrom = L.pad(Math.floor(m / 60)) + ':' + L.pad(m % 60); x.prep = '05:00'; x.lateTo = '09:00'; } });
-  indexKeys(); setupAuto(); render();
+  indexKeys(); render();
   const tick = () => {
     const d = new Date();
     const txt = `${L.dayKey(d.getTime())}  ${fmtTime(d.getTime(), true)}`;

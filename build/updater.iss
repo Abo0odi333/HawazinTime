@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.54"
+  #define MyAppVersion "1.0.55"
 #endif
 
 [Setup]
@@ -42,14 +42,18 @@ procedure InitializeWizard();
 var
   LogoImg: TBitmapImage;
   TitleLbl: TNewStaticText;
+  W, H, M: Integer;
 begin
   ExtractTemporaryFile('updater-icon.bmp');
 
   WizardForm.BorderStyle := bsDialog;
   WizardForm.BorderIcons := [biSystemMenu];
   WizardForm.Color := clWhite;
-  WizardForm.ClientWidth := ScaleX(420);
-  WizardForm.ClientHeight := ScaleY(144);
+  W := ScaleX(380);
+  H := ScaleY(128);
+  M := ScaleX(18);
+  WizardForm.ClientWidth := W;
+  WizardForm.ClientHeight := H;
   WizardForm.Position := poScreenCenter;
 
   WizardForm.MainPanel.Visible := False;
@@ -61,30 +65,27 @@ begin
   WizardForm.StatusLabel.Visible := False;
   WizardForm.FilenameLabel.Visible := False;
 
-  WizardForm.OuterNotebook.SetBounds(0, 0, WizardForm.ClientWidth, WizardForm.ClientHeight);
-  WizardForm.InnerNotebook.SetBounds(0, 0, WizardForm.ClientWidth, WizardForm.ClientHeight);
+  WizardForm.OuterNotebook.SetBounds(0, 0, W, H);
+  WizardForm.InnerNotebook.SetBounds(0, 0, W, H);
   WizardForm.InnerPage.Color := clWhite;
   WizardForm.InstallingPage.Color := clWhite;
 
   LogoImg := TBitmapImage.Create(WizardForm);
   LogoImg.Parent := WizardForm.InstallingPage;
-  LogoImg.Left := ScaleX(22);
-  LogoImg.Top := ScaleY(24);
-  LogoImg.Width := ScaleX(48);
-  LogoImg.Height := ScaleY(48);
+  LogoImg.SetBounds(M, ScaleY(20), ScaleX(44), ScaleY(44));
   LogoImg.Stretch := True;
   LogoImg.Bitmap.LoadFromFile(ExpandConstant('{tmp}\updater-icon.bmp'));
 
   TitleLbl := TNewStaticText.Create(WizardForm);
   TitleLbl.Parent := WizardForm.InstallingPage;
   TitleLbl.Caption := 'Updating, please wait...';
-  TitleLbl.Left := ScaleX(84);
-  TitleLbl.Top := ScaleY(36);
+  TitleLbl.Left := M + ScaleX(56);
+  TitleLbl.Top := ScaleY(33);
   TitleLbl.AutoSize := True;
   TitleLbl.Font.Name := 'Segoe UI';
   TitleLbl.Font.Size := 10;
   TitleLbl.Font.Color := clBlack;
 
   WizardForm.ProgressGauge.Parent := WizardForm.InstallingPage;
-  WizardForm.ProgressGauge.SetBounds(ScaleX(18), ScaleY(102), ScaleX(384), ScaleY(22));
+  WizardForm.ProgressGauge.SetBounds(M, H - ScaleY(38), W - (M * 2), ScaleY(20));
 end;

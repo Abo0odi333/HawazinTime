@@ -571,7 +571,7 @@ ipcMain.handle('update:downloadOnly', async (e, { downloadUrl, version }) => {
   try {
     const prefix = /update\.exe$/i.test(downloadUrl) ? 'HawazinTime-Update-' : 'HawazinTime-Setup-';
     const tmpExe = path.join(os.tmpdir(), `${prefix}${String(version || 'latest').replace(/[^0-9a-zA-Z.-]/g, '')}.exe`);
-    if (fs.existsSync(tmpExe) && fs.statSync(tmpExe).size > 1000000) {
+    if (fs.existsSync(tmpExe) && fs.statSync(tmpExe).size > 200000) {
       return { ok: true, filePath: tmpExe, version };
     }
     const res = await fetch(downloadUrl, { headers: { 'User-Agent': 'HawazinTime-Updater' } });

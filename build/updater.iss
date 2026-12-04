@@ -65,6 +65,7 @@ begin
   WizardForm.BackButton.Visible := False;
   WizardForm.NextButton.Visible := False;
   WizardForm.CancelButton.Visible := False;
+  WizardForm.CancelButton.SetBounds(-500, -500, 0, 0);
 
   LogoImg := TBitmapImage.Create(WizardForm);
   LogoImg.Parent := WizardForm;
@@ -95,6 +96,8 @@ var
   I: Integer;
 begin
   if CurStep = ssInstall then begin
+    WizardForm.CancelButton.Visible := False;
+    WizardForm.CancelButton.SetBounds(-500, -500, 0, 0);
     ProgBar.Position := 25;
     WizardForm.Update;
     Sleep(220);

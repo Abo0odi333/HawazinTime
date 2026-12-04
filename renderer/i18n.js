@@ -486,7 +486,15 @@ const EXACT = {
   'تغيير وقت التحضير': 'Change Attendance Time',
   'وقت التحضير الجديد': 'New Attendance Time',
   'الافتراضي': 'Default',
-  'طالب': 'Student'
+  'طالب': 'Student',
+  'قوالب الدوام المعتمدة (السعودية)': 'Official Saudi School Schedules',
+  'بدّل أوقات التحضير والتأخير الافتراضية بضغطة زر حسب الموسم الدراسي': 'Switch default attendance & late times in one click by school season',
+  'الدوام الصيفي': 'Summer Schedule',
+  'الدوام الشتوي': 'Winter Schedule',
+  'دوام رمضان': 'Ramadan Schedule',
+  'تم تطبيق الدوام الصيفي': 'Applied Summer Schedule',
+  'تم تطبيق الدوام الشتوي': 'Applied Winter Schedule',
+  'تم تطبيق دوام رمضان': 'Applied Ramadan Schedule'
 };
 
 const PATTERNS = [

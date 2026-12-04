@@ -112,22 +112,33 @@ function runDailyAutoBackup() {
   } catch {}
 }
 
+let lastKnownStudentCount = 0;
 function readDbFile() {
-  try { return fs.existsSync(dbFile) ? JSON.parse(fs.readFileSync(dbFile, 'utf8')) : null; }
-  catch (e) { try { return JSON.parse(fs.readFileSync(dbFile + '.bak', 'utf8')); } catch { return null; } }
+  try {
+    const db = fs.existsSync(dbFile) ? JSON.parse(fs.readFileSync(dbFile, 'utf8')) : null;
+    if (db && Array.isArray(db.students)) lastKnownStudentCount = db.students.length;
+    return db;
+  } catch (e) {
+    try {
+      const db = JSON.parse(fs.readFileSync(dbFile + '.bak', 'utf8'));
+      if (db && Array.isArray(db.students)) lastKnownStudentCount = db.students.length;
+      return db;
+    } catch { return null; }
+  }
 }
 function writeDbFile(db) {
-  const tmp = dbFile + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(db));
+  const tmp = `${dbFile}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
   try {
-    if (fs.existsSync(dbFile)) {
-      const old = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
-      if (old && Array.isArray(old.students) && old.students.length > 0) {
-        fs.copyFileSync(dbFile, dbFile + '.bak');
-      }
+    fs.writeFileSync(tmp, JSON.stringify(db));
+    if (lastKnownStudentCount > 0 && fs.existsSync(dbFile)) {
+      try { fs.copyFileSync(dbFile, dbFile + '.bak'); } catch {}
     }
-  } catch {}
-  fs.renameSync(tmp, dbFile);
+    fs.renameSync(tmp, dbFile);
+    if (db && Array.isArray(db.students)) lastKnownStudentCount = db.students.length;
+  } catch (e) {
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+    throw e;
+  }
   if (typeof broadcastShareDbChanged === 'function') broadcastShareDbChanged();
 }
 
@@ -1938,11 +1949,13 @@ ipcMain.handle('net:setStaticIp', (_e, { adapter, ip, mask, gateway, dns }) => n
   const ad = safe(adapter), i = safe(ip), m = safe(mask), g = safe(gateway), d = safe(dns || '8.8.8.8');
   const cmds = [
     `netsh interface ip set address name="${ad}" static ${i} ${m}${g ? ' ' + g : ''}`,
-    `netsh interface ip set dns name="${ad}" static ${d}`
+    `if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`,
+    `netsh interface ip set dns name="${ad}" static ${d}`,
+    `exit $LASTEXITCODE`
   ].join(' ; ');
-  const ps = `Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command','${cmds.replace(/'/g, "''")}'`;
+  const ps = `$p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile','-Command','${cmds.replace(/'/g, "''")}'; exit $p.ExitCode`;
   execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], { timeout: 30000 }, err => {
-    if (err) return resolve({ ok: false, error: 'تم إلغاء طلب صلاحيات المسؤول أو تعذر التثبيت' });
+    if (err) return resolve({ ok: false, error: 'تعذر تثبيت الـ IP أو تم إلغاء صلاحيات المسؤول' });
     resolve({ ok: true });
   });
 }));
@@ -1951,10 +1964,10 @@ ipcMain.handle('net:setDhcp', (_e, { adapter }) => new Promise(resolve => {
   if (!adapter) return resolve({ ok: false, error: 'اسم المحول غير معروف' });
   const { execFile } = require('child_process');
   const ad = String(adapter || '').replace(/["'`$;|&]/g, '');
-  const cmds = `netsh interface ip set address name="${ad}" dhcp ; netsh interface ip set dns name="${ad}" dhcp`;
-  const ps = `Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command','${cmds.replace(/'/g, "''")}'`;
+  const cmds = `netsh interface ip set address name="${ad}" dhcp ; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } ; netsh interface ip set dns name="${ad}" dhcp ; exit $LASTEXITCODE`;
+  const ps = `$p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile','-Command','${cmds.replace(/'/g, "''")}'; exit $p.ExitCode`;
   execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], { timeout: 30000 }, err => {
-    if (err) return resolve({ ok: false, error: 'تم إلغاء طلب صلاحيات المسؤول' });
+    if (err) return resolve({ ok: false, error: 'تعذر إعادة DHCP أو تم إلغاء صلاحيات المسؤول' });
     resolve({ ok: true });
   });
 }));
@@ -2191,53 +2204,48 @@ function startShareServer() {
           return sendJson(200, { ok: true, hostId: shareState.hostId, hostName: os.hostname(), hostVersion: app.getVersion(), port: SHARE_HTTP_PORT, activated: isHostActivated(db), ips: getLocalIps() });
         }
 
+        const authClient = (allowQuery = false) => {
+          const token = (allowQuery ? u.searchParams.get('token') : '') || req.headers['x-share-token'] || '';
+          const cVer = (allowQuery ? u.searchParams.get('ver') : '') || req.headers['x-app-version'] || '';
+          const hVer = app.getVersion();
+          if (cVer && cVer !== hVer) { sendJson(426, { ok: false, error: 'version_mismatch', hostVersion: hVer, clientVersion: cVer }); return null; }
+          const db = readDbFile();
+          const client = token && db && db.settings && Array.isArray(db.settings.sharedClients) && db.settings.sharedClients.find(x => x.token === token);
+          if (!client) { sendJson(401, { ok: false, error: 'Unauthorized' }); return null; }
+          return { db, client, hVer };
+        };
+
         if (p === '/share/status' && req.method === 'GET') {
           const cid = u.searchParams.get('clientId') || '';
           const r = shareState.requests.get(cid);
           if (!r) {
             const db = readDbFile();
             const ex = (db && db.settings && Array.isArray(db.settings.sharedClients)) ? db.settings.sharedClients.find(x => x.clientId === cid) : null;
-            if (ex) return sendJson(200, { status: 'approved', token: ex.token, hostName: os.hostname() });
+            if (ex) return sendJson(200, { status: 'approved', hostName: os.hostname() });
             return sendJson(200, { status: 'none' });
           }
-          return sendJson(200, { status: r.status, hostName: os.hostname(), token: r.status === 'approved' ? r.token : undefined });
+          return sendJson(200, { status: r.status, hostName: os.hostname() });
         }
 
         if (p === '/share/events' && req.method === 'GET') {
-          const token = u.searchParams.get('token') || req.headers['x-share-token'] || '';
-          const cVer = u.searchParams.get('ver') || req.headers['x-app-version'] || '';
-          const hVer = app.getVersion();
-          if (cVer && cVer !== hVer) return sendJson(426, { ok: false, error: 'version_mismatch', hostVersion: hVer, clientVersion: cVer });
-          const db = readDbFile();
-          const client = token && db && db.settings && Array.isArray(db.settings.sharedClients) && db.settings.sharedClients.find(x => x.token === token);
-          if (!client) return sendJson(401, { ok: false, error: 'Unauthorized' });
+          const auth = authClient(true);
+          if (!auth) return;
           res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' });
-          res.write(`data: ${JSON.stringify({ type: 'hello', rev: shareState.rev, hostVersion: hVer })}\n\n`);
-          shareState.sseClients.set(res, { token, clientId: client.clientId });
+          res.write(`data: ${JSON.stringify({ type: 'hello', rev: shareState.rev, hostVersion: auth.hVer })}\n\n`);
+          shareState.sseClients.set(res, { token: auth.client.token, clientId: auth.client.clientId });
           req.on('close', () => shareState.sseClients.delete(res));
           return;
         }
 
         if (p === '/share/adms/status' && req.method === 'GET') {
-          const token = req.headers['x-share-token'] || '';
-          const cVer = req.headers['x-app-version'] || '';
-          const hVer = app.getVersion();
-          if (cVer && cVer !== hVer) return sendJson(426, { ok: false, error: 'version_mismatch', hostVersion: hVer, clientVersion: cVer });
-          const db = readDbFile();
-          const ok = token && db && db.settings && Array.isArray(db.settings.sharedClients) && db.settings.sharedClients.some(x => x.token === token);
-          if (!ok) return sendJson(401, { ok: false, error: 'Unauthorized' });
+          if (!authClient()) return;
           return sendJson(200, getAdmsStatusPayload());
         }
 
         if (p === '/share/db' && req.method === 'GET') {
-          const token = req.headers['x-share-token'] || '';
-          const cVer = req.headers['x-app-version'] || '';
-          const hVer = app.getVersion();
-          if (cVer && cVer !== hVer) return sendJson(426, { ok: false, error: 'version_mismatch', hostVersion: hVer, clientVersion: cVer });
-          const db = readDbFile();
-          const ok = token && db && db.settings && Array.isArray(db.settings.sharedClients) && db.settings.sharedClients.some(x => x.token === token);
-          if (!ok) return sendJson(401, { ok: false, error: 'Unauthorized' });
-          return sendJson(200, db);
+          const auth = authClient();
+          if (!auth) return;
+          return sendJson(200, auth.db);
         }
 
         if (req.method === 'POST') {
@@ -2292,13 +2300,9 @@ function startShareServer() {
                 return sendJson(200, { ok: true, token, hostName: os.hostname() });
               }
               if (p === '/share/adms/action') {
-                const token = req.headers['x-share-token'] || '';
-                const cVer = req.headers['x-app-version'] || '';
-                const hVer = app.getVersion();
-                if (cVer && cVer !== hVer) return sendJson(426, { ok: false, error: 'version_mismatch', hostVersion: hVer, clientVersion: cVer });
-                const cur = readDbFile();
-                const ok = token && cur && cur.settings && Array.isArray(cur.settings.sharedClients) && cur.settings.sharedClients.some(x => x.token === token);
-                if (!ok) return sendJson(401, { ok: false, error: 'Unauthorized' });
+                const auth = authClient();
+                if (!auth) return;
+                const cur = auth.db;
                 const act = String(body.action || '');
                 const pl = body.payload || {};
                 const snsAll = [...new Set([...admsState.connectedSns, ...((cur && cur.devices || []).map(d => d.sn).filter(Boolean))])];
@@ -2380,13 +2384,9 @@ function startShareServer() {
                 return sendJson(400, { ok: false });
               }
               if (p === '/share/db') {
-                const token = req.headers['x-share-token'] || '';
-                const cVer = req.headers['x-app-version'] || '';
-                const hVer = app.getVersion();
-                if (cVer && cVer !== hVer) return sendJson(426, { ok: false, error: 'version_mismatch', hostVersion: hVer, clientVersion: cVer });
-                const cur = readDbFile();
-                const ok = token && cur && cur.settings && Array.isArray(cur.settings.sharedClients) && cur.settings.sharedClients.some(x => x.token === token);
-                if (!ok) return sendJson(401, { ok: false, error: 'Unauthorized' });
+                const auth = authClient();
+                if (!auth) return;
+                const cur = auth.db;
                 if (body && Array.isArray(body.students) && Array.isArray(body.devices)) {
                   // حماية قصوى: منع أي جهاز تابع من مسح طلاب المضيف بقاعدة بيانات فاضية
                   if (cur && Array.isArray(cur.students) && cur.students.length > 0 && body.students.length === 0 && !body._explicitWipe) {
@@ -2613,13 +2613,6 @@ ipcMain.handle('share:pollConnect', async () => {
   try {
     const res = await fetch(`http://${c.hostIp}:${c.hostPort || SHARE_HTTP_PORT}/share/status?clientId=${encodeURIComponent(c.clientId)}`);
     const data = await res.json();
-    if (data.status === 'approved' && data.token) {
-      c.token = data.token;
-      c.hostName = data.hostName || c.hostName;
-      upsertSavedHost(c, c);
-      writeConnectCfg(c);
-      startClientSyncStream();
-    }
     return { ok: true, ...data };
   } catch {
     return { ok: false, status: 'error' };

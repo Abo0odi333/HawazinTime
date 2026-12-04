@@ -63,7 +63,12 @@ jobs:
         if: steps.check.outputs.exists == 'false'
         shell: pwsh
         run: |
-          npx --yes electron-builder --win nsis --publish never -c.nsis.oneClick=true -c.nsis.allowToChangeInstallationDirectory=false -c.win.artifactName=HawazinTime-Update.exe
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $pkg.build.nsis.oneClick = $true
+          $pkg.build.nsis.allowToChangeInstallationDirectory = $false
+          $pkg.build.win.artifactName = "HawazinTime-Update.exe"
+          $pkg | ConvertTo-Json -Depth 10 | Set-Content package.json -Encoding utf8
+          npx --yes electron-builder --win nsis --publish never
           Copy-Item "dist/HawazinTime-Update.exe" "release-assets/HawazinTime-Update.exe" -Force
 
       - name: Publish GitHub Release

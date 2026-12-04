@@ -59,17 +59,15 @@ jobs:
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           Copy-Item "dist/HawazinTime-Setup.exe" "release-assets/HawazinTime-Setup.exe" -Force
 
-      - name: Build HawazinTime Updater (Native Progress Bar)
+      - name: Build HawazinTime Updater (Inno Setup native progress bar + icon)
         if: steps.check.outputs.exists == 'false'
         shell: pwsh
         run: |
-          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
-          $pkg.build.nsis.oneClick = $true
-          $pkg.build.nsis.allowToChangeInstallationDirectory = $false
-          $pkg.build.win.artifactName = "HawazinTime-Update.exe"
-          $pkg | ConvertTo-Json -Depth 10 | Set-Content package.json -Encoding utf8
-          npx --yes electron-builder --win nsis --publish never
-          Copy-Item "dist/HawazinTime-Update.exe" "release-assets/HawazinTime-Update.exe" -Force
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" "build\updater.iss"
 
       - name: Publish GitHub Release
         if: steps.check.outputs.exists == 'false'

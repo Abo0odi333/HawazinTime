@@ -566,55 +566,11 @@ ipcMain.handle('update:check', async () => {
   }
 });
 
-function spawnSteamUpdateDialog() {
-  try {
-    const { spawn } = require('child_process');
-    const ps = [
-      'Add-Type -AssemblyName System.Windows.Forms',
-      'Add-Type -AssemblyName System.Drawing',
-      '$f = New-Object System.Windows.Forms.Form',
-      '$f.Text = "HawazinTime"',
-      '$f.Size = New-Object System.Drawing.Size(420, 145)',
-      '$f.StartPosition = "CenterScreen"',
-      '$f.FormBorderStyle = "FixedDialog"',
-      '$f.MaximizeBox = $false',
-      '$f.MinimizeBox = $false',
-      '$f.TopMost = $true',
-      '$f.BackColor = [System.Drawing.Color]::White',
-      '$l1 = New-Object System.Windows.Forms.Label',
-      '$l1.Text = "Updating HawazinTime..."',
-      '$l1.Location = New-Object System.Drawing.Point(18, 16)',
-      '$l1.AutoSize = $true',
-      '$l1.Font = New-Object System.Drawing.Font("Segoe UI", 10)',
-      '$pb = New-Object System.Windows.Forms.ProgressBar',
-      '$pb.Location = New-Object System.Drawing.Point(18, 44)',
-      '$pb.Size = New-Object System.Drawing.Size(368, 22)',
-      '$pb.Style = "Marquee"',
-      '$pb.MarqueeAnimationSpeed = 25',
-      '$l2 = New-Object System.Windows.Forms.Label',
-      '$l2.Text = "Extracting package..."',
-      '$l2.Location = New-Object System.Drawing.Point(18, 76)',
-      '$l2.AutoSize = $true',
-      '$l2.Font = New-Object System.Drawing.Font("Segoe UI", 9)',
-      '$l2.ForeColor = [System.Drawing.Color]::DimGray',
-      '$f.Controls.AddRange(@($l1, $pb, $l2))',
-      '$t = New-Object System.Windows.Forms.Timer',
-      '$t.Interval = 600',
-      '$script:ticks = 0',
-      '$t.Add_Tick({ $script:ticks++; if ($script:ticks -gt 6 -and (Get-Process -Name "HawazinTime" -ErrorAction SilentlyContinue)) { $f.Close() }; if ($script:ticks -gt 80) { $f.Close() } })',
-      '$t.Start()',
-      '[void]$f.ShowDialog()'
-    ].join('\r\n');
-    const enc = Buffer.from(ps, 'utf16le').toString('base64');
-    const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc], { detached: true, stdio: 'ignore' });
-    child.unref();
-  } catch {}
-}
-
 ipcMain.handle('update:downloadOnly', async (e, { downloadUrl, version }) => {
   if (!downloadUrl) return { ok: false, error: 'رابط التحميل غير متوفر' };
   try {
-    const tmpExe = path.join(os.tmpdir(), `HawazinTime-Setup-${String(version || 'latest').replace(/[^0-9a-zA-Z.-]/g, '')}.exe`);
+    const prefix = /update\.exe$/i.test(downloadUrl) ? 'HawazinTime-Update-' : 'HawazinTime-Setup-';
+    const tmpExe = path.join(os.tmpdir(), `${prefix}${String(version || 'latest').replace(/[^0-9a-zA-Z.-]/g, '')}.exe`);
     if (fs.existsSync(tmpExe) && fs.statSync(tmpExe).size > 1000000) {
       return { ok: true, filePath: tmpExe, version };
     }
@@ -640,9 +596,19 @@ ipcMain.handle('update:downloadOnly', async (e, { downloadUrl, version }) => {
   }
 });
 
+function launchInstallerExe(exePath, silentUpdate) {
+  if (silentUpdate) {
+    // Use ShellExecute via hidden cmd start so UAC elevates cleanly and Inno Setup opens its compact icon+progress bar (/SILENT)
+    const child = spawn('cmd.exe', ['/c', 'start', '', exePath, '/SILENT'], { detached: true, stdio: 'ignore', windowsHide: true });
+    child.unref();
+    return Promise.resolve('');
+  }
+  return shell.openPath(exePath);
+}
+
 ipcMain.handle('update:applyDownloaded', async (_e, { filePath }) => {
   if (!filePath || !fs.existsSync(filePath)) return { ok: false, error: 'ملف التحديث غير موجود' };
-  const openErr = await shell.openPath(filePath);
+  const openErr = await launchInstallerExe(filePath, /update/i.test(path.basename(filePath)));
   if (openErr) return { ok: false, error: openErr };
   isQuitting = true;
   setTimeout(() => app.quit(), 800);
@@ -655,8 +621,9 @@ ipcMain.handle('update:install', async (e, { downloadUrl }) => {
     const res = await fetch(downloadUrl, { headers: { 'User-Agent': 'HawazinTime-Updater' } });
     if (!res.ok || !res.body) return { ok: false, error: `تعذر تحميل التحديث (${res.status})` };
     const total = Number(res.headers.get('content-length') || 0);
-    const isSetup = /setup|update/i.test(downloadUrl);
-    const tmpExe = path.join(os.tmpdir(), (isSetup ? 'HawazinTime-Setup-' : 'HawazinTime-update-') + Date.now() + '.exe');
+    const isUpdate = /update\.exe$/i.test(downloadUrl);
+    const isSetup = isUpdate || /setup/i.test(downloadUrl);
+    const tmpExe = path.join(os.tmpdir(), (isUpdate ? 'HawazinTime-Update-' : isSetup ? 'HawazinTime-Setup-' : 'HawazinTime-update-') + Date.now() + '.exe');
     const out = fs.createWriteStream(tmpExe);
     const reader = res.body.getReader();
     let downloaded = 0, lastPct = -1;
@@ -670,7 +637,7 @@ ipcMain.handle('update:install', async (e, { downloadUrl }) => {
     }
     await new Promise((resolve, reject) => { out.end(); out.on('close', resolve); out.on('error', reject); });
     if (isSetup) {
-      const openErr = await shell.openPath(tmpExe);
+      const openErr = await launchInstallerExe(tmpExe, isUpdate);
       if (openErr) return { ok: false, error: openErr };
       isQuitting = true;
       setTimeout(() => app.quit(), 800);

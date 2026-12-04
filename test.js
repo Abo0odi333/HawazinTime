@@ -25,6 +25,10 @@ test('package.json & icon.ico integrity', () => {
   assert.strictEqual(ico.readUInt16LE(0), 0);
   assert.strictEqual(ico.readUInt16LE(2), 1, 'valid ICO header');
   assert.ok(ico.readUInt16LE(4) >= 4, 'multi-resolution ICO');
+  // Frame 1 (32x32) must be spec-compliant Win32 BMP+AND mask (40+4096+128=4264 bytes, planes=1) for NSIS SpiderBanner
+  assert.strictEqual(ico[6 + 16], 32, '32x32 frame width');
+  assert.strictEqual(ico.readUInt16LE(6 + 16 + 4), 1, '32x32 frame planes=1');
+  assert.strictEqual(ico.readUInt32LE(6 + 16 + 8), 4264, '32x32 frame full DIB+AND mask');
 });
 
 test('Arabic search normalization (matchQuery)', () => {

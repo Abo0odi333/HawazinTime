@@ -51,10 +51,20 @@ jobs:
         shell: pwsh
         run: npm install
 
-      - name: Build HawazinTime Setup installer
+      - name: Build HawazinTime Setup installer (Wizard)
         if: steps.check.outputs.exists == 'false'
         shell: pwsh
-        run: npx --yes electron-builder --win nsis --publish never
+        run: |
+          npx --yes electron-builder --win nsis --publish never
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Copy-Item "dist/HawazinTime-Setup.exe" "release-assets/HawazinTime-Setup.exe" -Force
+
+      - name: Build HawazinTime Updater (Native Progress Bar)
+        if: steps.check.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          npx --yes electron-builder --win nsis --publish never -c.nsis.oneClick=true -c.nsis.allowToChangeInstallationDirectory=false -c.win.artifactName=HawazinTime-Update.exe
+          Copy-Item "dist/HawazinTime-Update.exe" "release-assets/HawazinTime-Update.exe" -Force
 
       - name: Publish GitHub Release
         if: steps.check.outputs.exists == 'false'
@@ -62,6 +72,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${{ steps.ver.outputs.tag }}" "dist/HawazinTime-Setup.exe" `
+          gh release create "${{ steps.ver.outputs.tag }}" "release-assets/HawazinTime-Setup.exe" "release-assets/HawazinTime-Update.exe" `
             --title "HawazinTime ${{ steps.ver.outputs.tag }}" `
             --generate-notes

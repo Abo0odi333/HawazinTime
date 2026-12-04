@@ -882,7 +882,7 @@ ipcMain.handle('update:check', async () => {
       const m = webRes.ok && webRes.url && webRes.url.match(/\/releases\/tag\/v?([\d.]+)/i);
       if (m) {
         const latest = m[1];
-        const dlUrl = `https://github.com/${GITHUB_REPO}/releases/download/v${latest}/HawazinTime-Setup.exe`;
+        const dlUrl = `https://github.com/${GITHUB_REPO}/releases/download/v${latest}/HawazinTime-Update.exe`;
         return {
           ok: true, current, latest, hasUpdate: cmpVer(latest, current) > 0,
           notes: '', publishedAt: '', downloadUrl: dlUrl, assetSize: 0, htmlUrl: webRes.url
@@ -892,7 +892,7 @@ ipcMain.handle('update:check', async () => {
     }
     const rel = await res.json();
     const latest = String(rel.tag_name || '').replace(/^v/i, '');
-    const exeAsset = (rel.assets || []).find(a => /\.exe$/i.test(a.name));
+    const exeAsset = (rel.assets || []).find(a => /update\.exe$/i.test(a.name)) || (rel.assets || []).find(a => /\.exe$/i.test(a.name));
     const hasUpdate = Boolean(latest && cmpVer(latest, current) > 0 && exeAsset);
     return {
       ok: true, current, latest: latest || current, hasUpdate,
@@ -995,7 +995,7 @@ ipcMain.handle('update:install', async (e, { downloadUrl }) => {
     const res = await fetch(downloadUrl, { headers: { 'User-Agent': 'HawazinTime-Updater' } });
     if (!res.ok || !res.body) return { ok: false, error: `تعذر تحميل التحديث (${res.status})` };
     const total = Number(res.headers.get('content-length') || 0);
-    const isSetup = /setup/i.test(downloadUrl);
+    const isSetup = /setup|update/i.test(downloadUrl);
     const tmpExe = path.join(os.tmpdir(), (isSetup ? 'HawazinTime-Setup-' : 'HawazinTime-update-') + Date.now() + '.exe');
     const out = fs.createWriteStream(tmpExe);
     const reader = res.body.getReader();

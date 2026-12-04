@@ -1189,7 +1189,16 @@ function render() {
       inp.addEventListener('input', () => { ui.qsQuery = inp.value; ui.quickSearch = true; sb.classList.add('open'); fillQsList(); });
       inp.addEventListener('keydown', e => {
         if (e.key === 'Escape') { e.preventDefault(); A.closeQuickSearch(); }
-        else if (e.key === 'Enter') { const first = $('#qsList .qs-item'); if (first) first.click(); }
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          const items = [...document.querySelectorAll('#qsList .qs-item')];
+          if (!items.length) return;
+          const cur = Math.max(0, items.findIndex(x => x.classList.contains('on')));
+          const next = (cur + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+          items.forEach((x, idx) => x.classList.toggle('on', idx === next));
+          items[next].scrollIntoView({ block: 'nearest' });
+        }
+        else if (e.key === 'Enter') { const active = $('#qsList .qs-item.on') || $('#qsList .qs-item'); if (active) active.click(); }
       });
       document.addEventListener('mousedown', e => { if (ui.quickSearch && !sb.contains(e.target)) A.closeQuickSearch(); });
     }

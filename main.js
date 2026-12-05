@@ -1882,6 +1882,17 @@ function startShareServer() {
           req.on('end', () => {
             try {
               const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+              if (p === '/share/vnet/heartbeat') {
+                const hn = String(body.hostname || 'جهاز').trim();
+                const cid = String(body.clientId || hn).trim();
+                const sec = String(body.sec || '').trim();
+                const c = readConnectCfg();
+                const expectedSec = (c.vnet && c.vnet.name && c.vnet.secret) ? vnetSecretHash(c.vnet.name, c.vnet.secret) : '';
+                if (expectedSec && sec && sec !== expectedSec) return sendJson(200, { ok: false, badSecret: true });
+                if (isVnetKicked(hn, cid)) return sendJson(200, { ok: false, kicked: true });
+                vnetState.hostPeers.set(cid, { clientId: cid, hostname: hn, ip: String(body.ip || reqIp || '-'), lastSeen: Date.now() });
+                return sendJson(200, { ok: true, hostName: os.hostname(), hostId: shareState.hostId, peers: listVnetPeersForApi() });
+              }
               if (p === '/share/request') {
                 const cid = String(body.clientId || '').trim();
                 const cname = String(body.clientName || 'جهاز').trim();
@@ -2272,28 +2283,41 @@ ipcMain.handle('share:verifyPin', async (_e, { pin }) => {
   }
 });
 
-// ---------- السيرفر المحلي الافتراضي (EasyTier Mesh VPN — --no-tun) ----------
-const EASYTIER_VER = 'v2.6.4';
-const EASYTIER_ZIP_URL = `https://github.com/EasyTier/EasyTier/releases/download/${EASYTIER_VER}/easytier-windows-x86_64-${EASYTIER_VER}.zip`;
-const VNET_HOST_IP = '10.144.144.1';
+// ---------- السيرفر المحلي الافتراضي (Cloudflare Tunnel + AES-256-GCM Rendezvous) ----------
+const https = require('https');
+const CF_EXE_URL = 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe';
 const VNET_PROXY_PORT = 47825;
-const VNET_PUBLIC_PEERS = [
-  'tcp://public.easytier.top:11010',
-  'tcp://public2.easytier.top:11010',
-  'tcp://public.easytier.cn:11010'
-];
-const vnetDir = path.join(dataDir, 'easytier');
-const vnetCorePath = path.join(vnetDir, 'easytier-core.exe');
-const vnetCliPath = path.join(vnetDir, 'easytier-cli.exe');
-const vnetReadyMarker = path.join(vnetDir, '.ready-v2');
+const cfExePath = path.join(dataDir, 'cloudflared.exe');
 
 const vnetState = {
-  proc: null, running: false, downloading: false, dlPct: 0,
-  error: '', myIp: '', peers: [], hostReachable: false, hostName: '', pollT: null
+  proc: null, proxySrv: null, running: false, downloading: false, dlPct: 0,
+  error: '', tunnelUrl: '', myIp: '', peers: [], hostPeers: new Map(),
+  hostReachable: false, hostName: '', pollT: null, pubT: null
 };
 
 const normIp = ip => String(ip || '').split('/')[0].trim();
-const vnetSecretHash = (name, secret) => crypto.createHash('sha256').update(`${String(name || '').trim()}:${String(secret || '').trim()}`).digest('hex');
+const vnetTopic = name => 'htv2-' + crypto.createHash('sha256').update('ht-topic:' + String(name || '').trim().toLowerCase()).digest('hex').slice(0, 24);
+const vnetKey = (name, secret) => crypto.createHash('sha256').update(`ht-key:${String(name || '').trim().toLowerCase()}:${String(secret || '').trim()}`).digest();
+const vnetSecretHash = (name, secret) => crypto.createHash('sha256').update(`${String(name || '').trim().toLowerCase()}:${String(secret || '').trim()}`).digest('hex');
+
+function vnetEncrypt(obj, name, secret) {
+  const key = vnetKey(name, secret);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([cipher.update(JSON.stringify(obj), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([iv, tag, enc]).toString('base64');
+}
+function vnetDecrypt(b64, name, secret) {
+  const buf = Buffer.from(String(b64 || '').trim(), 'base64');
+  if (buf.length < 29) throw new Error('bad payload');
+  const key = vnetKey(name, secret);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(0, 12));
+  decipher.setAuthTag(buf.subarray(12, 28));
+  const dec = Buffer.concat([decipher.update(buf.subarray(28)), decipher.final()]);
+  return JSON.parse(dec.toString('utf8'));
+}
+
 function isVnetKicked(hostname, ip) {
   const c = readConnectCfg();
   const list = (c.vnet && Array.isArray(c.vnet.kicked)) ? c.vnet.kicked : [];
@@ -2304,32 +2328,31 @@ function isVnetKicked(hostname, ip) {
     (nip && nip !== '127.0.0.1' && k.ip && normIp(k.ip) === nip)
   );
 }
-function isEasyTierInstalled() {
-  return fs.existsSync(vnetCorePath) && fs.existsSync(vnetCliPath) && fs.existsSync(vnetReadyMarker);
-}
-function findFileRec(dir, targetName) {
-  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, ent.name);
-    if (ent.isDirectory()) { const r = findFileRec(full, targetName); if (r) return r; }
-    else if (ent.name.toLowerCase() === targetName.toLowerCase()) return full;
+
+function listVnetPeersForApi() {
+  const now = Date.now();
+  const out = [{ hostname: os.hostname(), ipv4: 'Host', cost: 'local', latMs: '-', isSelf: true, isHost: true }];
+  for (const [cid, p] of vnetState.hostPeers.entries()) {
+    if (now - p.lastSeen > 30000) { vnetState.hostPeers.delete(cid); continue; }
+    out.push({ hostname: p.hostname, ipv4: cid.slice(0, 10), cost: 'p2p', latMs: 'متصل', isSelf: false, isHost: false });
   }
-  return null;
+  return out;
 }
-async function ensureEasyTierBinary() {
-  if (isEasyTierInstalled()) return true;
+
+async function ensureCloudflared() {
+  if (fs.existsSync(cfExePath) && fs.statSync(cfExePath).size > 5000000) return true;
   if (vnetState.downloading) return false;
   vnetState.downloading = true; vnetState.dlPct = 0; vnetState.error = '';
   const sendPct = pct => {
     vnetState.dlPct = pct;
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('vnet:progress', { pct, downloading: true });
   };
-  const tmpZip = path.join(os.tmpdir(), `easytier-${Date.now()}.zip`);
-  const tmpExt = path.join(os.tmpdir(), `easytier-ext-${Date.now()}`);
+  const tmpExe = cfExePath + '.tmp';
   try {
-    const res = await fetch(EASYTIER_ZIP_URL, { headers: { 'User-Agent': 'HawazinTime-VNet' } });
-    if (!res.ok || !res.body) throw new Error(`تعذر تحميل محرك الشبكة (${res.status})`);
+    const res = await fetch(CF_EXE_URL, { headers: { 'User-Agent': 'HawazinTime-VNet' } });
+    if (!res.ok || !res.body) throw new Error(`تعذر تحميل محرك النفق (${res.status})`);
     const total = Number(res.headers.get('content-length') || 0);
-    const out = fs.createWriteStream(tmpZip);
+    const out = fs.createWriteStream(tmpExe);
     const reader = res.body.getReader();
     let got = 0, lastPct = -1;
     while (true) {
@@ -2337,154 +2360,162 @@ async function ensureEasyTierBinary() {
       if (done) break;
       out.write(Buffer.from(value));
       got += value.length;
-      const pct = total ? Math.min(95, Math.round((got / total) * 95)) : 50;
+      const pct = total ? Math.min(99, Math.round((got / total) * 99)) : 50;
       if (pct !== lastPct) { lastPct = pct; sendPct(pct); }
     }
     await new Promise((resolve, reject) => { out.end(); out.on('close', resolve); out.on('error', reject); });
-    fs.mkdirSync(tmpExt, { recursive: true });
-    const { execFileSync } = require('child_process');
-    execFileSync('tar.exe', ['-xf', tmpZip, '-C', tmpExt], { windowsHide: true, timeout: 60000 });
-    const coreSrc = findFileRec(tmpExt, 'easytier-core.exe');
-    const cliSrc = findFileRec(tmpExt, 'easytier-cli.exe');
-    if (!coreSrc || !cliSrc) throw new Error('ملفات محرك الشبكة غير مكتملة داخل الأرشيف');
-    fs.mkdirSync(vnetDir, { recursive: true });
-    // Copy all .exe and .dll files from EasyTier's directory (Packet.dll, wintun.dll, etc.) so 0xC0000135 never occurs
-    const srcDir = path.dirname(coreSrc);
-    for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
-      if (ent.isFile() && /\.(exe|dll)$/i.test(ent.name)) {
-        fs.copyFileSync(path.join(srcDir, ent.name), path.join(vnetDir, ent.name));
-      }
-    }
-    fs.writeFileSync(vnetReadyMarker, EASYTIER_VER, 'utf8');
+    fs.renameSync(tmpExe, cfExePath);
     sendPct(100);
     return true;
   } catch (e) {
+    try { if (fs.existsSync(tmpExe)) fs.unlinkSync(tmpExe); } catch {}
     vnetState.error = errText(e);
     return false;
   } finally {
     vnetState.downloading = false;
-    try { if (fs.existsSync(tmpZip)) fs.unlinkSync(tmpZip); } catch {}
-    try { if (fs.existsSync(tmpExt)) fs.rmSync(tmpExt, { recursive: true, force: true }); } catch {}
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('vnet:progress', { pct: vnetState.dlPct, downloading: false });
   }
 }
 
-function buildEasyTierArgs(vnetCfg) {
-  const peerArgs = [];
-  for (const p of VNET_PUBLIC_PEERS) peerArgs.push('-p', p);
-  const common = ['--no-tun', '--use-smoltcp', '--hostname', os.hostname(), '--network-name', String(vnetCfg.name || '').trim(), '--network-secret', String(vnetCfg.secret || '').trim(), ...peerArgs];
-  if (vnetCfg.mode === 'host') return ['--ipv4', VNET_HOST_IP, ...common];
-  return ['-d', '--port-forward', `tcp://127.0.0.1:${VNET_PROXY_PORT}/${VNET_HOST_IP}:${SHARE_HTTP_PORT}`, ...common];
+async function publishVnetOffer(cfg, url) {
+  const topic = vnetTopic(cfg.name);
+  const body = vnetEncrypt({ url, hostName: os.hostname(), hostId: shareState.hostId, ts: Date.now() }, cfg.name, cfg.secret);
+  const res = await fetch(`https://ntfy.sh/${topic}`, { method: 'POST', headers: { 'Cache': 'yes', 'User-Agent': 'HawazinTime-VNet' }, body });
+  if (!res.ok) throw new Error(`تعذر نشر بيانات الشبكة (${res.status})`);
+}
+
+async function fetchVnetOffer(cfg) {
+  const topic = vnetTopic(cfg.name);
+  const res = await fetch(`https://ntfy.sh/${topic}/json?poll=1&since=30m`, { headers: { 'User-Agent': 'HawazinTime-VNet' } });
+  if (!res.ok) return { ok: false, error: `تعذر الوصول لخادم الربط (${res.status})` };
+  const text = await res.text();
+  const lines = text.split(/\r?\n/).filter(Boolean);
+  const msgs = [];
+  for (const ln of lines) {
+    try { const j = JSON.parse(ln); if (j.event === 'message' && j.message) msgs.push(j.message); } catch {}
+  }
+  if (!msgs.length) return { ok: false, error: 'اسم الشبكة غير موجود أو مدير الشبكة غير متصل حالياً' };
+  let lastBadSecret = false;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    try {
+      const dec = vnetDecrypt(msgs[i], cfg.name, cfg.secret);
+      if (dec && dec.url && /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(dec.url)) {
+        return { ok: true, offer: dec };
+      }
+    } catch { lastBadSecret = true; }
+  }
+  return { ok: false, error: lastBadSecret ? 'كلمة سر الشبكة غير صحيحة' : 'بيانات الشبكة غير صالحة' };
+}
+
+function startLocalHttpProxy(targetUrl) {
+  if (vnetState.proxySrv) { try { vnetState.proxySrv.close(); } catch {} vnetState.proxySrv = null; }
+  const target = new URL(targetUrl);
+  const srv = http.createServer((req, res) => {
+    const hdrs = Object.assign({}, req.headers, { host: target.host });
+    const proxyReq = https.request({
+      hostname: target.hostname, port: 443, path: req.url, method: req.method, headers: hdrs
+    }, proxyRes => {
+      res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+      proxyRes.pipe(res);
+    });
+    proxyReq.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end('Tunnel offline'); });
+    req.pipe(proxyReq);
+  });
+  srv.on('error', () => {});
+  srv.listen(VNET_PROXY_PORT, '127.0.0.1');
+  vnetState.proxySrv = srv;
 }
 
 function stopVnet() {
   if (vnetState.pollT) { clearInterval(vnetState.pollT); vnetState.pollT = null; }
-  if (vnetState.proc) {
-    try { vnetState.proc.kill(); } catch {}
-    vnetState.proc = null;
-  }
+  if (vnetState.pubT) { clearInterval(vnetState.pubT); vnetState.pubT = null; }
+  if (vnetState.proc) { try { vnetState.proc.kill(); } catch {} vnetState.proc = null; }
+  if (vnetState.proxySrv) { try { vnetState.proxySrv.close(); } catch {} vnetState.proxySrv = null; }
   vnetState.running = false;
+  vnetState.tunnelUrl = '';
   vnetState.peers = [];
+  vnetState.hostPeers.clear();
   vnetState.myIp = '';
   vnetState.hostReachable = false;
   vnetState.hostName = '';
-  for (const [k, v] of shareState.peers.entries()) {
+  for (const k of [...shareState.peers.keys()]) {
     if (String(k).startsWith('vnet-')) shareState.peers.delete(k);
   }
 }
 
-async function fetchVnetPeers() {
-  if (!vnetState.running || !fs.existsSync(vnetCliPath)) return [];
-  const { execFile } = require('child_process');
-  return new Promise(resolve => {
-    execFile(vnetCliPath, ['-o', 'json', 'peer'], { cwd: vnetDir, windowsHide: true, timeout: 4000 }, (err, stdout) => {
-      if (err || !stdout) return resolve(vnetState.peers);
-      try {
-        const raw = JSON.parse(stdout);
-        const arr = Array.isArray(raw) ? raw : [];
-        const myHost = os.hostname().toLowerCase();
-        const peers = [];
-        for (const x of arr) {
-          const hn = String(x.hostname || x.host_name || '').trim();
-          const ip = normIp(x.ipv4 || x.virtual_ipv4 || '');
-          if (!hn || /^PublicServer_/i.test(hn)) continue;
-          const cost = String(x.cost || '').trim();
-          const isSelf = cost.toLowerCase() === 'local' || hn.toLowerCase() === myHost;
-          if (isSelf && ip) vnetState.myIp = ip;
-          peers.push({
-            hostname: hn,
-            ipv4: ip || '-',
-            cost: isSelf ? 'local' : (cost.toLowerCase().includes('p2p') ? 'p2p' : 'relay'),
-            latMs: String(x.lat_ms || x.latency || '-'),
-            proto: String(x.tunnel_proto || '-'),
-            isSelf,
-            isHost: ip === VNET_HOST_IP
-          });
-        }
-        vnetState.peers = peers;
-        resolve(peers);
-      } catch { resolve(vnetState.peers); }
-    });
-  });
-}
-
-async function probeVnetHost(cfg) {
+async function sendClientHeartbeat(cfg, url) {
+  const c = readConnectCfg();
+  const t0 = Date.now();
+  const ctrl = new AbortController();
+  const tm = setTimeout(() => ctrl.abort(), 5000);
   try {
-    const sec = vnetSecretHash(cfg.name, cfg.secret);
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 3000);
-    const r = await fetch(`http://127.0.0.1:${VNET_PROXY_PORT}/share/vnet/check?host=${encodeURIComponent(os.hostname())}&ip=${encodeURIComponent(vnetState.myIp || '')}&sec=${sec}`, { signal: ctrl.signal });
-    clearTimeout(t);
+    const r = await fetch(`${url}/share/vnet/heartbeat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostname: os.hostname(), clientId: c.clientId, sec: vnetSecretHash(cfg.name, cfg.secret) }),
+      signal: ctrl.signal
+    });
+    clearTimeout(tm);
     if (!r.ok) return { reachable: false };
-    const chk = await r.json();
-    return { reachable: true, kicked: !!chk.kicked, badSecret: !!chk.badSecret, hostName: chk.hostName || '' };
+    const data = await r.json();
+    return { reachable: true, pingMs: Date.now() - t0, ...data };
   } catch {
+    clearTimeout(tm);
     return { reachable: false };
   }
 }
 
 async function pollVnetHealth() {
   if (!vnetState.running) return;
-  await fetchVnetPeers();
   const c = readConnectCfg();
-  if (c.vnet && c.vnet.mode === 'join') {
-    const res = await probeVnetHost(c.vnet);
-    if (res.reachable) {
-      if (res.kicked) {
-        stopVnet();
-        c.vnet.enabled = false;
-        writeConnectCfg(c);
-        showDesktopNotif('السيرفر المحلي — HawazinTime', 'تم طردك من الشبكة الافتراضية من قِبل مدير الشبكة', 'vnet');
-        if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('vnet:kicked');
-        return;
-      }
-      if (res.badSecret) {
-        stopVnet();
-        c.vnet.enabled = false;
-        writeConnectCfg(c);
-        vnetState.error = 'كلمة سر الشبكة غير صحيحة';
-        return;
-      }
-      try {
-        const ctrl2 = new AbortController();
-        const t2 = setTimeout(() => ctrl2.abort(), 3000);
-        const r2 = await fetch(`http://127.0.0.1:${VNET_PROXY_PORT}/share/info`, { signal: ctrl2.signal });
-        clearTimeout(t2);
-        if (r2.ok) {
-          const info = await r2.json();
-          vnetState.hostReachable = true;
-          vnetState.hostName = info.hostName || res.hostName || VNET_HOST_IP;
-          shareState.peers.set('vnet-' + (info.hostId || 'host'), {
-            hostId: 'vnet-' + (info.hostId || 'host'),
-            hostName: (info.hostName || 'المضيف') + ' (السيرفر المحلي)',
-            ip: '127.0.0.1',
-            port: VNET_PROXY_PORT,
-            lastSeen: Date.now()
-          });
-          return;
-        }
-      } catch {}
+  if (!c.vnet) return;
+  if (c.vnet.mode === 'host') {
+    vnetState.peers = listVnetPeersForApi();
+    return;
+  }
+  // Client mode: heartbeat to host; if tunnel URL changed, refresh from ntfy.sh automatically
+  let res = vnetState.tunnelUrl ? await sendClientHeartbeat(c.vnet, vnetState.tunnelUrl) : { reachable: false };
+  if (!res.reachable) {
+    const fresh = await fetchVnetOffer(c.vnet);
+    if (fresh.ok && fresh.offer.url && fresh.offer.url !== vnetState.tunnelUrl) {
+      vnetState.tunnelUrl = fresh.offer.url;
+      startLocalHttpProxy(vnetState.tunnelUrl);
+      res = await sendClientHeartbeat(c.vnet, vnetState.tunnelUrl);
     }
+  }
+  if (res.reachable) {
+    if (res.kicked) {
+      stopVnet();
+      c.vnet.enabled = false;
+      writeConnectCfg(c);
+      showDesktopNotif('السيرفر المحلي — HawazinTime', 'تم طردك من الشبكة الافتراضية من قِبل مدير الشبكة', 'vnet');
+      if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('vnet:kicked');
+      return;
+    }
+    if (res.badSecret) {
+      stopVnet();
+      c.vnet.enabled = false;
+      writeConnectCfg(c);
+      vnetState.error = 'كلمة سر الشبكة غير صحيحة';
+      return;
+    }
+    vnetState.hostReachable = true;
+    vnetState.hostName = res.hostName || 'المضيف';
+    vnetState.myIp = `${res.pingMs} ms`;
+    const myHost = os.hostname().toLowerCase();
+    vnetState.peers = (Array.isArray(res.peers) ? res.peers : []).map(p => ({
+      ...p,
+      isSelf: String(p.hostname || '').toLowerCase() === myHost,
+      latMs: p.isHost ? `${res.pingMs} ms` : p.latMs
+    }));
+    shareState.peers.set('vnet-' + (res.hostId || 'host'), {
+      hostId: 'vnet-' + (res.hostId || 'host'),
+      hostName: (res.hostName || 'المضيف') + ' (السيرفر المحلي)',
+      ip: '127.0.0.1',
+      port: VNET_PROXY_PORT,
+      lastSeen: Date.now()
+    });
+  } else {
     vnetState.hostReachable = false;
   }
 }
@@ -2493,91 +2524,105 @@ async function startVnet(overrideCfg, isAutoStart = false) {
   const c = readConnectCfg();
   const cfg = Object.assign({ enabled: false, mode: 'host', name: '', secret: '', kicked: [] }, c.vnet, overrideCfg || {});
   if (!cfg.name || !cfg.secret) return { ok: false, error: 'أدخل اسم الشبكة وكلمة السر أولاً' };
-  // Save last network credentials immediately so user doesn't have to re-type them
   c.vnet = Object.assign({}, cfg, { enabled: isAutoStart ? true : false });
   writeConnectCfg(c);
   stopVnet();
   vnetState.error = '';
-  if (!isEasyTierInstalled()) {
-    const dlOk = await ensureEasyTierBinary();
-    if (!dlOk) return { ok: false, error: vnetState.error || 'تعذر تحميل محرك الشبكة الافتراضية' };
-  }
-  const args = buildEasyTierArgs(cfg);
-  try {
-    const proc = spawn(vnetCorePath, args, { cwd: vnetDir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    vnetState.proc = proc;
-    vnetState.running = true;
-    vnetState.myIp = cfg.mode === 'host' ? VNET_HOST_IP : '';
-    let errBuf = '', earlyExit = null;
-    if (proc.stderr) proc.stderr.on('data', d => { errBuf = (errBuf + d.toString('utf8')).slice(-600); });
-    const waitStart = new Promise(resolve => {
-      const t = setTimeout(() => resolve(true), 600);
-      proc.once('exit', code => {
-        clearTimeout(t);
-        earlyExit = code;
-        resolve(false);
+
+  if (cfg.mode === 'host') {
+    const okBin = await ensureCloudflared();
+    if (!okBin) return { ok: false, error: vnetState.error || 'تعذر تحميل محرك النفق' };
+    try {
+      const proc = spawn(cfExePath, ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${SHARE_HTTP_PORT}`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      vnetState.proc = proc;
+      let errBuf = '';
+      const url = await new Promise((resolve, reject) => {
+        let done = false;
+        const tm = setTimeout(() => { if (!done) { done = true; reject(new Error('انتهت مهلة إنشاء النفق السحابي')); } }, 20000);
+        const onData = d => {
+          const s = d.toString('utf8');
+          errBuf = (errBuf + s).slice(-800);
+          const m = s.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+          if (m && !done) { done = true; clearTimeout(tm); resolve(m[0]); }
+        };
+        if (proc.stdout) proc.stdout.on('data', onData);
+        if (proc.stderr) proc.stderr.on('data', onData);
+        proc.once('exit', code => {
+          if (!done) { done = true; clearTimeout(tm); reject(new Error(errBuf.trim() || `توقف النفق (رمز ${code})`)); }
+        });
       });
-    });
-    proc.on('exit', code => {
-      if (vnetState.proc === proc) {
-        vnetState.proc = null;
-        vnetState.running = false;
-        if (code && !isQuitting) vnetState.error = errBuf.trim() || `توقف محرك الشبكة (رمز ${code})`;
-      }
-    });
-    const stayedUp = await waitStart;
-    if (!stayedUp) {
-      vnetState.running = false;
-      vnetState.error = errBuf.trim() || `تعذر تشغيل محرك الشبكة (رمز ${earlyExit})`;
+      proc.on('exit', code => {
+        if (vnetState.proc === proc) {
+          vnetState.proc = null; vnetState.running = false;
+          if (code && !isQuitting) vnetState.error = `توقف النفق (رمز ${code})`;
+        }
+      });
+      await publishVnetOffer(cfg, url);
+      vnetState.tunnelUrl = url;
+      vnetState.running = true;
+      vnetState.myIp = 'Host (Cloudflare)';
+      vnetState.peers = listVnetPeersForApi();
+      cfg.enabled = true;
+      c.vnet = cfg;
+      writeConnectCfg(c);
+      vnetState.pubT = setInterval(() => { if (vnetState.running && vnetState.tunnelUrl) publishVnetOffer(cfg, vnetState.tunnelUrl).catch(() => {}); }, 180000);
+      vnetState.pollT = setInterval(pollVnetHealth, 5000);
+      return { ok: true };
+    } catch (e) {
+      stopVnet();
+      vnetState.error = errText(e);
       return { ok: false, error: vnetState.error };
     }
-    // When joining manually, verify host is actually reachable with matching network name + password before accepting!
-    if (cfg.mode === 'join' && !isAutoStart) {
-      let verified = false;
-      for (let i = 0; i < 14; i++) {
-        if (!vnetState.running) break;
-        await new Promise(r => setTimeout(r, 850));
-        const res = await probeVnetHost(cfg);
-        if (res.reachable) {
-          if (res.kicked) {
-            stopVnet();
-            vnetState.error = 'تم طردك من الشبكة الافتراضية من قِبل مدير الشبكة';
-            return { ok: false, error: vnetState.error };
-          }
-          if (res.badSecret) {
-            stopVnet();
-            vnetState.error = 'كلمة سر الشبكة غير صحيحة';
-            return { ok: false, error: vnetState.error };
-          }
-          verified = true;
-          vnetState.hostReachable = true;
-          vnetState.hostName = res.hostName || VNET_HOST_IP;
-          break;
-        }
-      }
-      if (!verified) {
-        stopVnet();
-        vnetState.error = 'اسم الشبكة أو كلمة السر غير صحيحة، أو مدير الشبكة غير متصل حالياً';
-        return { ok: false, error: vnetState.error };
-      }
+  }
+
+  // Client join mode (ZERO binary download!)
+  const found = await fetchVnetOffer(cfg);
+  if (!found.ok) {
+    if (isAutoStart) {
+      vnetState.running = true;
+      vnetState.pollT = setInterval(pollVnetHealth, 8000);
+      return { ok: true };
     }
-    cfg.enabled = true;
-    c.vnet = cfg;
-    writeConnectCfg(c);
-    vnetState.pollT = setInterval(pollVnetHealth, 6000);
-    setTimeout(pollVnetHealth, 1200);
-    return { ok: true };
-  } catch (e) {
-    vnetState.error = errText(e);
+    vnetState.error = found.error;
+    return { ok: false, error: found.error };
+  }
+  const hb = await sendClientHeartbeat(cfg, found.offer.url);
+  if (!hb.reachable) {
+    if (isAutoStart) {
+      vnetState.running = true;
+      vnetState.pollT = setInterval(pollVnetHealth, 8000);
+      return { ok: true };
+    }
+    vnetState.error = 'تعذر الوصول لمدير الشبكة — تأكد أن المدير شغّل الشبكة';
     return { ok: false, error: vnetState.error };
   }
+  if (hb.kicked) {
+    vnetState.error = 'تم طردك من الشبكة الافتراضية من قِبل مدير الشبكة';
+    return { ok: false, error: vnetState.error };
+  }
+  if (hb.badSecret) {
+    vnetState.error = 'كلمة سر الشبكة غير صحيحة';
+    return { ok: false, error: vnetState.error };
+  }
+  vnetState.tunnelUrl = found.offer.url;
+  startLocalHttpProxy(vnetState.tunnelUrl);
+  vnetState.running = true;
+  vnetState.hostReachable = true;
+  vnetState.hostName = hb.hostName || found.offer.hostName || 'المضيف';
+  vnetState.myIp = `${hb.pingMs} ms`;
+  cfg.enabled = true;
+  c.vnet = cfg;
+  writeConnectCfg(c);
+  await pollVnetHealth();
+  vnetState.pollT = setInterval(pollVnetHealth, 6000);
+  return { ok: true };
 }
 
 ipcMain.handle('vnet:status', async () => {
-  if (vnetState.running) await fetchVnetPeers();
   const c = readConnectCfg();
+  if (vnetState.running && c.vnet && c.vnet.mode === 'host') vnetState.peers = listVnetPeersForApi();
   return {
-    installed: isEasyTierInstalled(),
+    installed: fs.existsSync(cfExePath),
     running: vnetState.running,
     downloading: vnetState.downloading,
     dlPct: vnetState.dlPct,
@@ -2593,7 +2638,7 @@ ipcMain.handle('vnet:status', async () => {
 });
 
 ipcMain.handle('vnet:start', async (_e, { mode, name, secret }) => {
-  return await startVnet({ mode: mode === 'join' ? 'join' : 'host', name: String(name || '').trim(), secret: String(secret || '').trim(), enabled: true });
+  return await startVnet({ mode: mode === 'join' ? 'join' : 'host', name: String(name || '').trim(), secret: String(secret || '').trim(), enabled: true }, false);
 });
 
 ipcMain.handle('vnet:stop', async () => {
@@ -2612,7 +2657,9 @@ ipcMain.handle('vnet:kick', (_e, { hostname, ip }) => {
   c.vnet.kicked = (c.vnet.kicked || []).filter(k => String(k.hostname || '').toLowerCase() !== hn.toLowerCase());
   c.vnet.kicked.push({ hostname: hn, ip: nip, kickedAt: Date.now() });
   writeConnectCfg(c);
-  // Revoke any active sharedClients / SSE connection from this device immediately
+  for (const [cid, p] of vnetState.hostPeers.entries()) {
+    if (String(p.hostname || '').toLowerCase() === hn.toLowerCase() || cid.startsWith(nip)) vnetState.hostPeers.delete(cid);
+  }
   const db = readDbFile();
   if (db && db.settings && Array.isArray(db.settings.sharedClients)) {
     const victims = db.settings.sharedClients.filter(x =>

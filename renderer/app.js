@@ -535,14 +535,14 @@ PAGES.adms = () => {
           <div style="font-weight:700;font-size:15.5px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">حالة سيرفر ADMS المدمج ${admsBadge}</div>
           <div class="note" style="margin:4px 0 0">يربط أجهزة البصمة بالتطبيق مباشرة عبر الشبكة لتسجيل الحضور ومزامنة البيانات.</div>
         </div>
-        <label class="switch"><input type="checkbox" data-act="toggleAdms" ${admsCfg.enabled !== false ? 'checked' : ''}><span></span></label>
+        <label class="switch"><input type="checkbox" data-act-chg="toggleAdms" ${admsCfg.enabled !== false ? 'checked' : ''}><span></span></label>
       </div>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:12px 14px;border-radius:12px;background:var(--ghost)">
         <div>
           <div style="font-weight:700">المزامنة التلقائية من التطبيق إلى الأجهزة</div>
           <div class="note" style="margin:2px 0 0">${admsCfg.autoPush !== false ? 'مفعّلة: أي إضافة أو تعديل على الطلاب والصور ينرسل تلقائياً للأجهزة.' : 'متوقفة: لن تُرسل تعديلات الطلاب تلقائياً إلا عند الضغط على «مزامنة للأجهزة».'}</div>
         </div>
-        <label class="switch"><input type="checkbox" data-act="toggleAdmsAutoPush" ${admsCfg.autoPush !== false ? 'checked' : ''}><span></span></label>
+        <label class="switch"><input type="checkbox" data-act-chg="toggleAdmsAutoPush" ${admsCfg.autoPush !== false ? 'checked' : ''}><span></span></label>
       </div>
       <div class="grid g2" style="gap:14px;align-items:end">
         <div class="fld">
@@ -646,7 +646,7 @@ PAGES.students = () => {
   return head('الطلاب', `إجمالي الطلاب: ${db.students.length} (المطابق: ${total})`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="importStudentsModal">استيراد Excel</button><button class="btn ghost" data-act="admsPushToDevices">رفع الطلاب للأجهزة</button><button class="btn ghost" data-act="admsPullFromDevices">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
     admsTransferBanner() +
     `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sgr">${gradeOptions(gr)}</select><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select><select data-f="ssort">${sortOptions(sort, true, true)}</select><div id="bulkBar" style="display:contents">${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div></div>
-    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'وقت التحضير' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], shown.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td><div style="display:flex;align-items:center;gap:10px">${avHtml(s, s.name, true)}<span>${esc(s.name)}</span></div></td><td>${esc(deptMap.get(s.dept) || '-')}</td><td>${esc(shiftMap.get(s.shift) || defShiftName)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
+    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'وقت التحضير' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], shown.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td><div style="display:flex;align-items:center;gap:10px">${avHtml(s, s.name, true)}<span>${esc(s.name)}</span></div></td><td>${esc(deptMap.get(s.dept) || '-')}</td><td>${esc(shiftMap.get(s.shift) || defShiftName)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act-chg="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
 };
 
 PAGES.departments = () => {
@@ -672,7 +672,7 @@ PAGES.shifts = () => {
     return `<button class="btn ${active ? '' : 'ghost'}" data-act="applyShiftPreset" data-id="${k}"><span>${p.label}</span> <small dir="ltr" style="opacity:.85;margin-inline-start:6px">${fmtHmStr(p.prep)} – ${fmtHmStr(p.lateFrom)}</small></button>`;
   }).join('');
   return head('وقت التحضير والتأخير', 'حدد وقت بدء التحضير، ووقت بداية التأخير، وانتهائه، وأيام الإجازة', `<button class="btn" data-act="addShift">+ إضافة وقت تحضير</button>`) +
-  `<div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px"><div><b>احتساب الغياب</b><div class="note" style="margin:2px 0 0">${ab ? 'مفعّل: من لم يبصم قبل انتهاء وقت التأخير يُحسب غائباً.' : 'معطّل بالكامل: لا يظهر الغياب في أي شاشة أو تقرير أو ملف Excel، ومن بصم بعد انتهاء التأخير يُحسب متأخراً.'}</div></div><label class="switch"><input type="checkbox" data-act="toggleAbsence" ${ab ? 'checked' : ''}><span></span></label></div>
+  `<div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px"><div><b>احتساب الغياب</b><div class="note" style="margin:2px 0 0">${ab ? 'مفعّل: من لم يبصم قبل انتهاء وقت التأخير يُحسب غائباً.' : 'معطّل بالكامل: لا يظهر الغياب في أي شاشة أو تقرير أو ملف Excel، ومن بصم بعد انتهاء التأخير يُحسب متأخراً.'}</div></div><label class="switch"><input type="checkbox" data-act-chg="toggleAbsence" ${ab ? 'checked' : ''}><span></span></label></div>
   <div class="card pad" style="margin-bottom:16px"><div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px"><div><b>قوالب الدوام المعتمدة (السعودية)</b><div class="note" style="margin:2px 0 0">بدّل أوقات التحضير والتأخير الافتراضية بضغطة زر حسب الموسم الدراسي</div></div><div style="display:flex;gap:8px;flex-wrap:wrap">${presetBtns}</div></div></div>
   <div class="card">${table([{ h: 'اسم وقت التحضير' }, { h: 'بدء التحضير', n: 1 }, { h: 'بداية التأخير', n: 1 }, { h: 'انتهاء التأخير', n: 1 }, { h: '' }], db.shifts.map(sh => `<tr><td><b>${esc(sh.name)}</b>${sh.id === db.settings.defaultShift ? '<span class="tag">الافتراضية</span>' : ''}</td><td class="num" dir="ltr">${fmtHmStr(sh.prep)}</td><td class="num" dir="ltr">${fmtHmStr(sh.lateFrom)}</td><td class="num" dir="ltr">${fmtHmStr(sh.lateTo)}</td><td>${sh.id !== db.settings.defaultShift ? `<button class="btn sm ghost" data-act="defShift" data-id="${sh.id}">جعلها افتراضية</button> ` : ''}<button class="btn sm ghost" data-act="editShift" data-id="${sh.id}">تعديل</button>${db.shifts.length > 1 ? `<button class="btn sm danger" data-act="delShift" data-id="${sh.id}">حذف</button>` : ''}</td></tr>`))}</div>
   <div class="card pad" style="margin-top:16px;display:grid;gap:14px">
@@ -687,7 +687,8 @@ function reportPage(kind) {
   const titles = { daily: 'التقرير اليومي', absent: 'تقرير الغياب', late: 'تقرير التأخير' };
   const from = f.rfrom || (kind === 'daily' ? t : L.addDays(t, -6)), to = kind === 'daily' ? from : (f.rto || t);
   const st = f.rst || '', dp = f.rd || '', q = f.rq || '', gr = f.rgr || '', sort = f.rsort || '';
-  let rows = L.buildReport(db, from, to, { dept: dp, q });
+  const isDailyOff = kind === 'daily' && L.isOffDay(from, db.settings);
+  let rows = L.buildReport(db, from, to, { dept: dp, q, includeOffDayPunches: kind === 'daily' });
   if (gr) rows = rows.filter(r => gradeOfDeptName(r.dept) === gr);
   const sm = L.summarize(rows);
   if (kind === 'absent') rows = rows.filter(r => r.status === 'absent');
@@ -697,9 +698,13 @@ function reportPage(kind) {
   else rows.sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name, 'ar'));
   ui.rep = { kind, rows };
   const total = rows.length; const shown = rows.slice(0, ui.limit);
+  const dailyNotice = isDailyOff
+    ? `<div class="card pad" style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-color:var(--g);background:var(--ghost)"><div><b>يوم إجازة (${DAYS[L.parseDay(from).getDay()]} ${from})</b><div class="note" style="margin:2px 0 0">لا يُحتسب الغياب في أيام الإجازة الأسبوعية أو الرسمية — تظهر هنا البصمات الفعلية وطلاب الحضور الدائم فقط.</div></div><button class="btn sm ghost" data-go="shifts">تعديل أيام الإجازة</button></div>`
+    : (kind === 'daily' && sm.pending > 0 ? `<div class="card pad" style="margin-bottom:14px;border-color:var(--line)"><b>وقت التحضير لا يزال مفتوحاً</b><div class="note" style="margin:2px 0 0">يوجد <b>${sm.pending}</b> طالب بانتظار البصمة — يُحتسب الغياب تلقائياً بعد انتهاء وقت التأخير.</div></div>` : '');
   return head(titles[kind], kind === 'daily' ? from : `من ${from} إلى ${to}`, `<button class="btn ghost" data-act="expReport">تصدير Excel</button><button class="btn ghost" data-act="print">طباعة</button>`) +
+    dailyNotice +
     `<div class="bar">${kind === 'daily' ? `<input type="date" data-f="rfrom" value="${from}">` : `<label>من</label><input type="date" data-f="rfrom" value="${from}"><label>إلى</label><input type="date" data-f="rto" value="${to}">`}
-      ${kind === 'daily' ? `<select data-f="rst"><option value="">كل الحالات</option>${['present', 'late', ...(ab ? ['absent'] : [])].map(k => `<option value="${k}" ${st === k ? 'selected' : ''}>${STATUS[k]}</option>`).join('')}</select>` : ''}
+      ${kind === 'daily' ? `<select data-f="rst"><option value="">كل الحالات</option>${['present', 'late', ...(ab ? ['absent'] : []), 'pending'].map(k => `<option value="${k}" ${st === k ? 'selected' : ''}>${STATUS[k]}</option>`).join('')}</select>` : ''}
       <select data-f="rgr">${gradeOptions(gr)}</select><select data-f="rd">${deptOptions(dp, true)}</select><select data-f="rsort">${sortOptions(sort, true, true)}</select><input data-f="rq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"></div>
     <div class="grid g4" style="margin-bottom:14px;grid-template-columns:repeat(${ab ? 3 : 2},1fr)"><div class="card stat green"><div><b>${sm.present}</b><span>حضور في الوقت</span></div></div><div class="card stat amb"><div><b>${sm.late}</b><span>تأخير</span></div></div>${ab ? `<div class="card stat red"><div><b>${sm.absent}</b><span>غياب</span></div></div>` : ''}</div>
     <div class="card">${table([{ h: 'التاريخ' }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الدخول', n: 1 }, { h: 'التأخير', n: 1 }, { h: 'الحالة' }],
@@ -758,21 +763,21 @@ PAGES.settings = () => {
         <div style="font-weight:700">التشغيل التلقائي مع الجهاز</div>
         <div class="note" style="margin:2px 0 0">عند التفعيل يبدأ HawazinTime تلقائياً بمجرد تشغيل ويندوز.</div>
       </div>
-      <label class="switch"><input type="checkbox" data-act="toggleAutoLaunch" ${ui.autoLaunch ? 'checked' : ''}><span></span></label>
+      <label class="switch"><input type="checkbox" data-act-chg="toggleAutoLaunch" ${ui.autoLaunch ? 'checked' : ''}><span></span></label>
     </div>
     <div style="display:flex;align-items:center;justify-content:space-between;gap:16px">
       <div>
         <div style="font-weight:700">التشغيل في الخلفية عند الإغلاق (أيقونة جنب الساعة)</div>
         <div class="note" style="margin:2px 0 0">عند إغلاق النافذة يبقى التطبيق يعمل في شريط المهام.</div>
       </div>
-      <label class="switch"><input type="checkbox" data-act="toggleTray" ${s.minimizeToTray !== false ? 'checked' : ''}><span></span></label>
+      <label class="switch"><input type="checkbox" data-act-chg="toggleTray" ${s.minimizeToTray !== false ? 'checked' : ''}><span></span></label>
     </div>
     <div style="display:flex;align-items:center;justify-content:space-between;gap:16px">
       <div>
         <div style="font-weight:700">إشعارات ويندوز</div>
         <div class="note" style="margin:2px 0 0">تنبيهات تفاعلية في زاوية الشاشة؛ عند الضغط على أي إشعار ينقلك مباشرة لصفحته.</div>
       </div>
-      <label class="switch"><input type="checkbox" data-act="toggleNotif" ${s.desktopNotif !== false ? 'checked' : ''}><span></span></label>
+      <label class="switch"><input type="checkbox" data-act-chg="toggleNotif" ${s.desktopNotif !== false ? 'checked' : ''}><span></span></label>
     </div>
   </div>
 
@@ -863,7 +868,7 @@ PAGES.appearance = () => {
           <div style="font-weight:700">التدرّج اللوني</div>
           <div class="note" style="margin:2px 0 0">${gradOn ? 'مفعّل: استخدام تدرّجات لونية ناعمة في الشريط العلوي والأزرار.' : 'معطّل: استخدام لون ثابت أنيق بدون تدرّج.'}</div>
         </div>
-        <label class="switch"><input type="checkbox" data-act="toggleGradient" ${gradOn ? 'checked' : ''}><span></span></label>
+        <label class="switch"><input type="checkbox" data-act-chg="toggleGradient" ${gradOn ? 'checked' : ''}><span></span></label>
       </div>
       <div><button class="btn ghost" data-act="resetTheme">استعادة المظهر الافتراضي</button></div>
     </div>
@@ -884,7 +889,7 @@ PAGES.telegram = () => {
         <div style="font-weight:700;display:flex;align-items:center;gap:10px">تفعيل بوت التيليجرام ${stBadge}</div>
         <div class="note" style="margin:2px 0 0">${on ? 'البوت يعمل تلقائياً مع تشغيل التطبيق.' : 'البوت متوقف — فعّله لتعديل الإعدادات وتشغيله.'}</div>
       </div>
-      <label class="switch"><input type="checkbox" data-act="toggleTg" ${on ? 'checked' : ''}><span></span></label>
+      <label class="switch"><input type="checkbox" data-act-chg="toggleTg" ${on ? 'checked' : ''}><span></span></label>
     </div>
     <div class="${on ? '' : 'tg-disabled'}" style="display:grid;gap:18px">
       <div class="grid g2" style="gap:14px">
@@ -1005,7 +1010,7 @@ PAGES.updates = () => {
         <div style="font-weight:700">التحميل التلقائي للتحديثات</div>
         <div class="note" style="margin:2px 0 0">عند التفعيل يحمّل التحديث الجديد تلقائياً بالخلفية ويرسل لك إشعاراً مع زر إعادة التشغيل للتثبيت.</div>
       </div>
-      <label class="switch"><input type="checkbox" data-act="toggleAutoDownload" ${autoDl ? 'checked' : ''}><span></span></label>
+      <label class="switch"><input type="checkbox" data-act-chg="toggleAutoDownload" ${autoDl ? 'checked' : ''}><span></span></label>
     </div>
     ${box}
   </div></div>`;
@@ -1452,6 +1457,7 @@ function renderOverlays() {
     const t = todayStr();
     const rows = L.buildReport(db, t, t, { includeOffDayPunches: true }); const sm = L.summarize(rows);
     const tot = db.students.length; const att = sm.present + sm.late;
+    const absentCount = ab ? Math.max(0, tot - sm.present - sm.late) : 0;
     const pct = tot ? Math.round((att / tot) * 1000) / 10 : 0;
     const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => {
       const s = db.students.find(x => String(x.id) === p[0]);
@@ -1471,7 +1477,7 @@ function renderOverlays() {
         <div class="live-kpi"><b>${tot}</b><span>إجمالي الطلاب</span></div>
         <div class="live-kpi green"><b>${att} <small style="font-size:20px;color:var(--ok)">(${pct}%)</small></b><span>حضروا اليوم</span></div>
         <div class="live-kpi amb"><b>${sm.late}</b><span>متأخرون</span></div>
-        ${ab ? `<div class="live-kpi red"><b>${sm.absent}</b><span>غائبون</span></div>` : ''}
+        ${ab ? `<div class="live-kpi red"><b>${absentCount}</b><span>غائبون</span></div>` : ''}
       </div>
       <div class="live-feed-card">
         <h3 style="margin:0 0 14px;color:var(--g);font-size:18px">آخر البصمات المباشرة — ${DAYS[new Date().getDay()]} ${t}</h3>
@@ -2219,7 +2225,7 @@ const A = {
   },
   openQuickSearch: () => { ui.quickSearch = true; const sb = $('#topSearch'), inp = $('#qsInp'); if (sb) sb.classList.add('open'); if (inp) { inp.focus(); inp.select(); } fillQsList(); },
   closeQuickSearch: () => { ui.quickSearch = false; ui.qsQuery = ''; const sb = $('#topSearch'), inp = $('#qsInp'); if (sb) sb.classList.remove('open'); if (inp) { inp.value = ''; inp.blur(); } },
-  toggleAlwaysPresent: el => { const s = db.students.find(x => String(x.id) === el.dataset.id); if (s) { s.alwaysPresent = !!el.checked; save(); toast(s.alwaysPresent ? `تم تفعيل الحضور الدائم لـ ${s.name}` : `تم إلغاء الحضور الدائم لـ ${s.name}`, 'ok'); } },
+  toggleAlwaysPresent: el => { const s = db.students.find(x => String(x.id) === el.dataset.id); if (s) { s.alwaysPresent = !!el.checked; save(); flushSave(); toast(s.alwaysPresent ? `تم تفعيل الحضور الدائم لـ ${s.name}` : `تم إلغاء الحضور الدائم لـ ${s.name}`, 'ok'); } },
   toggleAutoLaunch: async el => { ui.autoLaunch = await window.api.setAutoLaunch(!!el.checked); toast(ui.autoLaunch ? 'تم تفعيل التشغيل التلقائي مع الجهاز' : 'تم إيقاف التشغيل التلقائي', 'ok'); render(); },
   toggleTray: async el => { db.settings.minimizeToTray = !!el.checked; await window.api.save(db); toast(db.settings.minimizeToTray ? 'سيبقى التطبيق في الخلفية عند الإغلاق' : 'سيُغلق التطبيق نهائياً عند الإغلاق', 'ok'); },
   toggleNotif: async el => { db.settings.desktopNotif = !!el.checked; await window.api.save(db); toast(db.settings.desktopNotif ? 'تم تفعيل إشعارات ويندوز' : 'تم إيقاف إشعارات ويندوز', 'ok'); },

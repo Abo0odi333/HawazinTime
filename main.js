@@ -1825,7 +1825,11 @@ function startShareServer() {
         if (p === '/share/vnet/check' && req.method === 'GET') {
           const h = u.searchParams.get('host') || '';
           const ip = u.searchParams.get('ip') || reqIp;
-          return sendJson(200, { ok: true, kicked: isVnetKicked(h, ip), hostName: os.hostname() });
+          const sec = u.searchParams.get('sec') || '';
+          const c = readConnectCfg();
+          const expectedSec = (c.vnet && c.vnet.name && c.vnet.secret) ? vnetSecretHash(c.vnet.name, c.vnet.secret) : '';
+          const badSecret = Boolean(expectedSec && sec && sec !== expectedSec);
+          return sendJson(200, { ok: true, kicked: isVnetKicked(h, ip), badSecret, hostName: os.hostname() });
         }
 
         const authClient = (allowQuery = false) => {
@@ -2289,6 +2293,7 @@ const vnetState = {
 };
 
 const normIp = ip => String(ip || '').split('/')[0].trim();
+const vnetSecretHash = (name, secret) => crypto.createHash('sha256').update(`${String(name || '').trim()}:${String(secret || '').trim()}`).digest('hex');
 function isVnetKicked(hostname, ip) {
   const c = readConnectCfg();
   const list = (c.vnet && Array.isArray(c.vnet.kicked)) ? c.vnet.kicked : [];
@@ -2367,7 +2372,7 @@ async function ensureEasyTierBinary() {
 function buildEasyTierArgs(vnetCfg) {
   const peerArgs = [];
   for (const p of VNET_PUBLIC_PEERS) peerArgs.push('-p', p);
-  const common = ['--no-tun', '--hostname', os.hostname(), '--network-name', String(vnetCfg.name || '').trim(), '--network-secret', String(vnetCfg.secret || '').trim(), ...peerArgs];
+  const common = ['--no-tun', '--use-smoltcp', '--hostname', os.hostname(), '--network-name', String(vnetCfg.name || '').trim(), '--network-secret', String(vnetCfg.secret || '').trim(), ...peerArgs];
   if (vnetCfg.mode === 'host') return ['--ipv4', VNET_HOST_IP, ...common];
   return ['-d', '--port-forward', `tcp://127.0.0.1:${VNET_PROXY_PORT}/${VNET_HOST_IP}:${SHARE_HTTP_PORT}`, ...common];
 }
@@ -2423,55 +2428,74 @@ async function fetchVnetPeers() {
   });
 }
 
+async function probeVnetHost(cfg) {
+  try {
+    const sec = vnetSecretHash(cfg.name, cfg.secret);
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 3000);
+    const r = await fetch(`http://127.0.0.1:${VNET_PROXY_PORT}/share/vnet/check?host=${encodeURIComponent(os.hostname())}&ip=${encodeURIComponent(vnetState.myIp || '')}&sec=${sec}`, { signal: ctrl.signal });
+    clearTimeout(t);
+    if (!r.ok) return { reachable: false };
+    const chk = await r.json();
+    return { reachable: true, kicked: !!chk.kicked, badSecret: !!chk.badSecret, hostName: chk.hostName || '' };
+  } catch {
+    return { reachable: false };
+  }
+}
+
 async function pollVnetHealth() {
   if (!vnetState.running) return;
   await fetchVnetPeers();
   const c = readConnectCfg();
   if (c.vnet && c.vnet.mode === 'join') {
-    try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 3500);
-      const r = await fetch(`http://127.0.0.1:${VNET_PROXY_PORT}/share/vnet/check?host=${encodeURIComponent(os.hostname())}&ip=${encodeURIComponent(vnetState.myIp || '')}`, { signal: ctrl.signal });
-      clearTimeout(t);
-      if (r.ok) {
-        const chk = await r.json();
-        if (chk.kicked) {
-          stopVnet();
-          c.vnet.enabled = false;
-          writeConnectCfg(c);
-          showDesktopNotif('السيرفر المحلي — HawazinTime', 'تم طردك من الشبكة الافتراضية من قِبل مدير الشبكة', 'vnet');
-          if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('vnet:kicked');
+    const res = await probeVnetHost(c.vnet);
+    if (res.reachable) {
+      if (res.kicked) {
+        stopVnet();
+        c.vnet.enabled = false;
+        writeConnectCfg(c);
+        showDesktopNotif('السيرفر المحلي — HawazinTime', 'تم طردك من الشبكة الافتراضية من قِبل مدير الشبكة', 'vnet');
+        if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('vnet:kicked');
+        return;
+      }
+      if (res.badSecret) {
+        stopVnet();
+        c.vnet.enabled = false;
+        writeConnectCfg(c);
+        vnetState.error = 'كلمة سر الشبكة غير صحيحة';
+        return;
+      }
+      try {
+        const ctrl2 = new AbortController();
+        const t2 = setTimeout(() => ctrl2.abort(), 3000);
+        const r2 = await fetch(`http://127.0.0.1:${VNET_PROXY_PORT}/share/info`, { signal: ctrl2.signal });
+        clearTimeout(t2);
+        if (r2.ok) {
+          const info = await r2.json();
+          vnetState.hostReachable = true;
+          vnetState.hostName = info.hostName || res.hostName || VNET_HOST_IP;
+          shareState.peers.set('vnet-' + (info.hostId || 'host'), {
+            hostId: 'vnet-' + (info.hostId || 'host'),
+            hostName: (info.hostName || 'المضيف') + ' (السيرفر المحلي)',
+            ip: '127.0.0.1',
+            port: VNET_PROXY_PORT,
+            lastSeen: Date.now()
+          });
           return;
         }
-      }
-      const ctrl2 = new AbortController();
-      const t2 = setTimeout(() => ctrl2.abort(), 3500);
-      const r2 = await fetch(`http://127.0.0.1:${VNET_PROXY_PORT}/share/info`, { signal: ctrl2.signal });
-      clearTimeout(t2);
-      if (r2.ok) {
-        const info = await r2.json();
-        vnetState.hostReachable = true;
-        vnetState.hostName = info.hostName || VNET_HOST_IP;
-        shareState.peers.set('vnet-' + (info.hostId || 'host'), {
-          hostId: 'vnet-' + (info.hostId || 'host'),
-          hostName: (info.hostName || 'المضيف') + ' (السيرفر المحلي)',
-          ip: '127.0.0.1',
-          port: VNET_PROXY_PORT,
-          lastSeen: Date.now()
-        });
-      } else {
-        vnetState.hostReachable = false;
-      }
-    } catch {
-      vnetState.hostReachable = false;
+      } catch {}
     }
+    vnetState.hostReachable = false;
   }
 }
 
-async function startVnet(overrideCfg) {
+async function startVnet(overrideCfg, isAutoStart = false) {
   const c = readConnectCfg();
   const cfg = Object.assign({ enabled: false, mode: 'host', name: '', secret: '', kicked: [] }, c.vnet, overrideCfg || {});
   if (!cfg.name || !cfg.secret) return { ok: false, error: 'أدخل اسم الشبكة وكلمة السر أولاً' };
+  // Save last network credentials immediately so user doesn't have to re-type them
+  c.vnet = Object.assign({}, cfg, { enabled: isAutoStart ? true : false });
+  writeConnectCfg(c);
   stopVnet();
   vnetState.error = '';
   if (!isEasyTierInstalled()) {
@@ -2507,11 +2531,41 @@ async function startVnet(overrideCfg) {
       vnetState.error = errBuf.trim() || `تعذر تشغيل محرك الشبكة (رمز ${earlyExit})`;
       return { ok: false, error: vnetState.error };
     }
+    // When joining manually, verify host is actually reachable with matching network name + password before accepting!
+    if (cfg.mode === 'join' && !isAutoStart) {
+      let verified = false;
+      for (let i = 0; i < 14; i++) {
+        if (!vnetState.running) break;
+        await new Promise(r => setTimeout(r, 850));
+        const res = await probeVnetHost(cfg);
+        if (res.reachable) {
+          if (res.kicked) {
+            stopVnet();
+            vnetState.error = 'تم طردك من الشبكة الافتراضية من قِبل مدير الشبكة';
+            return { ok: false, error: vnetState.error };
+          }
+          if (res.badSecret) {
+            stopVnet();
+            vnetState.error = 'كلمة سر الشبكة غير صحيحة';
+            return { ok: false, error: vnetState.error };
+          }
+          verified = true;
+          vnetState.hostReachable = true;
+          vnetState.hostName = res.hostName || VNET_HOST_IP;
+          break;
+        }
+      }
+      if (!verified) {
+        stopVnet();
+        vnetState.error = 'اسم الشبكة أو كلمة السر غير صحيحة، أو مدير الشبكة غير متصل حالياً';
+        return { ok: false, error: vnetState.error };
+      }
+    }
     cfg.enabled = true;
     c.vnet = cfg;
     writeConnectCfg(c);
     vnetState.pollT = setInterval(pollVnetHealth, 6000);
-    setTimeout(pollVnetHealth, 2500);
+    setTimeout(pollVnetHealth, 1200);
     return { ok: true };
   } catch (e) {
     vnetState.error = errText(e);
@@ -2602,8 +2656,8 @@ if (gotLock) {
     startShareServer();
     startClientSyncStream();
     const initCfg = readConnectCfg();
-    if (initCfg.vnet && initCfg.vnet.enabled && initCfg.vnet.name && initCfg.vnet.secret && isEasyTierInstalled()) {
-      startVnet(initCfg.vnet);
+    if (initCfg.vnet && initCfg.vnet.enabled && initCfg.vnet.name && initCfg.vnet.secret) {
+      startVnet(initCfg.vnet, true);
     }
     setInterval(checkAdmsHeartbeat, 20000);
     startTelegramBot();

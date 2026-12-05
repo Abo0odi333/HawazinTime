@@ -931,7 +931,7 @@ async function buildMonthlyXlsxBuffer(db) {
 function buildTodaySummaryText(db) {
   const today = Logic.dayKey(Date.now());
   const ab = db.settings.absenceEnabled !== false;
-  const rows = Logic.buildReport(db, today, today, {});
+  const rows = Logic.buildReport(db, today, today, { includeOffDayPunches: true });
   const sm = Logic.summarize(rows);
   const tot = db.students.length;
   const att = sm.present + sm.late;
@@ -951,7 +951,7 @@ function buildStudentSearchText(db, query) {
   const today = Logic.dayKey(Date.now());
   const matches = db.students.filter(s => Logic.matchQuery(s.name + ' ' + s.id, query)).slice(0, 6);
   if (!matches.length) return `🔍 لم يتم العثور على طالب مطابق لـ «${query}».`;
-  const rows = Logic.buildReport(db, today, today, {});
+  const rows = Logic.buildReport(db, today, today, { includeOffDayPunches: true });
   const byId = new Map(rows.map(r => [String(r.id), r]));
   const depts = Object.fromEntries(db.departments.map(d => [d.id, d.name]));
   const stTxt = { present: '✅ حاضر في الوقت', late: '⏰ متأخر', absent: '❌ غائب', pending: '⏳ لم يبدأ الدوام' };

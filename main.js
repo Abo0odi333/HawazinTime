@@ -152,9 +152,11 @@ function readConnectCfg() {
     const c = JSON.parse(fs.readFileSync(connectFile, 'utf8'));
     if (!c.clientId) { c.clientId = crypto.randomBytes(8).toString('hex'); writeConnectCfg(c); }
     if (!Array.isArray(c.savedHosts)) c.savedHosts = [];
+    if (!c.vnet || typeof c.vnet !== 'object') c.vnet = { enabled: false, mode: 'host', name: '', secret: '', kicked: [] };
+    if (!Array.isArray(c.vnet.kicked)) c.vnet.kicked = [];
     return c;
   } catch {
-    const c = { enabled: false, hostIp: '', hostPort: SHARE_HTTP_PORT, hostName: '', token: '', clientId: crypto.randomBytes(8).toString('hex'), savedHosts: [] };
+    const c = { enabled: false, hostIp: '', hostPort: SHARE_HTTP_PORT, hostName: '', token: '', clientId: crypto.randomBytes(8).toString('hex'), savedHosts: [], vnet: { enabled: false, mode: 'host', name: '', secret: '', kicked: [] } };
     writeConnectCfg(c);
     return c;
   }
@@ -1820,6 +1822,12 @@ function startShareServer() {
           return sendJson(200, { ok: true, hostId: shareState.hostId, hostName: os.hostname(), hostVersion: app.getVersion(), port: SHARE_HTTP_PORT, activated: isHostActivated(db), ips: getLocalIps() });
         }
 
+        if (p === '/share/vnet/check' && req.method === 'GET') {
+          const h = u.searchParams.get('host') || '';
+          const ip = u.searchParams.get('ip') || reqIp;
+          return sendJson(200, { ok: true, kicked: isVnetKicked(h, ip), hostName: os.hostname() });
+        }
+
         const authClient = (allowQuery = false) => {
           const token = (allowQuery ? u.searchParams.get('token') : '') || req.headers['x-share-token'] || '';
           const cVer = (allowQuery ? u.searchParams.get('ver') : '') || req.headers['x-app-version'] || '';
@@ -1874,6 +1882,7 @@ function startShareServer() {
                 const cid = String(body.clientId || '').trim();
                 const cname = String(body.clientName || 'جهاز').trim();
                 if (!cid) return sendJson(400, { ok: false });
+                if (isVnetKicked(cname, reqIp)) return sendJson(403, { ok: false, error: 'تم طرد هذا الجهاز من الشبكة الافتراضية من قِبل مدير الشبكة' });
                 const curDb = readDbFile();
                 const auth = getShareAuthCfg(curDb);
                 if (auth.passwordOnly) {
@@ -1890,6 +1899,8 @@ function startShareServer() {
                 const cid = String(body.clientId || '').trim();
                 const pin = String(body.pin || body.password || '').trim();
                 const r = shareState.requests.get(cid);
+                const cnameChk = (r && r.clientName) || String(body.clientName || '');
+                if (isVnetKicked(cnameChk, reqIp)) return sendJson(403, { ok: false, error: 'تم طرد هذا الجهاز من الشبكة الافتراضية من قِبل مدير الشبكة' });
                 const db = readDbFile();
                 const auth = getShareAuthCfg(db);
                 if (auth.passwordOnly) {
@@ -2257,6 +2268,310 @@ ipcMain.handle('share:verifyPin', async (_e, { pin }) => {
   }
 });
 
+// ---------- السيرفر المحلي الافتراضي (EasyTier Mesh VPN — --no-tun) ----------
+const EASYTIER_VER = 'v2.6.4';
+const EASYTIER_ZIP_URL = `https://github.com/EasyTier/EasyTier/releases/download/${EASYTIER_VER}/easytier-windows-x86_64-${EASYTIER_VER}.zip`;
+const VNET_HOST_IP = '10.144.144.1';
+const VNET_PROXY_PORT = 47825;
+const VNET_PUBLIC_PEERS = [
+  'tcp://public.easytier.top:11010',
+  'tcp://public2.easytier.top:11010',
+  'tcp://public.easytier.cn:11010'
+];
+const vnetDir = path.join(dataDir, 'easytier');
+const vnetCorePath = path.join(vnetDir, 'easytier-core.exe');
+const vnetCliPath = path.join(vnetDir, 'easytier-cli.exe');
+
+const vnetState = {
+  proc: null, running: false, downloading: false, dlPct: 0,
+  error: '', myIp: '', peers: [], hostReachable: false, hostName: '', pollT: null
+};
+
+const normIp = ip => String(ip || '').split('/')[0].trim();
+function isVnetKicked(hostname, ip) {
+  const c = readConnectCfg();
+  const list = (c.vnet && Array.isArray(c.vnet.kicked)) ? c.vnet.kicked : [];
+  const hn = String(hostname || '').trim().toLowerCase();
+  const nip = normIp(ip);
+  return list.some(k =>
+    (hn && k.hostname && String(k.hostname).toLowerCase() === hn) ||
+    (nip && nip !== '127.0.0.1' && k.ip && normIp(k.ip) === nip)
+  );
+}
+function isEasyTierInstalled() {
+  return fs.existsSync(vnetCorePath) && fs.existsSync(vnetCliPath);
+}
+function findFileRec(dir, targetName) {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) { const r = findFileRec(full, targetName); if (r) return r; }
+    else if (ent.name.toLowerCase() === targetName.toLowerCase()) return full;
+  }
+  return null;
+}
+async function ensureEasyTierBinary() {
+  if (isEasyTierInstalled()) return true;
+  if (vnetState.downloading) return false;
+  vnetState.downloading = true; vnetState.dlPct = 0; vnetState.error = '';
+  const sendPct = pct => {
+    vnetState.dlPct = pct;
+    if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('vnet:progress', { pct, downloading: true });
+  };
+  const tmpZip = path.join(os.tmpdir(), `easytier-${Date.now()}.zip`);
+  const tmpExt = path.join(os.tmpdir(), `easytier-ext-${Date.now()}`);
+  try {
+    const res = await fetch(EASYTIER_ZIP_URL, { headers: { 'User-Agent': 'HawazinTime-VNet' } });
+    if (!res.ok || !res.body) throw new Error(`تعذر تحميل محرك الشبكة (${res.status})`);
+    const total = Number(res.headers.get('content-length') || 0);
+    const out = fs.createWriteStream(tmpZip);
+    const reader = res.body.getReader();
+    let got = 0, lastPct = -1;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      out.write(Buffer.from(value));
+      got += value.length;
+      const pct = total ? Math.min(95, Math.round((got / total) * 95)) : 50;
+      if (pct !== lastPct) { lastPct = pct; sendPct(pct); }
+    }
+    await new Promise((resolve, reject) => { out.end(); out.on('close', resolve); out.on('error', reject); });
+    fs.mkdirSync(tmpExt, { recursive: true });
+    const { execFileSync } = require('child_process');
+    execFileSync('tar.exe', ['-xf', tmpZip, '-C', tmpExt], { windowsHide: true, timeout: 60000 });
+    const coreSrc = findFileRec(tmpExt, 'easytier-core.exe');
+    const cliSrc = findFileRec(tmpExt, 'easytier-cli.exe');
+    if (!coreSrc || !cliSrc) throw new Error('ملفات محرك الشبكة غير مكتملة داخل الأرشيف');
+    fs.mkdirSync(vnetDir, { recursive: true });
+    fs.copyFileSync(coreSrc, vnetCorePath);
+    fs.copyFileSync(cliSrc, vnetCliPath);
+    sendPct(100);
+    return true;
+  } catch (e) {
+    vnetState.error = errText(e);
+    return false;
+  } finally {
+    vnetState.downloading = false;
+    try { if (fs.existsSync(tmpZip)) fs.unlinkSync(tmpZip); } catch {}
+    try { if (fs.existsSync(tmpExt)) fs.rmSync(tmpExt, { recursive: true, force: true }); } catch {}
+    if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('vnet:progress', { pct: vnetState.dlPct, downloading: false });
+  }
+}
+
+function buildEasyTierArgs(vnetCfg) {
+  const peerArgs = [];
+  for (const p of VNET_PUBLIC_PEERS) peerArgs.push('-p', p);
+  const common = ['--no-tun', '--hostname', os.hostname(), '--network-name', String(vnetCfg.name || '').trim(), '--network-secret', String(vnetCfg.secret || '').trim(), ...peerArgs];
+  if (vnetCfg.mode === 'host') return ['--ipv4', VNET_HOST_IP, ...common];
+  return ['-d', '--port-forward', `tcp://127.0.0.1:${VNET_PROXY_PORT}/${VNET_HOST_IP}:${SHARE_HTTP_PORT}`, ...common];
+}
+
+function stopVnet() {
+  if (vnetState.pollT) { clearInterval(vnetState.pollT); vnetState.pollT = null; }
+  if (vnetState.proc) {
+    try { vnetState.proc.kill(); } catch {}
+    vnetState.proc = null;
+  }
+  vnetState.running = false;
+  vnetState.peers = [];
+  vnetState.myIp = '';
+  vnetState.hostReachable = false;
+  vnetState.hostName = '';
+  for (const [k, v] of shareState.peers.entries()) {
+    if (String(k).startsWith('vnet-')) shareState.peers.delete(k);
+  }
+}
+
+async function fetchVnetPeers() {
+  if (!vnetState.running || !fs.existsSync(vnetCliPath)) return [];
+  const { execFile } = require('child_process');
+  return new Promise(resolve => {
+    execFile(vnetCliPath, ['-o', 'json', 'peer'], { windowsHide: true, timeout: 4000 }, (err, stdout) => {
+      if (err || !stdout) return resolve(vnetState.peers);
+      try {
+        const raw = JSON.parse(stdout);
+        const arr = Array.isArray(raw) ? raw : [];
+        const myHost = os.hostname().toLowerCase();
+        const peers = [];
+        for (const x of arr) {
+          const hn = String(x.hostname || x.host_name || '').trim();
+          const ip = normIp(x.ipv4 || x.virtual_ipv4 || '');
+          if (!hn || /^PublicServer_/i.test(hn)) continue;
+          const cost = String(x.cost || '').trim();
+          const isSelf = cost.toLowerCase() === 'local' || hn.toLowerCase() === myHost;
+          if (isSelf && ip) vnetState.myIp = ip;
+          peers.push({
+            hostname: hn,
+            ipv4: ip || '-',
+            cost: isSelf ? 'local' : (cost.toLowerCase().includes('p2p') ? 'p2p' : 'relay'),
+            latMs: String(x.lat_ms || x.latency || '-'),
+            proto: String(x.tunnel_proto || '-'),
+            isSelf,
+            isHost: ip === VNET_HOST_IP
+          });
+        }
+        vnetState.peers = peers;
+        resolve(peers);
+      } catch { resolve(vnetState.peers); }
+    });
+  });
+}
+
+async function pollVnetHealth() {
+  if (!vnetState.running) return;
+  await fetchVnetPeers();
+  const c = readConnectCfg();
+  if (c.vnet && c.vnet.mode === 'join') {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 3500);
+      const r = await fetch(`http://127.0.0.1:${VNET_PROXY_PORT}/share/vnet/check?host=${encodeURIComponent(os.hostname())}&ip=${encodeURIComponent(vnetState.myIp || '')}`, { signal: ctrl.signal });
+      clearTimeout(t);
+      if (r.ok) {
+        const chk = await r.json();
+        if (chk.kicked) {
+          stopVnet();
+          c.vnet.enabled = false;
+          writeConnectCfg(c);
+          showDesktopNotif('السيرفر المحلي — HawazinTime', 'تم طردك من الشبكة الافتراضية من قِبل مدير الشبكة', 'vnet');
+          if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('vnet:kicked');
+          return;
+        }
+      }
+      const ctrl2 = new AbortController();
+      const t2 = setTimeout(() => ctrl2.abort(), 3500);
+      const r2 = await fetch(`http://127.0.0.1:${VNET_PROXY_PORT}/share/info`, { signal: ctrl2.signal });
+      clearTimeout(t2);
+      if (r2.ok) {
+        const info = await r2.json();
+        vnetState.hostReachable = true;
+        vnetState.hostName = info.hostName || VNET_HOST_IP;
+        shareState.peers.set('vnet-' + (info.hostId || 'host'), {
+          hostId: 'vnet-' + (info.hostId || 'host'),
+          hostName: (info.hostName || 'المضيف') + ' (السيرفر المحلي)',
+          ip: '127.0.0.1',
+          port: VNET_PROXY_PORT,
+          lastSeen: Date.now()
+        });
+      } else {
+        vnetState.hostReachable = false;
+      }
+    } catch {
+      vnetState.hostReachable = false;
+    }
+  }
+}
+
+async function startVnet(overrideCfg) {
+  const c = readConnectCfg();
+  const cfg = Object.assign({ enabled: false, mode: 'host', name: '', secret: '', kicked: [] }, c.vnet, overrideCfg || {});
+  if (!cfg.name || !cfg.secret) return { ok: false, error: 'أدخل اسم الشبكة وكلمة السر أولاً' };
+  stopVnet();
+  vnetState.error = '';
+  if (!isEasyTierInstalled()) {
+    const dlOk = await ensureEasyTierBinary();
+    if (!dlOk) return { ok: false, error: vnetState.error || 'تعذر تحميل محرك الشبكة الافتراضية' };
+  }
+  const args = buildEasyTierArgs(cfg);
+  try {
+    const proc = spawn(vnetCorePath, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    vnetState.proc = proc;
+    vnetState.running = true;
+    vnetState.myIp = cfg.mode === 'host' ? VNET_HOST_IP : '';
+    let errBuf = '';
+    if (proc.stderr) proc.stderr.on('data', d => { errBuf = (errBuf + d.toString('utf8')).slice(-600); });
+    proc.on('exit', code => {
+      if (vnetState.proc === proc) {
+        vnetState.proc = null;
+        vnetState.running = false;
+        if (code && !isQuitting) vnetState.error = errBuf.trim() || `توقف محرك الشبكة (رمز ${code})`;
+      }
+    });
+    cfg.enabled = true;
+    c.vnet = cfg;
+    writeConnectCfg(c);
+    vnetState.pollT = setInterval(pollVnetHealth, 6000);
+    setTimeout(pollVnetHealth, 2500);
+    return { ok: true };
+  } catch (e) {
+    vnetState.error = errText(e);
+    return { ok: false, error: vnetState.error };
+  }
+}
+
+ipcMain.handle('vnet:status', async () => {
+  if (vnetState.running) await fetchVnetPeers();
+  const c = readConnectCfg();
+  return {
+    installed: isEasyTierInstalled(),
+    running: vnetState.running,
+    downloading: vnetState.downloading,
+    dlPct: vnetState.dlPct,
+    error: vnetState.error,
+    myIp: vnetState.myIp,
+    myHost: os.hostname(),
+    peers: vnetState.peers,
+    hostReachable: vnetState.hostReachable,
+    hostName: vnetState.hostName,
+    proxyPort: VNET_PROXY_PORT,
+    cfg: c.vnet || { enabled: false, mode: 'host', name: '', secret: '', kicked: [] }
+  };
+});
+
+ipcMain.handle('vnet:start', async (_e, { mode, name, secret }) => {
+  return await startVnet({ mode: mode === 'join' ? 'join' : 'host', name: String(name || '').trim(), secret: String(secret || '').trim(), enabled: true });
+});
+
+ipcMain.handle('vnet:stop', async () => {
+  stopVnet();
+  const c = readConnectCfg();
+  if (c.vnet) { c.vnet.enabled = false; writeConnectCfg(c); }
+  return { ok: true };
+});
+
+ipcMain.handle('vnet:kick', (_e, { hostname, ip }) => {
+  const c = readConnectCfg();
+  if (!c.vnet || c.vnet.mode !== 'host') return { ok: false, error: 'مدير الشبكة فقط يمكنه طرد الأجهزة' };
+  const hn = String(hostname || '').trim();
+  const nip = normIp(ip);
+  if (!hn && !nip) return { ok: false };
+  c.vnet.kicked = (c.vnet.kicked || []).filter(k => String(k.hostname || '').toLowerCase() !== hn.toLowerCase());
+  c.vnet.kicked.push({ hostname: hn, ip: nip, kickedAt: Date.now() });
+  writeConnectCfg(c);
+  // Revoke any active sharedClients / SSE connection from this device immediately
+  const db = readDbFile();
+  if (db && db.settings && Array.isArray(db.settings.sharedClients)) {
+    const victims = db.settings.sharedClients.filter(x =>
+      (hn && String(x.clientName || '').toLowerCase() === hn.toLowerCase()) ||
+      (nip && normIp(x.ip) === nip)
+    );
+    if (victims.length) {
+      const vids = new Set(victims.map(v => v.clientId));
+      db.settings.sharedClients = db.settings.sharedClients.filter(x => !vids.has(x.clientId));
+      appendActivityLog(db, 'sys', `السيرفر المحلي: تم طرد الجهاز «${hn || nip}» من الشبكة`);
+      writeDbFile(db);
+      for (const [res, meta] of shareState.sseClients.entries()) {
+        if (vids.has(meta.clientId)) { try { res.write(`data: ${JSON.stringify({ type: 'revoked' })}\n\n`); res.end(); } catch {} shareState.sseClients.delete(res); }
+      }
+      if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
+      notifyShareUpdate();
+    }
+  }
+  return { ok: true };
+});
+
+ipcMain.handle('vnet:unkick', (_e, { hostname, ip }) => {
+  const c = readConnectCfg();
+  if (!c.vnet) return { ok: false };
+  const hn = String(hostname || '').trim().toLowerCase();
+  const nip = normIp(ip);
+  c.vnet.kicked = (c.vnet.kicked || []).filter(k =>
+    !(hn && String(k.hostname || '').toLowerCase() === hn) &&
+    !(nip && normIp(k.ip) === nip)
+  );
+  writeConnectCfg(c);
+  return { ok: true };
+});
+
 if (gotLock) {
   app.whenReady().then(() => {
     createWindow();
@@ -2265,6 +2580,10 @@ if (gotLock) {
     startAdmsServer();
     startShareServer();
     startClientSyncStream();
+    const initCfg = readConnectCfg();
+    if (initCfg.vnet && initCfg.vnet.enabled && initCfg.vnet.name && initCfg.vnet.secret && isEasyTierInstalled()) {
+      startVnet(initCfg.vnet);
+    }
     setInterval(checkAdmsHeartbeat, 20000);
     startTelegramBot();
     setInterval(checkDailyAutoReport, 30000);
@@ -2272,5 +2591,5 @@ if (gotLock) {
     setInterval(checkLicenseExpiryAlert, 6 * 3600 * 1000);
   });
 }
-app.on('before-quit', () => { isQuitting = true; stopTelegramBot(); stopAdmsServer(); stopShareServer(); });
+app.on('before-quit', () => { isQuitting = true; stopVnet(); stopTelegramBot(); stopAdmsServer(); stopShareServer(); });
 app.on('window-all-closed', () => { if (isQuitting) app.quit(); });

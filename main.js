@@ -2281,6 +2281,7 @@ const VNET_PUBLIC_PEERS = [
 const vnetDir = path.join(dataDir, 'easytier');
 const vnetCorePath = path.join(vnetDir, 'easytier-core.exe');
 const vnetCliPath = path.join(vnetDir, 'easytier-cli.exe');
+const vnetReadyMarker = path.join(vnetDir, '.ready-v2');
 
 const vnetState = {
   proc: null, running: false, downloading: false, dlPct: 0,
@@ -2299,7 +2300,7 @@ function isVnetKicked(hostname, ip) {
   );
 }
 function isEasyTierInstalled() {
-  return fs.existsSync(vnetCorePath) && fs.existsSync(vnetCliPath);
+  return fs.existsSync(vnetCorePath) && fs.existsSync(vnetCliPath) && fs.existsSync(vnetReadyMarker);
 }
 function findFileRec(dir, targetName) {
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -2342,8 +2343,14 @@ async function ensureEasyTierBinary() {
     const cliSrc = findFileRec(tmpExt, 'easytier-cli.exe');
     if (!coreSrc || !cliSrc) throw new Error('ملفات محرك الشبكة غير مكتملة داخل الأرشيف');
     fs.mkdirSync(vnetDir, { recursive: true });
-    fs.copyFileSync(coreSrc, vnetCorePath);
-    fs.copyFileSync(cliSrc, vnetCliPath);
+    // Copy all .exe and .dll files from EasyTier's directory (Packet.dll, wintun.dll, etc.) so 0xC0000135 never occurs
+    const srcDir = path.dirname(coreSrc);
+    for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
+      if (ent.isFile() && /\.(exe|dll)$/i.test(ent.name)) {
+        fs.copyFileSync(path.join(srcDir, ent.name), path.join(vnetDir, ent.name));
+      }
+    }
+    fs.writeFileSync(vnetReadyMarker, EASYTIER_VER, 'utf8');
     sendPct(100);
     return true;
   } catch (e) {
@@ -2385,7 +2392,7 @@ async function fetchVnetPeers() {
   if (!vnetState.running || !fs.existsSync(vnetCliPath)) return [];
   const { execFile } = require('child_process');
   return new Promise(resolve => {
-    execFile(vnetCliPath, ['-o', 'json', 'peer'], { windowsHide: true, timeout: 4000 }, (err, stdout) => {
+    execFile(vnetCliPath, ['-o', 'json', 'peer'], { cwd: vnetDir, windowsHide: true, timeout: 4000 }, (err, stdout) => {
       if (err || !stdout) return resolve(vnetState.peers);
       try {
         const raw = JSON.parse(stdout);
@@ -2473,12 +2480,20 @@ async function startVnet(overrideCfg) {
   }
   const args = buildEasyTierArgs(cfg);
   try {
-    const proc = spawn(vnetCorePath, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = spawn(vnetCorePath, args, { cwd: vnetDir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     vnetState.proc = proc;
     vnetState.running = true;
     vnetState.myIp = cfg.mode === 'host' ? VNET_HOST_IP : '';
-    let errBuf = '';
+    let errBuf = '', earlyExit = null;
     if (proc.stderr) proc.stderr.on('data', d => { errBuf = (errBuf + d.toString('utf8')).slice(-600); });
+    const waitStart = new Promise(resolve => {
+      const t = setTimeout(() => resolve(true), 600);
+      proc.once('exit', code => {
+        clearTimeout(t);
+        earlyExit = code;
+        resolve(false);
+      });
+    });
     proc.on('exit', code => {
       if (vnetState.proc === proc) {
         vnetState.proc = null;
@@ -2486,6 +2501,12 @@ async function startVnet(overrideCfg) {
         if (code && !isQuitting) vnetState.error = errBuf.trim() || `توقف محرك الشبكة (رمز ${code})`;
       }
     });
+    const stayedUp = await waitStart;
+    if (!stayedUp) {
+      vnetState.running = false;
+      vnetState.error = errBuf.trim() || `تعذر تشغيل محرك الشبكة (رمز ${earlyExit})`;
+      return { ok: false, error: vnetState.error };
+    }
     cfg.enabled = true;
     c.vnet = cfg;
     writeConnectCfg(c);

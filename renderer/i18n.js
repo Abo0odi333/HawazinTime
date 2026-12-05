@@ -531,7 +531,14 @@ const EXACT = {
   'متصل بالشبكة': 'Connected to Network',
   'متصل به الآن': 'Connected',
   'اتصال': 'Connect',
-  'فصل والعودة للوحتي': 'Disconnect & Return to My Dashboard'
+  'فصل والعودة للوحتي': 'Disconnect & Return to My Dashboard',
+  '+ إنشاء شبكة': '+ Create Network',
+  'إنشاء شبكة جديدة': 'Create New Network',
+  'إنشاء وحفظ': 'Create & Save',
+  'انضمام': 'Join',
+  'فصل': 'Leave',
+  'IP داخل الشبكة': 'Network IP',
+  'عضو': 'Member'
 };
 
 const PATTERNS = [

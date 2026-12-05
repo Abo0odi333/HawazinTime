@@ -992,11 +992,13 @@ PAGES.share = () => {
     const stBadge = p.isSelf ? '<span class="badge b-present">متصل</span>'
       : p.url ? '<span class="badge b-present">متاح للاتصال</span>'
       : '<span class="badge b-late">جاري التجهيز...</span>';
-    const isConnectedToThis = cm.enabled && cm.token && p.url && cm.hostIp === p.url;
+    const isConnectedToThis = Boolean(cm.enabled && cm.token && ((p.url && cm.hostIp === p.url) || (cm.hostClientId && cm.hostClientId === p.clientId)));
     const connBtn = (!p.isSelf && p.url)
       ? (isConnectedToThis
           ? `<span class="badge b-present" style="margin-inline-end:6px">متصل به الآن</span>`
-          : `<button class="btn sm" data-act="vnetDirectConnect" data-url="${esc(p.url)}" data-host="${esc(p.hostname)}">اتصال</button> `)
+          : p.connectedToMe
+          ? `<span class="badge b-late" style="margin-inline-end:6px" title="هذا الجهاز متصل بلوحتك حالياً، لذلك لا يمكن الاتصال بلوحته في نفس الوقت">متصل بلوحتك</span>`
+          : `<button class="btn sm" data-act="vnetDirectConnect" data-url="${esc(p.url)}" data-host="${esc(p.hostname)}" data-cid="${esc(p.clientId || '')}" ${ui.vnetConnecting ? 'disabled' : ''}>${ui.vnetConnecting === p.url ? 'جاري الاتصال...' : 'اتصال'}</button> `)
       : '';
     const kickBtn = (isVnetHost && st.running && !p.isSelf && !p.isHost)
       ? `<button class="btn sm danger" data-act="vnetKick" data-host="${esc(p.hostname)}" data-ip="${esc(p.ipv4)}">طرد</button>`
@@ -1948,7 +1950,7 @@ const A = {
     xlsx('الحضور-' + (ui.f.rfrom || todayStr()) + '.xlsx', sheets);
   },
   backup: async () => { const p = await window.api.saveFile('HawazinTime-backup-' + todayStr() + '.json', JSON.stringify(db), false); if (p) toast('تم حفظ النسخة الاحتياطية', 'ok'); },
-  restore: async () => { const t = await window.api.openFile(); if (!t) return; try { const d = JSON.parse(t); if (!d.students || !d.devices) throw 0; db = d; indexKeys(); save(); toast('تم استرجاع النسخة', 'ok'); render(); } catch { toast('ملف النسخة غير صالح', 'err'); } },
+  restore: async () => { const t = await window.api.openFile(); if (!t) return; try { const d = JSON.parse(t); if (!d.students || !d.devices) throw 0; const lid = db && db._loadId; db = d; if (lid) db._loadId = lid; indexKeys(); save(); toast('تم استرجاع النسخة', 'ok'); render(); } catch { toast('ملف النسخة غير صالح', 'err'); } },
   demo: () => { demoData(); save(); toast('تمت إضافة البيانات التجريبية', 'ok'); go('dashboard'); },
   wipe: () => modal('تأكيد الحذف', 'سيتم حذف كل الطلاب والبصمات من البرنامج. هل أنت متأكد؟', () => { db.students = []; db.punches = []; db.devices.forEach(d => { d.lastLogTs = 0; d.lastUsersTs = 0; }); keys.clear(); save(); render(); }, 'نعم، احذف'),
   checkUpdate: async () => {
@@ -2091,22 +2093,33 @@ const A = {
     }, 'حذف');
   },
   vnetDirectConnect: async el => {
-    const url = el.dataset.url || '', host = el.dataset.host || '';
-    el.disabled = true;
-    toast(`جاري الاتصال بلوحة ${host || 'الجهاز'}...`, 'ok');
-    const r = await window.api.vnetDirectConnect(url, host);
-    el.disabled = false;
-    if (!r || !r.ok) return toast((r && r.error) || 'تعذر الاتصال بالجهاز', 'err');
-    ui.shareSt = await window.api.shareStatus();
-    const fresh = await window.api.load();
-    if (fresh && fresh._versionMismatch) {
-      ui.versionLock = { hostVersion: fresh.hostVersion || '', clientVersion: ui.upd.current };
-      renderOverlays();
-    } else if (fresh && !fresh._remoteOffline) {
-      db = fresh; applyLocalUiPrefsToDb(); indexKeys();
-      toast(`تم الاتصال بلوحة ${r.hostName || host} بنجاح`, 'ok');
-    }
+    const url = el.dataset.url || '', host = el.dataset.host || '', cid = el.dataset.cid || '';
+    if (ui.vnetConnecting) return;
+    ui.vnetConnecting = url;
     render();
+    toast(`جاري الاتصال بلوحة ${host || 'الجهاز'}...`, 'ok');
+    try {
+      const r = await window.api.vnetDirectConnect(url, host, cid);
+      if (!r || !r.ok) { toast((r && r.error) || 'تعذر الاتصال بالجهاز', 'err'); return; }
+      try { ui.shareSt = await window.api.shareStatus(); } catch {}
+      const fresh = await window.api.load();
+      if (fresh && fresh._versionMismatch) {
+        ui.versionLock = { hostVersion: fresh.hostVersion || '', clientVersion: ui.upd.current };
+        renderOverlays();
+      } else if (fresh && fresh._remoteOffline) {
+        ui.hostOffline = true;
+        toast('تم الاتصال لكن تعذر تحميل بيانات الجهاز الآخر، جاري إعادة المحاولة...', 'err');
+        renderOverlays();
+      } else if (fresh) {
+        db = fresh; applyLocalUiPrefsToDb(); indexKeys();
+        toast(`تم الاتصال بلوحة ${r.hostName || host} بنجاح`, 'ok');
+      }
+    } catch (e) {
+      toast('تعذر الاتصال بالجهاز', 'err');
+    } finally {
+      ui.vnetConnecting = '';
+      render();
+    }
   },
   vnetMode: el => { ui.vnetDraftMode = el.dataset.id === 'join' ? 'join' : 'host'; render(); },
   vnetRefresh: async () => {
@@ -2653,10 +2666,16 @@ document.addEventListener('dragend', () => {
   try { ui.autoLaunch = await window.api.getAutoLaunch(); } catch {}
   try { if (window.api.shareStatus) ui.shareSt = await window.api.shareStatus(); } catch {}
   if (window.api.onShareUpdate) window.api.onShareUpdate(st => { ui.shareSt = st; if (ui.page === 'share') render(); });
-  if (window.api.onShareRevoked) window.api.onShareRevoked(async () => {
+  if (window.api.onShareRevoked) window.api.onShareRevoked(async d => {
     ui.versionLock = null;
-    if (window.api.shareStatus) ui.shareSt = await window.api.shareStatus();
-    toast('تم إلغاء صلاحية الاتصال من الجهاز الرئيسي', 'err');
+    ui.hostOffline = false;
+    try { if (window.api.shareStatus) ui.shareSt = await window.api.shareStatus(); } catch {}
+    toast((d && d.error) || 'تم إلغاء صلاحية الاتصال من الجهاز الرئيسي', 'err');
+    if (!isConnectedClient()) {
+      const localDb = await window.api.load();
+      if (localDb && !localDb._remoteOffline && !localDb._versionMismatch) { db = localDb; applyLocalUiPrefsToDb(); indexKeys(); }
+    }
+    renderOverlays();
     render();
   });
   if (window.api.onShareVersionMismatch) window.api.onShareVersionMismatch(d => {
@@ -2756,7 +2775,11 @@ document.addEventListener('dragend', () => {
     db._remoteOffline = true;
   } else if (!db) {
     db = seed();
-    if (!isConnectedClient()) save();
+    if (!isConnectedClient()) {
+      await window.api.save(db);
+      const first = await window.api.load();
+      if (first && !first._remoteOffline && !first._versionMismatch && Array.isArray(first.students)) db = first;
+    }
   }
   db.settings = Object.assign({ weekend: [5, 6], holidays: [], defaultShift: db.shifts[0].id, minGap: 20, autoSyncSec: 60, absenceEnabled: true }, db.settings);
   applyLocalUiPrefsToDb();

@@ -2130,10 +2130,13 @@ const A = {
     toast(mode === 'host' ? 'تم إنشاء وتشغيل الشبكة بنجاح' : 'تم الانضمام للشبكة بنجاح', 'ok');
   },
   vnetStop: async () => {
+    if (ui.vnetSt) { ui.vnetSt.running = false; if (ui.vnetSt.cfg) ui.vnetSt.cfg.enabled = false; ui.vnetSt.peers = []; }
+    render();
     await window.api.vnetStop();
     ui.vnetSt = await window.api.vnetStatus();
+    ui.shareSt = await window.api.shareStatus();
     render();
-    toast('تم إيقاف الشبكة الافتراضية', 'ok');
+    toast('تم فصل الشبكة الافتراضية', 'ok');
   },
   vnetKick: el => {
     const hostname = el.dataset.host || '', ip = el.dataset.ip || '';
@@ -2713,6 +2716,13 @@ document.addEventListener('dragend', () => {
     if (!ui.vnetSt) ui.vnetSt = { cfg: {} };
     ui.vnetSt.dlPct = d.pct || 0; ui.vnetSt.downloading = !!d.downloading;
     if (ui.page === 'share') render();
+  });
+  if (window.api.onVnetUpdate) window.api.onVnetUpdate(st => {
+    if (!st) return;
+    if (JSON.stringify(ui.vnetSt) !== JSON.stringify(st)) {
+      ui.vnetSt = st;
+      if (ui.page === 'share') render();
+    }
   });
   if (window.api.onVnetKicked) window.api.onVnetKicked(async () => {
     toast('تم طردك من الشبكة الافتراضية من قِبل مدير الشبكة', 'err');

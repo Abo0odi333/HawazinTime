@@ -1776,6 +1776,7 @@ function startClientSyncStream() {
 function notifyShareUpdate() {
   if (mainWin && !mainWin.isDestroyed()) {
     try { mainWin.webContents.send('share:update', getShareStatusPayload()); } catch {}
+    if (typeof notifyVnetUpdate === 'function') notifyVnetUpdate();
   }
 }
 
@@ -2726,7 +2727,7 @@ ipcMain.handle('vnet:directConnect', async (_e, { url, hostname }) => {
   }
 });
 
-ipcMain.handle('vnet:status', async () => {
+function getVnetStatusPayload() {
   const c = readConnectCfg();
   return {
     installed: fs.existsSync(cfExePath),
@@ -2742,7 +2743,14 @@ ipcMain.handle('vnet:status', async () => {
     hostName: vnetState.hostName,
     cfg: c.vnet || { enabled: false, panelOn: false, mode: 'host', name: '', secret: '', kicked: [], savedNetworks: [] }
   };
-});
+}
+function notifyVnetUpdate() {
+  if (mainWin && !mainWin.isDestroyed()) {
+    try { mainWin.webContents.send('vnet:update', getVnetStatusPayload()); } catch {}
+  }
+}
+
+ipcMain.handle('vnet:status', async () => getVnetStatusPayload());
 
 ipcMain.handle('vnet:deleteSaved', (_e, { name }) => {
   const c = readConnectCfg();

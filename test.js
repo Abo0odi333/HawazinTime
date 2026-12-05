@@ -84,15 +84,14 @@ test('Attendance evaluation: present, late, absent, pending, prep filter, always
   const sum = Logic.summarize(rows);
   assert.deepStrictEqual(sum, { present: 2, late: 1, absent: 1, pending: 0, early: 0 });
 
-  // Off-day (Saturday) with includeOffDayPunches: student who punched + alwaysPresent appear, others not marked absent
+  // Off-day (Saturday) with includeOffDayPunches: only student who actually punched appears, others (including alwaysPresent) are not marked present or absent
   const sat = '2026-12-05';
   const satAt = (h, m) => new Date(2026, 11, 5, h, m, 0).getTime();
   const offDb = Object.assign({}, db, { punches: [['1', satAt(15, 40), 'dev1']] });
   const offRows = Logic.buildReport(offDb, sat, sat, { now: satAt(15, 45), includeOffDayPunches: true });
-  assert.strictEqual(offRows.length, 2);
-  const offById = Object.fromEntries(offRows.map(r => [r.id, r]));
-  assert.strictEqual(offById['1'].status, 'late');
-  assert.strictEqual(offById['4'].status, 'present');
+  assert.strictEqual(offRows.length, 1);
+  assert.strictEqual(offRows[0].id, '1');
+  assert.strictEqual(offRows[0].status, 'late');
 });
 
 test('VNet AES-256-GCM offer encryption rejects wrong password', () => {
@@ -186,7 +185,7 @@ test('Share/VNet regressions: no undefined references, reverse-connect guard pre
   assert.ok(!app.includes('الوردية'), 'the word الوردية must not be used');
 });
 
-test('alwaysPresent students count as present on school days and off-days with includeOffDayPunches', () => {
+test('Off-day marks nobody absent and nobody present (even alwaysPresent), school day marks alwaysPresent present', () => {
   const db = {
     settings: { weekend: [5, 6], holidays: [], defaultShift: 's1', minGap: 20, absenceEnabled: true },
     shifts: [{ id: 's1', name: 'الصيفي', prep: '06:15', lateFrom: '07:00', lateTo: '08:30', start: '07:00', end: '13:15', grace: 0, earlyLeave: 0 }],
@@ -204,16 +203,13 @@ test('alwaysPresent students count as present on school days and off-days with i
   assert.strictEqual(sunSm.present, 1, 'alwaysPresent must be present on school day');
   assert.strictEqual(sunSm.absent, 1, 'normal student without punch must be absent');
 
-  // Off-day (Saturday 2026-12-05) with includeOffDayPunches: true (Dashboard & Daily Report)
+  // Off-day (Saturday 2026-12-05) with no punches: 0 present, 0 late, 0 absent
   const satNow = new Date(2026, 11, 5, 19, 0, 0).getTime();
   const satDashRows = Logic.buildReport(db, '2026-12-05', '2026-12-05', { now: satNow, includeOffDayPunches: true });
   const satDashSm = Logic.summarize(satDashRows);
-  assert.strictEqual(satDashSm.present, 1, 'alwaysPresent must be present on off-day dashboard/daily');
-  assert.strictEqual(Math.max(0, db.students.length - satDashSm.present - satDashSm.late), 1, 'alwaysPresent must not be counted as absent');
-
-  // Off-day without includeOffDayPunches (Monthly Report) must still skip off-day
-  const satMonthRows = Logic.buildReport(db, '2026-12-05', '2026-12-05', { now: satNow });
-  assert.strictEqual(satMonthRows.length, 0, 'monthly report must not inflate attendance on off-days');
+  assert.strictEqual(satDashRows.length, 0, 'off-day with no punches must show 0 rows');
+  assert.strictEqual(satDashSm.present, 0, 'nobody present on off-day without punch');
+  assert.strictEqual(satDashSm.absent, 0, 'nobody absent on off-day');
 });
 
 console.log(`\nAll ${passed} tests passed.`);

@@ -80,9 +80,9 @@
         if (opts.q && !matchQuery(s.name + ' ' + s.id, opts.q)) continue;
         const shift = shifts[s.shift] || defShift;
         const times = (idx.get(String(s.id)) || new Map()).get(d);
-        if (offDay && (!times || !times.length)) continue;
+        if (offDay && !s.alwaysPresent && (!times || !times.length)) continue;
         let r = evalDay(shift, times, d, now, db.settings.minGap, offDay || db.settings.absenceEnabled === false);
-        if (s.alwaysPresent && !offDay) {
+        if (s.alwaysPresent && (!offDay || opts.includeOffDayPunches)) {
           const [ph, pm] = String(shift.prep || '05:00').split(':').map(Number);
           const pd = parseDay(d); pd.setHours(ph || 0, pm || 0, 0, 0);
           r = { status: 'present', first: r.first || pd.getTime(), last: null, lateMin: 0, earlyMin: 0, count: r.count || 1 };

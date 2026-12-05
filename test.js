@@ -94,4 +94,22 @@ test('Attendance evaluation: present, late, absent, pending, prep filter, always
   assert.strictEqual(offRows[0].status, 'late');
 });
 
+test('VNet AES-256-GCM offer encryption rejects wrong password', () => {
+  const crypto = require('crypto');
+  const key = (n, s) => crypto.createHash('sha256').update(`ht-key:${n.toLowerCase()}:${s}`).digest();
+  const enc = (obj, n, s) => {
+    const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', key(n, s), iv);
+    const body = Buffer.concat([c.update(JSON.stringify(obj), 'utf8'), c.final()]);
+    return Buffer.concat([iv, c.getAuthTag(), body]).toString('base64');
+  };
+  const dec = (b64, n, s) => {
+    const b = Buffer.from(b64, 'base64'), d = crypto.createDecipheriv('aes-256-gcm', key(n, s), b.subarray(0, 12));
+    d.setAuthTag(b.subarray(12, 28));
+    return JSON.parse(Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8'));
+  };
+  const tok = enc({ url: 'https://demo.trycloudflare.com' }, 'Hawazin', 'HA20ZN30');
+  assert.strictEqual(dec(tok, 'hawazin', 'HA20ZN30').url, 'https://demo.trycloudflare.com');
+  assert.throws(() => dec(tok, 'Hawazin', 'WRONG'), 'wrong password must fail GCM auth tag');
+});
+
 console.log(`\nAll ${passed} tests passed.`);

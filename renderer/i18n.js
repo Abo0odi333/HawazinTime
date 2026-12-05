@@ -497,7 +497,7 @@ const EXACT = {
   'تم تطبيق دوام رمضان': 'Applied Ramadan Schedule',
   'السيرفر المحلي': 'Local Virtual Server',
   'اربط أجهزتك عبر الإنترنت كأنها في شبكة محلية واحدة (باسم شبكة وكلمة سر مثل Radmin VPN)': 'Connect your PCs over the internet as one virtual LAN (network name & password like Radmin VPN)',
-  'حالة الشبكة الافتراضية (EasyTier)': 'Virtual Network Status (EasyTier)',
+  'حالة الشبكة الافتراضية (سحابي مشفّر)': 'Virtual Network Status (Encrypted Cloud Tunnel)',
   'متصل بالشبكة الافتراضية': 'Connected to Virtual Network',
   'إنشاء شبكة (مدير الشبكة)': 'Create Network (Host)',
   'الانضمام لشبكة': 'Join Network',

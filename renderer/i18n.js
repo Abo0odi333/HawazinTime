@@ -540,6 +540,7 @@ const EXACT = {
   'IP داخل الشبكة': 'Network IP',
   'عضو': 'Member',
   'متصل بلوحتك': 'Connected to your panel',
+  'تعذر حفظ التعديل على الجهاز المتصل به — تأكد من الاتصال وحاول مرة ثانية': 'Could not save the change on the connected device — check the connection and try again',
   'هذا الجهاز متصل بلوحتك حالياً، لذلك لا يمكن الاتصال بلوحته في نفس الوقت': 'This device is connected to your panel, so you cannot connect to its panel at the same time',
   'انضم لشبكة أولاً': 'Join a network first',
   'رابط الجهاز غير جاهز بعد، انتظر لحظة': 'Device link is not ready yet, please wait a moment',

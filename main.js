@@ -252,7 +252,7 @@ async function proxyAdmsToHost(action, payload) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-share-token': c.token, 'x-app-version': app.getVersion() },
       body: JSON.stringify({ action, payload: payload || {} })
-    });
+    }, 30000);
     if (res.status === 426) {
       const j = await res.json().catch(() => ({}));
       if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:versionMismatch', { hostVersion: j.hostVersion || '', clientVersion: app.getVersion() });
@@ -520,8 +520,24 @@ ipcMain.handle('file:openPhoto', async () => {
 });
 
 // رفع صورة الطالب لأجهزة البصمة عبر سيرفر ADMS (أو عبر المضيف للمتصلين)
+// حذف صورة الطالب من أجهزة البصمة (USERPIC للأجهزة القديمة و BIOPHOTO للأجهزة الأحدث)
+function queueDeleteUserPhoto(userId) {
+  const pin = String(userId).replace(/[\t\r\n]/g, '');
+  let queued = 0;
+  queued += queueAdmsAll(`DATA DELETE USERPIC PIN=${pin}`);
+  queued += queueAdmsAll(`DATA DELETE BIOPHOTO PIN=${pin}`);
+  notifyAdmsProgress();
+  return queued;
+}
 ipcMain.handle('device:pushUserPhoto', async (_e, { devices, userId, dataUrl }) => {
-  if (!userId || !dataUrl || !dataUrl.includes(',')) return { ok: false, okCount: 0 };
+  if (!userId) return { ok: false, okCount: 0 };
+  if (!dataUrl) {
+    if (isClientConnectedCfg()) return await proxyAdmsToHost('deleteUserPhoto', { userId });
+    if (!isAutoPushEnabled()) return { ok: true, skipped: true, okCount: 0 };
+    queueDeleteUserPhoto(userId);
+    return { ok: true, okCount: admsState.connectedSns.size };
+  }
+  if (!dataUrl.includes(',')) return { ok: false, okCount: 0 };
   if (isClientConnectedCfg()) return await proxyAdmsToHost('pushUserPhoto', { userId, dataUrl });
   if (!isAutoPushEnabled()) return { ok: true, skipped: true, okCount: 0 };
   const b64 = dataUrl.split(',')[1];
@@ -2292,12 +2308,14 @@ function startShareServer() {
                       queued += queueAdmsAll(`DATA UPDATE USERPIC PIN=${id}\tFileName=${id}.jpg\tSize=${sz}\tContent=${b64}`);
                     }
                   }
+                  notifyAdmsProgress();
                   return sendJson(200, { ok: snsAll.length > 0, okCount: snsAll.length, failCount: 0, queued });
                 }
                 if (act === 'deleteUsers') {
                   if (!isAutoPushEnabled(cur)) return sendJson(200, { ok: true, skipped: true, okCount: 0, failCount: 0, queued: 0 });
                   let queued = 0;
                   for (const id of (pl.userIds || [])) queued += queueAdmsAll(`DATA DELETE USERINFO PIN=${String(id)}`);
+                  notifyAdmsProgress();
                   return sendJson(200, { ok: snsAll.length > 0, okCount: snsAll.length, failCount: 0, queued });
                 }
                 if (act === 'pushUserPhoto' && pl.userId && pl.dataUrl && pl.dataUrl.includes(',')) {
@@ -2305,7 +2323,13 @@ function startShareServer() {
                   const b64 = pl.dataUrl.split(',')[1];
                   const jpg = Buffer.from(b64, 'base64');
                   queueAdmsAll(`DATA UPDATE USERPIC PIN=${pl.userId}\tFileName=${pl.userId}.jpg\tSize=${jpg.length}\tContent=${b64}`);
+                  notifyAdmsProgress();
                   return sendJson(200, { ok: true, okCount: snsAll.length });
+                }
+                if (act === 'deleteUserPhoto' && pl.userId) {
+                  if (!isAutoPushEnabled(cur)) return sendJson(200, { ok: true, skipped: true, okCount: 0 });
+                  const queued = queueDeleteUserPhoto(pl.userId);
+                  return sendJson(200, { ok: snsAll.length > 0, okCount: snsAll.length, queued });
                 }
                 return sendJson(400, { ok: false });
               }

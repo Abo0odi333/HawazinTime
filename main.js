@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const http = require('http');
+const zlib = require('zlib');
 const { spawn } = require('child_process');
 const Logic = require('./renderer/logic.js');
 
@@ -84,7 +85,7 @@ function createWindow() {
   ensureTray();
   mainWin.on('close', e => {
     if (isQuitting) return;
-    const db = readDbFile();
+    const db = readDbCached();
     const toTray = !db || !db.settings || db.settings.minimizeToTray !== false;
     if (toTray) {
       e.preventDefault();
@@ -118,14 +119,27 @@ const PROTECTED_SETTINGS = ['license', 'sharedClients', 'theme', 'lang', 'dashLa
 // آخر نسخ حمّلتها الواجهة (base) عشان نحسب فقط التعديلات الفعلية عند الحفظ وندمجها بدون مسح بيانات الآخرين
 const dbSnapshots = new Map();
 let dbLoadSeq = 0;
-function rememberDbSnapshot(key, db) {
+let lastRemoteLoad = null; // { key, loadId } — آخر نسخة حمّلناها من الجهاز الآخر (لطلب الفروقات فقط)
+function rememberDbSnapshot(key, db, hostRev) {
   if (!db || typeof db !== 'object' || Array.isArray(db)) return db;
   const id = `${key}#${++dbLoadSeq}`;
   db._loadId = id;
-  dbSnapshots.set(id, { key, db, rev: dbFileRev });
+  dbSnapshots.set(id, { key, db, rev: dbFileRev, hostRev: hostRev || '' });
+  if (hostRev) lastRemoteLoad = { key, loadId: id };
   while (dbSnapshots.size > 4) dbSnapshots.delete(dbSnapshots.keys().next().value);
   return db;
 }
+// نسخة مقروءة فقط من آخر بيانات محفوظة — بدل ما نقرأ ونحلل ملف البيانات الكبير (مع الصور) عشرات المرات بالدقيقة
+// ممنوع تعديل الكائن الراجع منها؛ للتعديل استخدم readDbFile() ثم writeDbFile()
+let dbReadCache = null;
+function readDbCached() {
+  if (dbReadCache && dbReadCache.rev === dbFileRev) return dbReadCache.db;
+  const db = readDbFile();
+  dbReadCache = { rev: dbFileRev, db };
+  return db;
+}
+// لقطات آخر نسخ محفوظة حسب رقم المراجعة، لإرسال الفروقات فقط للأجهزة المتصلة بدل الملف كامل
+const dbRevSnaps = new Map();
 function stripPrivateKeys(db) {
   if (db && typeof db === 'object') for (const k of Object.keys(db)) if (k.charAt(0) === '_') delete db[k];
   return db;
@@ -157,7 +171,13 @@ function writeDbFile(db) {
     try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
     throw e;
   }
+  dbReadCache = { rev: dbFileRev, db };
   if (typeof broadcastShareDbChanged === 'function') broadcastShareDbChanged();
+  if (typeof shareState !== 'undefined' && db && typeof db === 'object') {
+    dbRevSnaps.set(shareState.rev, db);
+    while (dbRevSnaps.size > 4) dbRevSnaps.delete(dbRevSnaps.keys().next().value);
+    shareState.dbBodyCache = null;
+  }
 }
 
 const SHARE_HTTP_PORT = 47821;
@@ -250,7 +270,7 @@ async function proxyAdmsToHost(action, payload) {
 }
 
 function isAutoPushEnabled(db) {
-  const d = db || readDbFile();
+  const d = db || readDbCached();
   return !(d && d.settings && d.settings.adms && d.settings.adms.autoPush === false);
 }
 
@@ -258,9 +278,27 @@ ipcMain.handle('db:load', async () => {
   const c = readConnectCfg();
   if (c.enabled && c.hostIp && c.token) {
     try {
-      const res = await fetchT(`${hostBaseUrl(c.hostIp, c.hostPort)}/share/db`, {
-        headers: { 'x-share-token': c.token, 'x-app-version': app.getVersion() }
-      }, 30000);
+      const key = 'remote:' + hostBaseUrl(c.hostIp, c.hostPort);
+      const prev = (lastRemoteLoad && lastRemoteLoad.key === key) ? dbSnapshots.get(lastRemoteLoad.loadId) : null;
+      const since = prev && prev.hostRev ? `?since=${encodeURIComponent(prev.hostRev)}` : '';
+      const res = await fetchT(`${hostBaseUrl(c.hostIp, c.hostPort)}/share/db${since}`, {
+        headers: { 'x-share-token': c.token, 'x-app-version': app.getVersion(), 'Accept-Encoding': 'gzip' }
+      }, 60000);
+      if (res.ok) {
+        const hostRev = res.headers.get('x-db-rev') || '';
+        const j = await res.json();
+        if (j && j._unchanged && prev) return rememberDbSnapshot(key, prev.db, hostRev);
+        if (j && j._delta && prev) {
+          // تطبيق الفروقات فقط على آخر نسخة عندنا بدل تنزيل البيانات كاملة من جديد
+          const next = structuredClone(prev.db);
+          delete next._loadId;
+          Logic.applyDbPatch(next, j._delta, {});
+          return rememberDbSnapshot(key, next, hostRev);
+        }
+        if (j && !j._delta && !j._unchanged) return rememberDbSnapshot(key, j, hostRev);
+        lastRemoteLoad = null; // ما عندنا أساس للفروقات — نطلب نسخة كاملة
+        return { _remoteOffline: true };
+      }
       if (res.status === 426) {
         const j = await res.json().catch(() => ({}));
         if (mainWin && !mainWin.isDestroyed()) {
@@ -278,7 +316,6 @@ ipcMain.handle('db:load', async () => {
         if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:revoked');
         return rememberDbSnapshot('local', readDbFile());
       }
-      if (res.ok) return rememberDbSnapshot('remote:' + hostBaseUrl(c.hostIp, c.hostPort), await res.json());
     } catch {}
     return { _remoteOffline: true };
   }
@@ -318,7 +355,7 @@ ipcMain.handle('db:save', async (_e, db) => {
         if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:revoked');
         return false;
       }
-      if (res.ok && loadId) dbSnapshots.set(loadId, { key, db, rev: 0 });
+      if (res.ok && loadId) dbSnapshots.set(loadId, { key, db, rev: 0, hostRev: snap ? snap.hostRev : '' });
       return res.ok;
     } catch { return false; }
   }
@@ -399,7 +436,7 @@ ipcMain.handle('backups:restoreFile', (_e, { name }) => {
 
 function showDesktopNotif(title, body, page) {
   try {
-    const db = readDbFile();
+    const db = readDbCached();
     if (db && db.settings && db.settings.desktopNotif === false) return false;
     if (!Notification.isSupported()) return false;
     const n = new Notification({ title: title || 'HawazinTime', body: body || '', icon: path.join(__dirname, 'assets', 'icon.png') });
@@ -559,7 +596,7 @@ const errText = e => (e && (e.message || e.err && e.err.message)) || String(e);
 // رفع أو تحديث طلاب على أجهزة البصمة عبر سيرفر ADMS
 ipcMain.handle('device:pushUsers', async (_e, { users }) => {
   if (isClientConnectedCfg()) return await proxyAdmsToHost('pushUsers', { users });
-  const db = readDbFile();
+  const db = readDbCached();
   if (!isAutoPushEnabled(db)) return { ok: true, skipped: true, okCount: 0, failCount: 0, queued: 0 };
   let queued = 0;
   for (const st of (users || [])) {
@@ -579,7 +616,7 @@ ipcMain.handle('device:pushUsers', async (_e, { users }) => {
 // حذف طلاب من أجهزة البصمة عبر سيرفر ADMS
 ipcMain.handle('device:deleteUsers', async (_e, { userIds }) => {
   if (isClientConnectedCfg()) return await proxyAdmsToHost('deleteUsers', { userIds });
-  const db = readDbFile();
+  const db = readDbCached();
   if (!isAutoPushEnabled(db)) return { ok: true, skipped: true, okCount: 0, failCount: 0, queued: 0 };
   let queued = 0;
   for (const id of (userIds || [])) queued += queueAdmsAll(`DATA DELETE USERINFO PIN=${String(id)}`);
@@ -1145,7 +1182,7 @@ function queueAdmsCmd(sn, cmdBody) {
 }
 
 function queueAdmsAll(cmdBody, excludeSn) {
-  const db = readDbFile();
+  const db = readDbCached();
   const sns = new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))]);
   let queued = 0;
   for (const sn of sns) {
@@ -1499,7 +1536,7 @@ ipcMain.handle('adms:restart', () => {
 });
 ipcMain.handle('adms:syncAll', async () => {
   if (isClientConnectedCfg()) return await proxyAdmsToHost('pushToDevices', {});
-  const db = readDbFile();
+  const db = readDbCached();
   const sns = new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))]);
   let queued = 0;
   for (const sn of sns) queued += queueFullSyncToSn(sn, db);
@@ -1508,7 +1545,7 @@ ipcMain.handle('adms:syncAll', async () => {
 });
 ipcMain.handle('adms:pushToDevices', async (_e, opts) => {
   if (isClientConnectedCfg()) return await proxyAdmsToHost('pushToDevices', opts || {});
-  const db = readDbFile();
+  const db = readDbCached();
   const targetSn = opts && opts.sn ? String(opts.sn) : '';
   const sns = targetSn ? [targetSn] : [...new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))])];
   let queued = 0;
@@ -1518,7 +1555,7 @@ ipcMain.handle('adms:pushToDevices', async (_e, opts) => {
 });
 ipcMain.handle('adms:pullFromDevices', async (_e, opts) => {
   if (isClientConnectedCfg()) return await proxyAdmsToHost('pullFromDevices', opts || {});
-  const db = readDbFile();
+  const db = readDbCached();
   const targetSn = opts && opts.sn ? String(opts.sn) : '';
   const sns = targetSn ? [targetSn] : [...new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))])];
   admsState.pullUntil = Date.now() + 5 * 60 * 1000;
@@ -1754,13 +1791,14 @@ function stopClientSyncStream() {
 
 // أنفاق Cloudflare السريعة (trycloudflare) ما تدعم SSE — نستخدم استطلاع خفيف لرقم مراجعة البيانات بدلاً منه
 function startClientPoll(gen, lastRev) {
+  let fails = 0;
   const tick = async () => {
     if (gen !== shareState.clientGen) return;
     const c = readConnectCfg();
     if (!c.enabled || !c.hostIp || !c.token) return;
     let next = 3000;
     try {
-      const res = await fetchT(`${hostBaseUrl(c.hostIp, c.hostPort)}/share/rev?adms=${encodeURIComponent(shareState.lastAdmsRev || 0)}`, { headers: { 'x-share-token': c.token, 'x-app-version': app.getVersion() } }, 8000);
+      const res = await fetchT(`${hostBaseUrl(c.hostIp, c.hostPort)}/share/rev?adms=${encodeURIComponent(shareState.lastAdmsRev || 0)}`, { headers: { 'x-share-token': c.token, 'x-app-version': app.getVersion() } }, 12000);
       if (gen !== shareState.clientGen) return;
       if (res.status === 426) {
         const j = await res.json().catch(() => ({}));
@@ -1783,12 +1821,17 @@ function startClientPoll(gen, lastRev) {
       }
       if (j.admsRev !== undefined) shareState.lastAdmsRev = j.admsRev;
       shareState.clientOffline = false;
+      fails = 0;
       lastRev = j.rev;
     } catch {
       if (gen !== shareState.clientGen) return;
-      if (!shareState.clientOffline && mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:hostOffline', true);
-      shareState.clientOffline = true;
-      next = 5000;
+      // النفق أحياناً يتأخر — ما نعرض شاشة «غير متصل» إلا بعد فشل متكرر
+      fails++;
+      if (fails >= 3 && !shareState.clientOffline) {
+        if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:hostOffline', true);
+        shareState.clientOffline = true;
+      }
+      next = 4000;
     }
     shareState.clientReconnT = setTimeout(tick, next);
   };
@@ -1903,7 +1946,7 @@ function getShareAuthCfg(db) {
 }
 
 function getShareStatusPayload() {
-  const db = readDbFile();
+  const db = readDbCached();
   const now = Date.now();
   const c = readConnectCfg();
   const clients = (db && db.settings && Array.isArray(db.settings.sharedClients)) ? db.settings.sharedClients : [];
@@ -1919,8 +1962,7 @@ function getShareStatusPayload() {
         ip: vp.url,
         realIp: vp.ipv4 || '-',
         port: 443,
-        isVnet: true,
-        lastSeen: now
+        isVnet: true
       });
     }
   }
@@ -1990,7 +2032,7 @@ function startShareServer() {
         const reqIp = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
 
         if (p === '/share/info' && req.method === 'GET') {
-          const db = readDbFile();
+          const db = readDbCached();
           return sendJson(200, { ok: true, hostId: shareState.hostId, hostClientId: readConnectCfg().clientId, hostName: os.hostname(), hostVersion: app.getVersion(), port: SHARE_HTTP_PORT, activated: isHostActivated(db), ips: getLocalIps() });
         }
 
@@ -2009,7 +2051,7 @@ function startShareServer() {
           const cVer = (allowQuery ? u.searchParams.get('ver') : '') || req.headers['x-app-version'] || '';
           const hVer = app.getVersion();
           if (cVer && cVer !== hVer) { sendJson(426, { ok: false, error: 'version_mismatch', hostVersion: hVer, clientVersion: cVer }); return null; }
-          const db = readDbFile();
+          const db = readDbCached();
           const client = token && db && db.settings && Array.isArray(db.settings.sharedClients) && db.settings.sharedClients.find(x => x.token === token);
           if (!client) { sendJson(401, { ok: false, error: 'Unauthorized' }); return null; }
           // إذا هذا الجهاز صار متصلاً بلوحة جهاز آخر، نوقف أي جلسة عكسية قائمة عليه
@@ -2023,7 +2065,7 @@ function startShareServer() {
           const cid = u.searchParams.get('clientId') || '';
           const r = shareState.requests.get(cid);
           if (!r) {
-            const db = readDbFile();
+            const db = readDbCached();
             const ex = (db && db.settings && Array.isArray(db.settings.sharedClients)) ? db.settings.sharedClients.find(x => x.clientId === cid) : null;
             if (ex) return sendJson(200, { status: 'approved', hostName: os.hostname() });
             return sendJson(200, { status: 'none' });
@@ -2057,7 +2099,42 @@ function startShareServer() {
         if (p === '/share/db' && req.method === 'GET') {
           const auth = authClient();
           if (!auth) return;
-          return sendJson(200, auth.db);
+          const tok = `${shareState.hostId}.${shareState.rev}`;
+          if (auth.db && !dbRevSnaps.has(shareState.rev)) dbRevSnaps.set(shareState.rev, auth.db);
+          const gz = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+          const sendBuf = (buf, extra) => {
+            const headers = Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'x-db-rev': tok, 'Cache-Control': 'no-store' }, extra || {});
+            if (!gz || buf.length < 2048) { res.writeHead(200, headers); return res.end(buf); }
+            // الضغط يشتغل بالخلفية (threadpool) بدون ما يجمّد التطبيق
+            zlib.gzip(buf, { level: 5 }, (err, out) => {
+              if (err) { res.writeHead(200, headers); return res.end(buf); }
+              headers['Content-Encoding'] = 'gzip';
+              res.writeHead(200, headers); res.end(out);
+            });
+          };
+          const since = String(u.searchParams.get('since') || '');
+          if (since && since === tok) return sendBuf(Buffer.from('{"_unchanged":true}'));
+          if (since) {
+            const [sHost, sRev] = since.split('.');
+            const baseSnap = sHost === shareState.hostId ? dbRevSnaps.get(Number(sRev)) : null;
+            if (baseSnap && auth.db) {
+              // نرسل الفروقات فقط من آخر نسخة عند الجهاز التابع
+              const dc = shareState.deltaCache;
+              if (dc && dc.since === since && dc.tok === tok) return sendBuf(dc.buf, { 'x-db-delta': '1' });
+              const { patch } = Logic.computeDbPatch(baseSnap, auth.db);
+              const buf = Buffer.from(JSON.stringify({ _delta: patch }));
+              shareState.deltaCache = { since, tok, buf };
+              return sendBuf(buf, { 'x-db-delta': '1' });
+            }
+          }
+          const bc = shareState.dbBodyCache;
+          if (bc && bc.tok === tok) return sendBuf(bc.buf);
+          // الملف نفسه بدون إعادة تحليل JSON على الخيط الرئيسي
+          return fs.readFile(dbFile, (err, buf) => {
+            if (err) return sendJson(500, { ok: false });
+            if (`${shareState.hostId}.${shareState.rev}` === tok) shareState.dbBodyCache = { tok, buf };
+            sendBuf(buf);
+          });
         }
 
         if (req.method === 'POST') {
@@ -2103,7 +2180,7 @@ function startShareServer() {
                 const busyReq = reverseConnectBlock(cid);
                 if (busyReq) return sendJson(409, { ok: false, error: busyReq });
                 if (isVnetKicked(cname, reqIp)) return sendJson(403, { ok: false, error: 'تم طرد هذا الجهاز من الشبكة الافتراضية من قِبل مدير الشبكة' });
-                const curDb = readDbFile();
+                const curDb = readDbCached();
                 const auth = getShareAuthCfg(curDb);
                 if (auth.passwordOnly) {
                   shareState.requests.set(cid, { clientId: cid, clientName: cname, ip: reqIp, status: 'password_required', pin: '', token: '', createdAt: Date.now() });
@@ -2235,7 +2312,7 @@ function startShareServer() {
               if (p === '/share/db') {
                 const auth = authClient();
                 if (!auth) return;
-                const cur = auth.db;
+                const cur = readDbFile(); // نسخة جديدة قابلة للتعديل (مو النسخة المخزنة للقراءة)
                 if (!cur) return sendJson(503, { ok: false, error: 'host_db_unavailable' });
                 // دمج آمن: الجهاز التابع يرسل تعديلاته فقط (patch)، ونطبّقها على أحدث نسخة عند الجهاز الرئيسي.
                 // أي نسخة كاملة قديمة تُدمج بدون حذف (union) — ما يقدر أي جهاز تابع يمسح بصمات أو طلاب أو حضور انضافت عند المضيف.
@@ -2287,7 +2364,7 @@ function startShareServer() {
       shareState.bcastTimer = setInterval(() => {
         try {
           const c = readConnectCfg();
-          const db = readDbFile();
+          const db = readDbCached();
           // بث فقط إذا كان هذا الجهاز في الوضع الرئيسي ومفعّل
           if (c.enabled || !isHostActivated(db)) return;
           const pkt = Buffer.from(JSON.stringify({

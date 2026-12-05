@@ -1930,6 +1930,28 @@ function startShareServer() {
                 vnetState.hostPeers.set(cid, { clientId: cid, hostname: hn, ip: String(body.ip || reqIp || '-'), lastSeen: Date.now() });
                 return sendJson(200, { ok: true, hostName: os.hostname(), hostId: shareState.hostId, peers: listVnetPeersForApi() });
               }
+              if (p === '/share/vnet/direct-connect') {
+                const cid = String(body.clientId || '').trim();
+                const cname = String(body.clientName || 'جهاز').trim();
+                const sec = String(body.sec || '').trim();
+                const c = readConnectCfg();
+                const expectedSec = (c.vnet && c.vnet.name && c.vnet.secret) ? vnetSecretHash(c.vnet.name, c.vnet.secret) : '';
+                if (!cid || !expectedSec || sec !== expectedSec) return sendJson(403, { ok: false, error: 'بيانات الشبكة غير متطابقة' });
+                if (isVnetKicked(cname, reqIp)) return sendJson(403, { ok: false, error: 'تم طرد هذا الجهاز من الشبكة' });
+                const token = crypto.randomBytes(24).toString('hex');
+                const db = readDbFile();
+                if (db) {
+                  if (!db.settings) db.settings = {};
+                  if (!Array.isArray(db.settings.sharedClients)) db.settings.sharedClients = [];
+                  db.settings.sharedClients = db.settings.sharedClients.filter(x => x.clientId !== cid);
+                  db.settings.sharedClients.push({ clientId: cid, clientName: cname, ip: String(body.ip || reqIp), token, approvedAt: Date.now() });
+                  appendActivityLog(db, 'sys', `الشبكة الافتراضية: اتصال مباشر من الجهاز «${cname}»`);
+                  writeDbFile(db);
+                  if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
+                }
+                notifyShareUpdate();
+                return sendJson(200, { ok: true, token, hostName: os.hostname() });
+              }
               if (p === '/share/request') {
                 const cid = String(body.clientId || '').trim();
                 const cname = String(body.clientName || 'جهاز').trim();
@@ -2632,6 +2654,54 @@ async function startVnet(overrideCfg, isAutoStart = false) {
     return { ok: false, error: vnetState.error };
   }
 }
+
+ipcMain.handle('vnet:setPanelEnabled', (_e, { enabled }) => {
+  const c = readConnectCfg();
+  if (!c.vnet) c.vnet = { enabled: false, mode: 'host', name: '', secret: '', kicked: [] };
+  c.vnet.panelOn = !!enabled;
+  if (!enabled) {
+    stopVnet();
+    c.vnet.enabled = false;
+    c.enabled = false;
+    c.token = '';
+    stopClientSyncStream();
+  }
+  writeConnectCfg(c);
+  notifyShareUpdate();
+  return { ok: true };
+});
+
+ipcMain.handle('vnet:directConnect', async (_e, { url, hostname }) => {
+  const c = readConnectCfg();
+  if (!c.vnet || !c.vnet.name || !c.vnet.secret) return { ok: false, error: 'انضم لشبكة أولاً' };
+  const target = String(url || '').trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(target)) return { ok: false, error: 'رابط الجهاز غير جاهز بعد، انتظر لحظة' };
+  try {
+    const res = await fetchT(`${target}/share/vnet/direct-connect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientId: c.clientId,
+        clientName: os.hostname(),
+        ip: getLocalIps()[0] || '-',
+        sec: vnetSecretHash(c.vnet.name, c.vnet.secret)
+      })
+    }, 8000);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok || !data.token) return { ok: false, error: data.error || 'تعذر الاتصال بالجهاز' };
+    c.enabled = true;
+    c.hostIp = target;
+    c.hostPort = 443;
+    c.hostName = data.hostName || hostname || target;
+    c.token = data.token;
+    writeConnectCfg(c);
+    startClientSyncStream();
+    notifyShareUpdate();
+    return { ok: true, hostName: c.hostName };
+  } catch {
+    return { ok: false, error: 'تعذر الوصول للجهاز الآخر، تأكد أنه ما زال متصلاً بالشبكة' };
+  }
+});
 
 ipcMain.handle('vnet:status', async () => {
   const c = readConnectCfg();

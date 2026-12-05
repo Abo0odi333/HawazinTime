@@ -201,7 +201,7 @@ const TABS = {
   devices: { name: 'الأجهزة', pages: [['devices', '', 'الأجهزة'], ['areas', '', 'المناطق'], ['adms', '', 'إعدادات السيرفر'], ['cmdLog', '', 'سجل الأوامر'], ['punches', '', 'سجلات البصمات']] },
   students: { name: 'الطلاب', pages: [['students', '', 'الطلاب'], ['departments', '', 'الأقسام']] },
   att: { name: 'الحضور والانصراف', pages: [['shifts', '', 'وقت التحضير والتأخير'], ['daily', '', 'التقرير اليومي'], ['absent', '', 'تقرير الغياب'], ['late', '', 'تقرير التأخير'], ['monthly', '', 'التقرير الشهري']] },
-  system: { name: 'النظام', pages: [['settings', '', 'الإعدادات'], ['appearance', '', 'المظهر'], ['telegram', '', 'بوت التيليجرام'], ['activity', '', 'سجل النشاط'], ['backup', '', 'النسخ الاحتياطي'], ['updates', '', 'التحديث'], ['share', '', 'مشاركة الصلاحية'], ['vnet', '', 'السيرفر المحلي'], ['about', '', 'حول']] }
+  system: { name: 'النظام', pages: [['settings', '', 'الإعدادات'], ['appearance', '', 'المظهر'], ['telegram', '', 'بوت التيليجرام'], ['activity', '', 'سجل النشاط'], ['backup', '', 'النسخ الاحتياطي'], ['updates', '', 'التحديث'], ['share', '', 'مشاركة الصلاحية'], ['about', '', 'حول']] }
 };
 const ALL_PAGES = Object.values(TABS).flatMap(t => t.pages);
 const pageMeta = id => ALL_PAGES.find(p => p[0] === id);
@@ -379,7 +379,12 @@ PAGES.dashboard = () => {
   const ab = db.settings.absenceEnabled !== false;
   const t = todayStr();
   const rows = L.buildReport(db, t, t, { includeOffDayPunches: true }); const sm = L.summarize(rows);
-  const on = db.devices.filter(d => d.status === 'online').length, off = db.devices.length - on;
+  const admsBySn = new Map((((ui.admsSt && ui.admsSt.devices) || [])).map(x => [x.sn, x]));
+  const on = db.devices.filter(d => {
+    const ad = d.sn ? admsBySn.get(d.sn) : null;
+    if (ad) return ad.state === 'online' || ad.state === 'transferring';
+    return d.status === 'online';
+  }).length, off = db.devices.length - on;
   const dept = db.departments.map(d => { const r = rows.filter(x => x.dept === d.name); const cnt = r.filter(x => x.status === 'present' || x.status === 'late').length; const p = r.length ? Math.round((cnt / r.length) * 1000) / 10 : 0; return { n: d.name, p, cnt, tot: r.length }; });
   const mx = Math.max(1, ...dept.map(d => d.p));
   const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => { const s = db.students.find(x => String(x.id) === p[0]); const dv = db.devices.find(d => d.id === p[2]); return `<div class="fi">${avHtml(s, s ? s.name : p[0])}<div>${esc(s ? s.name : p[0])}<small>${p[0]} — جهاز ${esc(dv ? dv.name : '-')}</small></div><div class="t">${L.hm(p[1])}<small>${L.dayKey(p[1])}</small></div></div>`; }).join('');
@@ -392,7 +397,15 @@ PAGES.dashboard = () => {
     kpiAbsent: () => ab ? `<div class="card stat red"><div><b>${sm.absent}</b><span>غائبون</span></div></div>` : '',
     feed: () => `<div class="card pad"><h3>آخر البصمات</h3><div class="feed">${feed || '<div class="empty">لا توجد بصمات بعد. اضغط «مزامنة الأجهزة».</div>'}</div></div>`,
     devices: () => `<div class="card pad"><h3>حالة الأجهزة</h3>${donut([{ l: 'متصل', v: on, c: '#16A34A' }, { l: 'غير متصل', v: off, c: '#E5484D' }])}</div>`,
-    today: () => `<div class="card pad"><h3>حضور اليوم</h3>${donut([{ l: 'في الوقت', v: sm.present, c: '#16A34A' }, { l: 'متأخر', v: sm.late, c: '#F2A516' }, ...(ab ? [{ l: 'غائب', v: sm.absent, c: '#E5484D' }] : [])], 150, db.students.length)}</div>`,
+    today: () => {
+      const parts = [
+        { l: 'في الوقت', v: sm.present, c: '#16A34A' },
+        { l: 'متأخر', v: sm.late, c: '#F2A516' },
+        ...(ab ? [{ l: 'غائب', v: sm.absent, c: '#E5484D' }] : []),
+        ...(sm.pending > 0 ? [{ l: 'لم يبصم بعد', v: sm.pending, c: '#94A3B8' }] : [])
+      ];
+      return `<div class="card pad"><h3>حضور اليوم</h3>${donut(parts, 150, db.students.length)}</div>`;
+    },
     dept: () => `<div class="card pad"><h3>نسبة الحضور حسب القسم</h3><div class="bars-wrap"><div class="bars">${dept.map(d => `<div class="bar-i" data-col="#16A34A" data-tip="${esc(d.n)} — نسبة الحضور: ${d.p}% (${d.cnt} من ${d.tot})" style="height:${Math.max(4, d.p / mx * 100)}%"><span>${d.p}%</span></div>`).join('')}</div><div class="bl">${dept.map(d => `<span>${esc(d.n)}</span>`).join('')}</div></div></div>`,
     lateList: () => lst('late', 'المتأخرون اليوم'),
     absentList: () => ab ? lst('absent', 'الغائبون اليوم') : ''
@@ -963,105 +976,79 @@ PAGES.updates = () => {
   </div></div>`;
 };
 
-PAGES.vnet = () => {
-  const st = ui.vnetSt || { installed: false, running: false, downloading: false, dlPct: 0, error: '', myIp: '', myHost: '', peers: [], hostReachable: false, hostName: '', proxyPort: 47825, cfg: { enabled: false, mode: 'host', name: '', secret: '', kicked: [] } };
-  const cfg = st.cfg || { mode: 'host', name: '', secret: '', kicked: [] };
-  const mode = ui.vnetDraftMode || cfg.mode || 'host';
-  const nameVal = ui.vnetDraftName !== undefined ? ui.vnetDraftName : (cfg.name || '');
-  const secVal = ui.vnetDraftSec !== undefined ? ui.vnetDraftSec : (cfg.secret || '');
-  const isHost = (st.running ? cfg.mode : mode) === 'host';
-  const peers = Array.isArray(st.peers) ? st.peers : [];
-  const kicked = Array.isArray(cfg.kicked) ? cfg.kicked : [];
-
-  const statusHtml = st.downloading
-    ? `<span class="badge b-late">جاري تحميل محرك الشبكة... ${st.dlPct || 0}%</span>`
-    : st.running
-      ? `<span class="badge b-present">متصل بالشبكة الافتراضية</span>`
-      : `<span class="badge b-absent">غير متصل</span>`;
-
-  const peerRows = peers.map(p => {
-    const connBadge = p.isSelf ? '<span class="tag">هذا الجهاز</span>'
-      : p.cost === 'p2p' ? '<span class="badge b-present">P2P مباشر</span>'
-      : '<span class="badge b-late">Relay</span>';
-    const roleTag = p.isHost ? '<span class="tag">مدير الشبكة</span>' : '';
-    const kickBtn = (isHost && st.running && !p.isSelf && !p.isHost)
-      ? `<button class="btn sm danger" data-act="vnetKick" data-host="${esc(p.hostname)}" data-ip="${esc(p.ipv4)}">طرد</button>`
-      : '';
-    return `<tr><td><b>${esc(p.hostname)}</b> ${roleTag}</td><td class="num" dir="ltr">${esc(p.ipv4)}</td><td>${connBadge}</td><td class="num" dir="ltr">${esc(p.latMs)}</td><td>${kickBtn}</td></tr>`;
-  });
-
-  const kickedHtml = (isHost && kicked.length) ? `
-    <div class="card pad">
-      <h3>الأجهزة المطرودة (${kicked.length})</h3>
-      ${table([{ h: 'اسم الجهاز' }, { h: 'العنوان', n: 1 }, { h: '' }], kicked.map(k =>
-        `<tr><td><b>${esc(k.hostname || '-')}</b></td><td class="num" dir="ltr">${esc(k.ip || '-')}</td><td><button class="btn sm ghost" data-act="vnetUnkick" data-host="${esc(k.hostname || '')}" data-ip="${esc(k.ip || '')}">إلغاء الطرد</button></td></tr>`
-      ))}
-    </div>` : '';
-
-  const joinBanner = (st.running && cfg.mode === 'join') ? `
-    <div class="card pad" style="border-inline-start:4px solid ${st.hostReachable ? 'var(--ok)' : 'var(--amb)'}">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-        <div>
-          <b>${st.hostReachable ? `المضيف متاح عبر السيرفر المحلي: ${esc(st.hostName || '10.144.144.1')}` : 'بانتظار اتصال المضيف بنفس اسم الشبكة وكلمة السر...'}</b>
-          <div class="note" style="margin:2px 0 0">${st.hostReachable ? 'يمكنك الآن ربط التطبيق بالمضيف مباشرة عبر مشاركة الصلاحية كأنكما في نفس الراوتر.' : 'تأكد أن الجهاز الرئيسي أنشأ الشبكة بنفس الاسم وكلمة السر.'}</div>
-        </div>
-        ${st.hostReachable ? `<button class="btn" data-act="vnetConnectHost">اتصال بالمضيف الآن</button>` : ''}
-      </div>
-    </div>` : '';
-
-  return head('السيرفر المحلي', 'اربط أجهزتك عبر الإنترنت كأنها في شبكة محلية واحدة (باسم شبكة وكلمة سر مثل Radmin VPN)',
-    `<button class="btn ghost" data-act="vnetRefresh">تحديث</button>`) +
-  `<div class="grid" style="max-width:860px;margin:0 auto;gap:16px">
-    <div class="card pad">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px">
-        <div>
-          <b style="font-size:15.5px">حالة الشبكة الافتراضية (سحابي مشفّر)</b>
-          <div class="note" style="margin:2px 0 0">${st.running ? `الشبكة: <b>${esc(cfg.name)}</b> · الحالة: <span dir="ltr">${esc(st.myIp || 'متصل')}</span>` : 'يعمل عبر HTTPS مشفّر (Cloudflare) على أي شبكة إنترنت أو جوال بدون راوتر ولا كرت شبكة وهمي؛ المتصل لا يحتاج تحميل أي ملف إضافي.'}</div>
-        </div>
-        ${statusHtml}
-      </div>
-      ${st.downloading ? `<div style="height:8px;background:var(--ghost);border-radius:999px;overflow:hidden;margin-bottom:14px"><div style="height:100%;width:${st.dlPct || 0}%;background:var(--g);transition:width .2s"></div></div>` : ''}
-      ${st.error ? `<div class="note" style="color:var(--red);margin-bottom:12px"><b>خطأ:</b> ${esc(st.error)}</div>` : ''}
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
-        <button class="btn ${mode === 'host' ? '' : 'ghost'}" data-act="vnetMode" data-id="host" ${st.running ? 'disabled' : ''}>إنشاء شبكة (مدير الشبكة)</button>
-        <button class="btn ${mode === 'join' ? '' : 'ghost'}" data-act="vnetMode" data-id="join" ${st.running ? 'disabled' : ''}>الانضمام لشبكة</button>
-      </div>
-      <div class="grid g2" style="margin-bottom:14px">
-        <div class="fld"><label>اسم الشبكة</label><input data-vnet="name" placeholder="مثال: HawazinSchool" value="${esc(nameVal)}" ${st.running ? 'disabled' : ''}></div>
-        <div class="fld"><label>كلمة سر الشبكة</label><input data-vnet="secret" type="password" placeholder="أدخل كلمة سر قوية" value="${esc(secVal)}" ${st.running ? 'disabled' : ''}></div>
-      </div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap">
-        ${st.running
-          ? `<button class="btn danger" data-act="vnetStop">إيقاف الشبكة</button>`
-          : `<button class="btn" data-act="vnetStart" ${st.downloading || ui.vnetBusy ? 'disabled' : ''}>${ui.vnetBusy ? 'جاري التحقق والاتصال...' : (mode === 'host' ? 'إنشاء وتشغيل الشبكة' : 'الانضمام للشبكة')}</button>`}
-      </div>
-    </div>
-    ${joinBanner}
-    <div class="card pad">
-      <h3>الأجهزة الموجودة في الشبكة (${peers.length})</h3>
-      ${table([{ h: 'اسم الجهاز' }, { h: 'العنوان الافتراضي', n: 1 }, { h: 'نوع الاتصال' }, { h: 'البنق', n: 1 }, { h: '' }], peerRows, st.running ? 'جاري البحث عن الأجهزة المتصلة في الشبكة...' : 'شغّل الشبكة أو انضم لشبكة لعرض الأجهزة المتصلة.')}
-    </div>
-    ${kickedHtml}
-  </div>`;
-};
-
 PAGES.share = () => {
   const sh = ui.shareSt || { hostName: '', ips: [], peers: [], requests: [], clients: [], connectMode: { enabled: false, savedHosts: [] }, vnet: {} };
   const cm = sh.connectMode || { enabled: false, savedHosts: [] };
-  const vn = sh.vnet || {};
-  const isVnetConn = cm.hostIp === '127.0.0.1' && Number(cm.hostPort) === (vn.proxyPort || 47825);
-  const savedHosts = Array.isArray(cm.savedHosts) ? cm.savedHosts : [];
-  const vnetQuickCard = (!cm.token && vn.running && vn.mode === 'join' && vn.hostReachable) ? `<div class="card pad" style="border-inline-start:4px solid var(--ok);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-    <div>
-      <div style="font-weight:700;color:var(--ok)">المضيف متاح عبر السيرفر المحلي (${esc(vn.name)})</div>
-      <div class="note" style="margin:3px 0 0">الجهاز الرئيسي: <b>${esc(vn.hostName || 'المضيف')}</b> — اضغط اتصال للربط المباشر عبر الشبكة الافتراضية</div>
+  const st = ui.vnetSt || { installed: false, running: false, downloading: false, dlPct: 0, error: '', myIp: '', myHost: '', peers: [], cfg: { enabled: false, mode: 'host', name: '', secret: '', kicked: [] } };
+  const cfg = st.cfg || { mode: 'host', name: '', secret: '', kicked: [] };
+  const vMode = ui.vnetDraftMode || cfg.mode || 'host';
+  const vName = ui.vnetDraftName !== undefined ? ui.vnetDraftName : (cfg.name || '');
+  const vSec = ui.vnetDraftSec !== undefined ? ui.vnetDraftSec : (cfg.secret || '');
+  const isVnetHost = (st.running ? cfg.mode : vMode) === 'host';
+  const vPeers = Array.isArray(st.peers) ? st.peers : [];
+  const vKicked = Array.isArray(cfg.kicked) ? cfg.kicked : [];
+  const isVnetConn = /^https?:\/\//i.test(String(cm.hostIp || ''));
+
+  const vStatusHtml = st.downloading
+    ? `<span class="badge b-late">جاري تحميل محرك النفق... ${st.dlPct || 0}%</span>`
+    : st.running
+      ? `<span class="badge b-present">متصل بالسيرفر المحلي</span>`
+      : `<span class="badge b-absent">غير متصل</span>`;
+
+  const vPeerRows = vPeers.map(p => {
+    const roleTag = p.isHost ? '<span class="tag">مدير الشبكة</span>' : (p.isSelf ? '<span class="tag">هذا الجهاز</span>' : '');
+    const stBadge = p.isSelf ? '<span class="badge b-present">متصل</span>'
+      : p.url ? '<span class="badge b-present">متاح للاتصال</span>'
+      : '<span class="badge b-late">جاري تجهيز النفق...</span>';
+    const connBtn = (!p.isSelf && p.url && !cm.token)
+      ? `<button class="btn sm" data-act="reqConnectPeer" data-ip="${esc(p.url)}" data-port="443">طلب اتصال</button> `
+      : '';
+    const kickBtn = (isVnetHost && st.running && !p.isSelf && !p.isHost)
+      ? `<button class="btn sm danger" data-act="vnetKick" data-host="${esc(p.hostname)}" data-ip="${esc(p.ipv4)}">طرد</button>`
+      : '';
+    return `<tr><td><b>${esc(p.hostname)}</b> ${roleTag}</td><td class="num" dir="ltr">${esc(p.ipv4 || '-')}</td><td>${stBadge}</td><td>${connBtn}${kickBtn}</td></tr>`;
+  });
+
+  const vnetCard = `<div class="card pad" style="display:grid;gap:14px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+      <div>
+        <div style="font-weight:700;font-size:15.5px">السيرفر المحلي (الشبكة الافتراضية عبر الإنترنت)</div>
+        <div class="note" style="margin:3px 0 0">${st.running ? `الشبكة: <b>${esc(cfg.name)}</b> · عنوانك: <b dir="ltr">${esc(st.myIp || (sh.ips || [])[0] || '-')}</b> — أي عضو في الشبكة يمكنه الاتصال بأي جهاز آخر.` : 'أنشئ شبكة أو انضم لشبكة باسم وكلمة سر لربط أجهزتك عبر الإنترنت كأنها في شبكة محلية واحدة.'}</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">${vStatusHtml}<button class="btn sm ghost" data-act="vnetRefresh">تحديث</button></div>
     </div>
-    <button class="btn" data-act="vnetConnectHost">اتصال بالمضيف</button>
-  </div>` : '';
+    ${st.downloading ? `<div style="height:8px;background:var(--ghost);border-radius:999px;overflow:hidden"><div style="height:100%;width:${st.dlPct || 0}%;background:var(--g);transition:width .2s"></div></div>` : ''}
+    ${st.error ? `<div class="note" style="color:var(--red);margin:0"><b>خطأ:</b> ${esc(st.error)}</div>` : ''}
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn sm ${vMode === 'host' ? '' : 'ghost'}" data-act="vnetMode" data-id="host" ${st.running ? 'disabled' : ''}>إنشاء شبكة (مدير الشبكة)</button>
+      <button class="btn sm ${vMode === 'join' ? '' : 'ghost'}" data-act="vnetMode" data-id="join" ${st.running ? 'disabled' : ''}>الانضمام لشبكة</button>
+    </div>
+    <div class="grid g2">
+      <div class="fld"><label>اسم الشبكة</label><input data-vnet="name" placeholder="مثال: HawazinSchool" value="${esc(vName)}" ${st.running ? 'disabled' : ''}></div>
+      <div class="fld"><label>كلمة سر الشبكة</label><input data-vnet="secret" type="password" placeholder="أدخل كلمة سر قوية" value="${esc(vSec)}" ${st.running ? 'disabled' : ''}></div>
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap">
+      ${st.running
+        ? `<button class="btn sm danger" data-act="vnetStop">إيقاف الشبكة</button>`
+        : `<button class="btn sm" data-act="vnetStart" ${st.downloading || ui.vnetBusy ? 'disabled' : ''}>${ui.vnetBusy ? 'جاري التحقق والاتصال...' : (vMode === 'host' ? 'إنشاء وتشغيل الشبكة' : 'الانضمام للشبكة')}</button>`}
+    </div>
+    ${st.running ? `<div style="border-top:1px solid var(--line);padding-top:12px">
+      <div style="font-weight:700;margin-bottom:8px">الأجهزة الموجودة في الشبكة (${vPeers.length})</div>
+      ${table([{ h: 'اسم الجهاز' }, { h: 'عنوان IP', n: 1 }, { h: 'الحالة' }, { h: '' }], vPeerRows, 'جاري تحميل الأجهزة المتصلة في الشبكة...')}
+    </div>` : ''}
+    ${(isVnetHost && vKicked.length) ? `<div style="border-top:1px solid var(--line);padding-top:12px">
+      <div style="font-weight:700;margin-bottom:8px">الأجهزة المطرودة (${vKicked.length})</div>
+      ${table([{ h: 'اسم الجهاز' }, { h: 'عنوان IP', n: 1 }, { h: '' }], vKicked.map(k =>
+        `<tr><td><b>${esc(k.hostname || '-')}</b></td><td class="num" dir="ltr">${esc(k.ip || '-')}</td><td><button class="btn sm ghost" data-act="vnetUnkick" data-host="${esc(k.hostname || '')}" data-ip="${esc(k.ip || '')}">إلغاء الطرد</button></td></tr>`
+      ))}
+    </div>` : ''}
+  </div>`;
+
+  const savedHosts = Array.isArray(cm.savedHosts) ? cm.savedHosts : [];
   const savedCard = (!cm.token && savedHosts.length) ? `<div class="card pad" style="display:grid;gap:10px">
     <div style="font-weight:700">الأجهزة المقترنة سابقاً (اتصال مباشر بدون طلب أو رمز)</div>
     ${savedHosts.map(h => `<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border:1px solid var(--line);border-radius:12px;gap:10px;flex-wrap:wrap">
-      <div><b>${esc(h.hostName || h.hostIp)}</b> <span class="note" dir="ltr" style="margin:0 8px">${h.hostIp === '127.0.0.1' && Number(h.hostPort) === 47825 ? 'السيرفر المحلي' : esc(h.hostIp)}</span></div>
+      <div><b>${esc(h.hostName || h.hostIp)}</b> <span class="note" dir="ltr" style="margin:0 8px">${/^https?:\/\//i.test(h.hostIp || '') ? 'السيرفر المحلي' : esc(h.hostIp)}</span></div>
       <div style="display:flex;gap:8px">
         <button class="btn sm" data-act="reconnectSavedHost" data-ip="${esc(h.hostIp)}">اتصال مباشر</button>
         <button class="btn sm danger" data-act="forgetSavedHost" data-ip="${esc(h.hostIp)}">إزالة</button>
@@ -1072,18 +1059,18 @@ PAGES.share = () => {
   const connectPanel = cm.enabled ? (
     cm.token ? `<div class="card pad" style="border-color:var(--ok);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
       <div>
-        <div style="font-weight:700;color:var(--ok);font-size:15.5px">متصل الآن بالجهاز الرئيسي: ${esc(cm.hostName || cm.hostIp)}</div>
-        <div class="note" style="margin:3px 0 0" dir="ltr">${isVnetConn ? `السيرفر المحلي (${esc(vn.name || 'Cloudflare')})` : `${esc(cm.hostIp)}:${cm.hostPort || 47821}`}</div>
+        <div style="font-weight:700;color:var(--ok);font-size:15.5px">متصل الآن بالجهاز: ${esc(cm.hostName || cm.hostIp)}</div>
+        <div class="note" style="margin:3px 0 0" dir="ltr">${isVnetConn ? `عبر السيرفر المحلي (${esc(cfg.name || 'Cloudflare')})` : `${esc(cm.hostIp)}:${cm.hostPort || 47821}`}</div>
       </div>
       <button class="btn sm danger" data-act="disconnectHost">فصل والعودة للوضع المستقل</button>
     </div>` : `<div class="card pad" style="display:grid;gap:14px">
-      <div style="font-weight:700">الاتصال بجهاز رئيسي على نفس الشبكة</div>
+      <div style="font-weight:700">الاتصال بجهاز على نفس الشبكة المحلية أو السيرفر المحلي</div>
       ${cf.step === 'waiting' ? `<div class="card pad" style="background:var(--ghost);text-align:center;display:grid;gap:8px">
-        <div style="font-weight:700;color:var(--g)">بانتظار قبول الطلب من الجهاز الرئيسي (${esc(cf.hostName || cf.hostIp)})...</div>
-        <div class="note" style="margin:0">اضغط «قبول» في الجهاز الرئيسي من قائمة «مشاركة الصلاحية» ليظهر لك الرمز.</div>
+        <div style="font-weight:700;color:var(--g)">بانتظار قبول الطلب من الجهاز (${esc(cf.hostName || cf.hostIp)})...</div>
+        <div class="note" style="margin:0">اضغط «قبول» في الجهاز الآخر من قائمة «مشاركة الصلاحية» ليظهر لك الرمز.</div>
         <div><button class="btn sm ghost" data-act="cancelConnectFlow">إلغاء الطلب</button></div>
       </div>` : (cf.step === 'pin' || cf.step === 'password') ? `<div class="card pad" style="background:var(--ghost);display:grid;gap:10px">
-        <div style="font-weight:700;color:var(--g)">${cf.step === 'password' ? `أدخل كلمة مرور الاتصال بالجهاز الرئيسي (${esc(cf.hostName || cf.hostIp)}):` : `تم قبول الطلب! أدخل رمز الاقتران الظاهر على شاشة الجهاز الرئيسي (${esc(cf.hostName || cf.hostIp)}):`}</div>
+        <div style="font-weight:700;color:var(--g)">${cf.step === 'password' ? `أدخل كلمة مرور الاتصال بالجهاز (${esc(cf.hostName || cf.hostIp)}):` : `تم قبول الطلب! أدخل رمز الاقتران الظاهر على شاشة الجهاز (${esc(cf.hostName || cf.hostIp)}):`}</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <input type="${cf.step === 'password' ? 'password' : 'text'}" id="sharePinInp" placeholder="${cf.step === 'password' ? 'كلمة مرور الاتصال' : 'الرمز المكون من 6 أرقام'}" dir="ltr" style="flex:1;text-align:center;font-size:18px;font-weight:700;letter-spacing:${cf.step === 'password' ? '1px' : '4px'}">
           <button class="btn" data-act="submitSharePin">تأكيد الاتصال</button>
@@ -1092,14 +1079,14 @@ PAGES.share = () => {
         ${cf.err ? `<div class="lock-err">${esc(cf.err)}</div>` : ''}
       </div>` : `
         <div style="display:grid;gap:8px">
-          <div class="note" style="margin:0">الأجهزة الرئيسية المكتشفة تلقائياً (${sh.peers.length}):</div>
+          <div class="note" style="margin:0">الأجهزة المتاحة للاتصال (${sh.peers.length}):</div>
           ${sh.peers.length ? sh.peers.map(p => `<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border:1px solid var(--line);border-radius:12px;gap:10px">
-            <div><b>${esc(p.hostName)}</b> <span class="note" dir="ltr" style="margin:0 8px">${p.isVnet ? `السيرفر المحلي (${esc(vn.name || '')})` : esc(p.ip)}</span></div>
+            <div><b>${esc(p.hostName)}</b> <span class="note" dir="ltr" style="margin:0 8px">${esc(p.realIp || p.ip)}</span></div>
             <button class="btn sm" data-act="reqConnectPeer" data-ip="${esc(p.ip)}" data-port="${p.port || 47821}">طلب اتصال</button>
-          </div>`).join('') : '<div class="note" style="margin:0">جاري البحث عن أجهزة HawazinTime على نفس الشبكة... أو انضم من «السيرفر المحلي» أو أدخل IP يدوياً:</div>'}
+          </div>`).join('') : '<div class="note" style="margin:0">جاري البحث عن أجهزة HawazinTime على نفس الشبكة... أو أدخل عنوان IP يدوياً بالأسفل:</div>'}
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--line)">
-          <input id="manualHostIp" placeholder="عنوان IP الجهاز الرئيسي مثل: 192.168.0.100" dir="ltr" style="flex:1">
+          <input id="manualHostIp" placeholder="عنوان IP الجهاز مثل: 192.168.0.100" dir="ltr" style="flex:1">
           <button class="btn ghost" data-act="reqConnectManual">اتصال بالـ IP</button>
         </div>
         ${cf.err ? `<div class="lock-err">${esc(cf.err)}</div>` : ''}
@@ -1107,12 +1094,12 @@ PAGES.share = () => {
     </div>`
   ) : '';
 
-  return `<div class="page-center">` + head('مشاركة الصلاحية', 'إدارة الاتصال بالأجهزة على نفس الشبكة وقبول الطلبات وسحب الصلاحيات') +
+  return `<div class="page-center">` + head('مشاركة الصلاحية والسيرفر المحلي', 'أنشئ أو انضم لشبكة افتراضية واربط أجهزتك مع بعضها بسهولة') +
   `<div class="grid" style="gap:16px">
     <div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
       <div>
-        <div style="font-weight:700;font-size:15.5px">وضع هذا الجهاز: <span class="badge ${cm.enabled ? 'b-pending' : 'b-online'}">${cm.enabled ? 'وضع الاتصال (تابع)' : 'الوضع الرئيسي (مضيف)'}</span></div>
-        <div class="note" style="margin:4px 0 0">اسم الجهاز: <b>${esc(sh.hostName || '-')}</b> — ${vn.running ? `السيرفر المحلي: <b>${esc(vn.name)}</b> <span class="badge b-present" style="margin-inline-start:4px">${vn.mode === 'host' ? 'مدير الشبكة' : 'منضم'}</span>` : `عنوان الشبكة: <b dir="ltr">${esc((sh.ips || [])[0] || '-')}</b>`}</div>
+        <div style="font-weight:700;font-size:15.5px">وضع هذا الجهاز: <span class="badge ${cm.enabled ? 'b-pending' : 'b-online'}">${cm.enabled ? 'وضع الاتصال (تابع)' : 'الوضع المستقل / المضيف'}</span></div>
+        <div class="note" style="margin:4px 0 0">اسم الجهاز: <b>${esc(sh.hostName || '-')}</b> — عنوان IP: <b dir="ltr">${esc((sh.ips || [])[0] || '-')}</b>${st.running ? ` — الشبكة: <b>${esc(cfg.name)}</b>` : ''}</div>
       </div>
       <label style="display:flex;align-items:center;gap:8px;font-weight:600">
         <span>وضع الاتصال</span>
@@ -1120,9 +1107,9 @@ PAGES.share = () => {
       </label>
     </div>
 
-    ${vnetQuickCard}
-    ${savedCard}
     ${connectPanel}
+    ${vnetCard}
+    ${savedCard}
 
     ${!cm.enabled ? `
     <div class="card pad" style="display:grid;gap:12px">
@@ -1256,28 +1243,24 @@ function render() {
   if (ui.page === 'telegram') {
     window.api.tgStatus().then(st => { if (JSON.stringify(ui.tgSt) !== JSON.stringify(st)) { ui.tgSt = st; render(); } });
   }
-  if ((ui.page === 'devices' || ui.page === 'adms' || ui.page === 'cmdLog' || ui.page === 'students') && window.api.admsStatus) {
+  if ((ui.page === 'dashboard' || ui.page === 'devices' || ui.page === 'adms' || ui.page === 'cmdLog' || ui.page === 'students') && window.api.admsStatus) {
     window.api.admsStatus().then(st => { if (JSON.stringify(ui.admsSt) !== JSON.stringify(st)) { ui.admsSt = st; render(); } });
   }
   if (ui.page === 'adms' && !ui.netInfo && window.api.netGetInfo) {
     window.api.netGetInfo().then(ni => { ui.netInfo = ni; if (ui.page === 'adms') render(); });
   }
-  if (ui.page === 'share' && window.api.shareStatus) {
-    window.api.shareStatus().then(st => { if (JSON.stringify(ui.shareSt) !== JSON.stringify(st)) { ui.shareSt = st; render(); } });
+  if (ui.page === 'share') {
+    if (window.api.shareStatus) window.api.shareStatus().then(st => { if (JSON.stringify(ui.shareSt) !== JSON.stringify(st)) { ui.shareSt = st; render(); } });
+    if (window.api.vnetStatus) window.api.vnetStatus().then(st => { if (JSON.stringify(ui.vnetSt) !== JSON.stringify(st)) { ui.vnetSt = st; render(); } });
   }
-  if (ui.page === 'vnet' && window.api.vnetStatus) {
-    window.api.vnetStatus().then(st => { if (JSON.stringify(ui.vnetSt) !== JSON.stringify(st)) { ui.vnetSt = st; render(); } });
-  }
-  const topBar = $('.top');
-  if (topBar) {
+  const topEnd = $('.top-end');
+  if (topEnd) {
     let sb = $('#topSearch');
     if (!sb) {
       sb = document.createElement('div');
       sb.id = 'topSearch'; sb.className = 'top-search';
       sb.innerHTML = `<svg class="top-search-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input id="qsInp" class="top-search-inp" placeholder="بحث..." autocomplete="off"><div id="qsList" class="qs-drop"></div>`;
-      const brand = topBar.querySelector('.brand');
-      if (brand && brand.nextSibling) topBar.insertBefore(sb, brand.nextSibling);
-      else topBar.prepend(sb);
+      topEnd.prepend(sb);
       const inp = $('#qsInp');
       sb.addEventListener('click', e => { if (!e.target.closest('.qs-drop')) inp.focus(); });
       inp.addEventListener('focus', () => { ui.quickSearch = true; sb.classList.add('open'); fillQsList(); });
@@ -1297,9 +1280,6 @@ function render() {
       });
       document.addEventListener('mousedown', e => { if (ui.quickSearch && !sb.contains(e.target)) A.closeQuickSearch(); });
     }
-  }
-  const topEnd = $('.top-end');
-  if (topEnd) {
     const cm = ui.shareSt && ui.shareSt.connectMode;
     let hp = $('#hostPill');
     if (cm && cm.enabled && cm.token) {
@@ -1652,10 +1632,18 @@ const A = {
   },
   reqConnectPeer: async el => {
     const ip = el.dataset.ip, port = Number(el.dataset.port) || 47821;
+    el.disabled = true;
     ui.connectFlow.err = '';
+    toast('جاري إرسال طلب الاتصال...', 'ok');
     const r = await window.api.shareRequestConnect(ip, port);
-    if (!r.ok) { ui.connectFlow.err = r.error || 'تعذر الاتصال'; render(); return; }
-    ui.connectFlow = { open: ui.connectFlow.open, step: r.status === 'password_required' ? 'password' : 'waiting', hostIp: ip, hostName: r.hostName || ip, err: '' };
+    el.disabled = false;
+    if (!r || !r.ok) {
+      ui.connectFlow.err = (r && r.error) || 'تعذر الاتصال';
+      toast(ui.connectFlow.err, 'err');
+      render();
+      return;
+    }
+    ui.connectFlow = { open: true, step: r.status === 'password_required' ? 'password' : 'waiting', hostIp: ip, hostName: r.hostName || ip, err: '' };
     ui.shareSt = await window.api.shareStatus();
     render();
   },
@@ -2314,7 +2302,7 @@ function fillQsList() {
     ['أيام الإجازة الأسبوعية والإجازات الرسمية', 'shifts', 'حضور'],
     ['التحميل التلقائي للتحديثات', 'updates', 'تحديث'],
     ['وضع الاتصال وكلمة مرور المشاركة', 'share', 'مشاركة'],
-    ['السيرفر المحلي (شبكة افتراضية / VPN)', 'vnet', 'الشبكة'],
+    ['السيرفر المحلي (شبكة افتراضية / VPN)', 'share', 'الشبكة'],
     ['رمز التنشيط والأيام المتبقية', 'about', 'حول']
   ];
   for (const p of ALL_PAGES) items.push({ label: p[2], page: p[0], cat: 'صفحة' });
@@ -2694,7 +2682,7 @@ document.addEventListener('dragend', () => {
       const st = await window.api.shareStatus();
       if (shareSig(ui.shareSt) !== shareSig(st)) { ui.shareSt = st; render(); }
     }
-    if (ui.page === 'vnet' && window.api.vnetStatus) {
+    if (ui.page === 'share' && window.api.vnetStatus) {
       const active = document.activeElement;
       const typingVnet = active && active.hasAttribute && active.hasAttribute('data-vnet');
       if (!typingVnet) {
@@ -2706,12 +2694,13 @@ document.addEventListener('dragend', () => {
   if (window.api.onVnetProgress) window.api.onVnetProgress(d => {
     if (!ui.vnetSt) ui.vnetSt = { cfg: {} };
     ui.vnetSt.dlPct = d.pct || 0; ui.vnetSt.downloading = !!d.downloading;
-    if (ui.page === 'vnet') render();
+    if (ui.page === 'share') render();
   });
   if (window.api.onVnetKicked) window.api.onVnetKicked(async () => {
     toast('تم طردك من الشبكة الافتراضية من قِبل مدير الشبكة', 'err');
     if (window.api.vnetStatus) ui.vnetSt = await window.api.vnetStatus();
-    if (ui.page === 'vnet') render();
+    if (window.api.shareStatus) ui.shareSt = await window.api.shareStatus();
+    if (ui.page === 'share') render();
   });
   if (window.api.onUpdateProgress) window.api.onUpdateProgress(d => { ui.upd.pct = d.pct || 0; if (ui.versionLock) renderOverlays(); else if (ui.page === 'updates') render(); });
   if (window.api.onDbReload) window.api.onDbReload(async () => { const fresh = await window.api.load(); if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) { db = fresh; applyLocalUiPrefsToDb(); indexKeys(); render(); } });

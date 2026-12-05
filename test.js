@@ -83,6 +83,15 @@ test('Attendance evaluation: present, late, absent, pending, prep filter, always
 
   const sum = Logic.summarize(rows);
   assert.deepStrictEqual(sum, { present: 2, late: 1, absent: 1, pending: 0, early: 0 });
+
+  // Off-day (Saturday) with includeOffDayPunches: student who punched appears, others not marked absent
+  const sat = '2026-12-05';
+  const satAt = (h, m) => new Date(2026, 11, 5, h, m, 0).getTime();
+  const offDb = Object.assign({}, db, { punches: [['1', satAt(15, 40), 'dev1']] });
+  const offRows = Logic.buildReport(offDb, sat, sat, { now: satAt(15, 45), includeOffDayPunches: true });
+  assert.strictEqual(offRows.length, 1);
+  assert.strictEqual(offRows[0].id, '1');
+  assert.strictEqual(offRows[0].status, 'late');
 });
 
 console.log(`\nAll ${passed} tests passed.`);

@@ -185,6 +185,8 @@ test('Share/VNet regressions: no undefined references, reverse-connect guard pre
   assert.ok(!src.includes('Pri=0\\tPasswd'), 'USERINFO must use dynamic Pri (14 for Super Admin, 0 for normal)');
   assert.ok(src.includes('q.length > 25000'), 'ADMS per-device queue must not truncate during large multi-device sync');
   assert.ok(src.includes('const changed = !prev || prev.tmp !== tmp;'), 'ADMS fingerprint broadcast must deduplicate to prevent multi-device echo storms');
+  assert.ok(src.includes("type: 'leave'") && src.includes("dec.type === 'leave'"), 'VNet must broadcast and honor explicit leave messages on disconnect');
+  assert.ok(src.includes('vnetFailCounts') && src.includes('let vnetPolling = false'), 'VNet must evict unreachable peers and guard against overlapping polls');
   const app = fs.readFileSync(path.join(root, 'renderer', 'app.js'), 'utf8');
   assert.ok(!app.includes('الوردية'), 'the word الوردية must not be used');
 });

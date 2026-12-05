@@ -1171,14 +1171,18 @@ function render() {
     window.api.tgStatus().then(st => { if (JSON.stringify(ui.tgSt) !== JSON.stringify(st)) { ui.tgSt = st; render(); } });
   }
   if ((ui.page === 'dashboard' || ui.page === 'devices' || ui.page === 'adms' || ui.page === 'cmdLog' || ui.page === 'students') && window.api.admsStatus) {
-    window.api.admsStatus().then(st => { if (JSON.stringify(ui.admsSt) !== JSON.stringify(st)) { ui.admsSt = st; render(); } });
+    // مع الاتصال بلوحة جهاز آخر هذا الطلب يمر عبر الإنترنت — نتجاهل lastSeen حتى ما تصير حلقة طلبات ورسم متواصلة
+    const admsSig = o => JSON.stringify(o, (k, v) => (k === 'lastSeen' ? undefined : v));
+    window.api.admsStatus().then(st => { if (admsSig(ui.admsSt) !== admsSig(st)) { ui.admsSt = st; render(); } }).catch(() => {});
   }
   if (ui.page === 'adms' && !ui.netInfo && window.api.netGetInfo) {
     window.api.netGetInfo().then(ni => { ui.netInfo = ni; if (ui.page === 'adms') render(); });
   }
   if (ui.page === 'share') {
-    if (window.api.shareStatus) window.api.shareStatus().then(st => { if (JSON.stringify(ui.shareSt) !== JSON.stringify(st)) { ui.shareSt = st; render(); } });
-    if (window.api.vnetStatus) window.api.vnetStatus().then(st => { if (JSON.stringify(ui.vnetSt) !== JSON.stringify(st)) { ui.vnetSt = st; render(); } });
+    // مقارنة بدون الحقول المتغيرة كل لحظة (lastSeen) — وإلا تصير حلقة رسم لا نهائية تجمّد التطبيق
+    const stableSig = o => JSON.stringify(o, (k, v) => (k === 'lastSeen' ? undefined : v));
+    if (window.api.shareStatus) window.api.shareStatus().then(st => { if (stableSig(ui.shareSt) !== stableSig(st)) { ui.shareSt = st; render(); } }).catch(() => {});
+    if (window.api.vnetStatus) window.api.vnetStatus().then(st => { if (stableSig(ui.vnetSt) !== stableSig(st)) { ui.vnetSt = st; render(); } }).catch(() => {});
   }
   const topEnd = $('.top-end');
   if (topEnd) {

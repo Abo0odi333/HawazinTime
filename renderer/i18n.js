@@ -450,7 +450,7 @@ const EXACT = {
   'إلغاء الصلاحية': 'Revoke Access',
   'تعديل أيام الإجازة': 'Edit Off Days',
   'وقت التحضير لا يزال مفتوحاً': 'Preparation Window Still Open',
-  'لا يُحتسب الغياب في أيام الإجازة الأسبوعية أو الرسمية — تظهر هنا البصمات الفعلية وطلاب الحضور الدائم فقط.': 'Absence is not counted on weekends or holidays — only actual punches and always-present students are shown.',
+  'لا يُحتسب الغياب في أيام الإجازة الأسبوعية أو الرسمية — تظهر هنا البصمات الفعلية فقط.': 'Absence is not counted on weekends or holidays — only actual punches are shown.',
   'اتصال مباشر': 'Direct Connect',
   'طلب اتصال': 'Request Connect',
   'فصل والعودة للوضع المستقل': 'Disconnect & Return to Standalone',

@@ -84,14 +84,15 @@ test('Attendance evaluation: present, late, absent, pending, prep filter, always
   const sum = Logic.summarize(rows);
   assert.deepStrictEqual(sum, { present: 2, late: 1, absent: 1, pending: 0, early: 0 });
 
-  // Off-day (Saturday) with includeOffDayPunches: only student who actually punched appears, others (including alwaysPresent) are not marked present or absent
+  // Off-day (Saturday) with includeOffDayPunches: student who actually punched appears as present (never late), others are not marked present or absent
   const sat = '2026-12-05';
   const satAt = (h, m) => new Date(2026, 11, 5, h, m, 0).getTime();
   const offDb = Object.assign({}, db, { punches: [['1', satAt(15, 40), 'dev1']] });
   const offRows = Logic.buildReport(offDb, sat, sat, { now: satAt(15, 45), includeOffDayPunches: true });
   assert.strictEqual(offRows.length, 1);
   assert.strictEqual(offRows[0].id, '1');
-  assert.strictEqual(offRows[0].status, 'late');
+  assert.strictEqual(offRows[0].status, 'present');
+  assert.strictEqual(offRows[0].lateMin, 0);
 });
 
 test('VNet AES-256-GCM offer encryption rejects wrong password', () => {
@@ -181,6 +182,9 @@ test('Share/VNet regressions: no undefined references, reverse-connect guard pre
   assert.ok(src.includes("'x-db-delta': '1'") && src.includes('zlib.gzip('), 'remote reloads send only differences, compressed');
   assert.ok(/function getShareStatusPayload\(\) \{\s*const db = readDbCached\(\)/.test(src), 'status polling does not re-parse the db file');
   assert.ok(/DEFAULT_TG\s*=\s*\{[^}]*token:\s*''/.test(src), 'no Telegram token in public code');
+  assert.ok(!src.includes('Pri=0\\tPasswd'), 'USERINFO must use dynamic Pri (14 for Super Admin, 0 for normal)');
+  assert.ok(src.includes('q.length > 25000'), 'ADMS per-device queue must not truncate during large multi-device sync');
+  assert.ok(src.includes('const changed = !prev || prev.tmp !== tmp;'), 'ADMS fingerprint broadcast must deduplicate to prevent multi-device echo storms');
   const app = fs.readFileSync(path.join(root, 'renderer', 'app.js'), 'utf8');
   assert.ok(!app.includes('الوردية'), 'the word الوردية must not be used');
 });

@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld('api', {
   vnetKick: opts => ipcRenderer.invoke('vnet:kick', opts),
   vnetUnkick: opts => ipcRenderer.invoke('vnet:unkick', opts),
   onVnetProgress: cb => { ipcRenderer.removeAllListeners('vnet:progress'); ipcRenderer.on('vnet:progress', (_e, d) => cb(d)); },
+  onVnetUpdate: cb => { ipcRenderer.removeAllListeners('vnet:update'); ipcRenderer.on('vnet:update', (_e, d) => cb(d)); },
   onVnetKicked: cb => { ipcRenderer.removeAllListeners('vnet:kicked'); ipcRenderer.on('vnet:kicked', () => cb()); },
   onLockOnClose: cb => { ipcRenderer.removeAllListeners('app:lockOnClose'); ipcRenderer.on('app:lockOnClose', () => cb()); },
   saveFile: (name, content, bom) => ipcRenderer.invoke('file:save', { name, content, bom }),

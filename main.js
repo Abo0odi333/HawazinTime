@@ -1070,15 +1070,17 @@ async function handleTgUpdate(token, upd) {
 
 async function checkDailyAutoReport() {
   try {
-    const db = readDbFile();
-    if (!db) return;
-    const tg = getTgConfig(db);
+    const cached = readDbCached();
+    if (!cached) return;
+    const tg = getTgConfig(cached);
     if (!tg.enabled || !tg.token || !tg.autoReportEnabled || !tg.whitelist.length) return;
     const now = new Date();
     const today = Logic.dayKey(now.getTime());
-    if (tg.lastAutoReportDate === today || Logic.isOffDay(today, db.settings)) return;
+    if (tg.lastAutoReportDate === today || Logic.isOffDay(today, cached.settings)) return;
     const curHM = Logic.pad(now.getHours()) + ':' + Logic.pad(now.getMinutes());
     if (curHM < tg.autoReportTime) return;
+    const db = readDbFile();
+    if (!db) return;
     db.settings.telegram.lastAutoReportDate = today;
     writeDbFile(db);
     const res = await buildReportXlsxBuffer(tg.autoReportKind, db);
@@ -1752,23 +1754,26 @@ function checkAdmsHeartbeat() {
   try {
     if (!admsState.running || !admsState.lastSeen.size) return;
     const now = Date.now();
+    const overdue = [];
+    for (const [sn, ts] of admsState.lastSeen.entries()) {
+      if (now - ts > 300000 && !admsState.alertedOffline.has(sn)) overdue.push(sn);
+    }
+    if (!overdue.length) return;
     const db = readDbFile();
     if (!db) return;
     let dirty = false;
     const tg = getTgConfig(db);
-    for (const [sn, ts] of admsState.lastSeen.entries()) {
-      if (now - ts > 300000 && !admsState.alertedOffline.has(sn)) {
-        admsState.alertedOffline.add(sn);
-        const dev = (db.devices || []).find(d => d.sn === sn);
-        const nm = dev ? dev.name : sn;
-        if (dev) { dev.status = 'offline'; dirty = true; }
-        appendActivityLog(db, 'sync', `تنبيه: انقطع اتصال جهاز البصمة ${nm} (${sn})`);
-        dirty = true;
-        showDesktopNotif('انقطاع جهاز بصمة — HawazinTime', `انقطع اتصال الجهاز ${nm} (${sn}) عن السيرفر`, 'devices');
-        if (tg.enabled && tg.token && tg.whitelist.length) {
-          for (const wu of tg.whitelist) {
-            tgCall(tg.token, 'sendMessage', { chat_id: wu.id, text: `⚠️ تنبيه: انقطع اتصال جهاز البصمة «${nm}» (SN: ${sn}) عن السيرفر!` }).catch(() => {});
-          }
+    for (const sn of overdue) {
+      admsState.alertedOffline.add(sn);
+      const dev = (db.devices || []).find(d => d.sn === sn);
+      const nm = dev ? dev.name : sn;
+      if (dev) { dev.status = 'offline'; dirty = true; }
+      appendActivityLog(db, 'sync', `تنبيه: انقطع اتصال جهاز البصمة ${nm} (${sn})`);
+      dirty = true;
+      showDesktopNotif('انقطاع جهاز بصمة — HawazinTime', `انقطع اتصال الجهاز ${nm} (${sn}) عن السيرفر`, 'devices');
+      if (tg.enabled && tg.token && tg.whitelist.length) {
+        for (const wu of tg.whitelist) {
+          tgCall(tg.token, 'sendMessage', { chat_id: wu.id, text: `⚠️ تنبيه: انقطع اتصال جهاز البصمة «${nm}» (SN: ${sn}) عن السيرفر!` }).catch(() => {});
         }
       }
     }
@@ -2748,6 +2753,19 @@ async function publishSelfPresence(cfg) {
   await publishVnetMsg(cfg, payload);
 }
 
+async function publishSelfLeave(cfg) {
+  if (!cfg || !cfg.name || !cfg.secret) return;
+  try {
+    const c = readConnectCfg();
+    await publishVnetMsg(cfg, {
+      type: 'leave',
+      clientId: c.clientId,
+      hostname: os.hostname(),
+      ts: Date.now()
+    });
+  } catch {}
+}
+
 async function fetchVnetMesh(cfg) {
   const topic = vnetTopic(cfg.name);
   const res = await fetchT(`https://ntfy.sh/${topic}/json?poll=1&since=10m`, { headers: { 'User-Agent': 'HawazinTime-VNet' } }, 7000);
@@ -2768,7 +2786,14 @@ async function fetchVnetMesh(cfg) {
       const dec = vnetDecrypt(m, cfg.name, cfg.secret);
       decOk++;
       if (!dec) continue;
-      if (dec.type === 'node' || dec.url) {
+      if (dec.type === 'leave') {
+        const cid = dec.clientId || dec.hostId || dec.hostname;
+        const ts = Number(dec.ts || 0);
+        const prev = byId.get(cid);
+        if (!prev || ts >= prev.ts) {
+          byId.set(cid, { clientId: cid, hostname: dec.hostname || 'جهاز', left: true, ts });
+        }
+      } else if (dec.type === 'node' || dec.url) {
         const cid = dec.clientId || dec.hostId || dec.hostname;
         const ts = Number(dec.ts || 0);
         const prev = byId.get(cid);
@@ -2779,6 +2804,7 @@ async function fetchVnetMesh(cfg) {
             ipv4: dec.ip || '-',
             url: dec.url || '',
             isHost: dec.role === 'host' || (!dec.type && !!dec.url),
+            left: false,
             ts
           });
         }
@@ -2796,7 +2822,8 @@ async function fetchVnetMesh(cfg) {
   const myHost = os.hostname().toLowerCase();
   const peers = [];
   for (const n of byId.values()) {
-    if (now - n.ts > 4 * 60 * 1000) continue; // stale > 4 min
+    if (n.left) continue;
+    if (now - n.ts > 150 * 1000) continue; // stale > 2.5 min
     const isSelf = n.clientId === myCid || n.hostname.toLowerCase() === myHost;
     const isKicked = kickedList.some(k =>
       (k.hostname && String(k.hostname).toLowerCase() === n.hostname.toLowerCase()) ||
@@ -2817,7 +2844,11 @@ async function fetchVnetMesh(cfg) {
   return { ok: true, peers, kickedList };
 }
 
-function stopVnet() {
+const vnetFailCounts = new Map();
+let vnetPolling = false;
+function stopVnet(sendLeave = false) {
+  const wasRunning = vnetState.running;
+  const c = sendLeave && wasRunning ? readConnectCfg() : null;
   if (vnetState.pollT) { clearInterval(vnetState.pollT); vnetState.pollT = null; }
   if (vnetState.pubT) { clearInterval(vnetState.pubT); vnetState.pubT = null; }
   if (vnetState.proc) { try { vnetState.proc.kill(); } catch {} vnetState.proc = null; }
@@ -2827,12 +2858,15 @@ function stopVnet() {
   vnetState.myIp = '';
   vnetState.hostReachable = false;
   vnetState.hostName = '';
+  vnetFailCounts.clear();
+  if (c && c.vnet && c.vnet.name && c.vnet.secret) return publishSelfLeave(c.vnet);
 }
 
 async function pollVnetHealth() {
-  if (!vnetState.running) return;
+  if (!vnetState.running || vnetPolling) return;
+  vnetPolling = true;
   const c = readConnectCfg();
-  if (!c.vnet || !c.vnet.name || !c.vnet.secret) return;
+  if (!c.vnet || !c.vnet.name || !c.vnet.secret) { vnetPolling = false; return; }
   try {
     const mesh = await fetchVnetMesh(c.vnet);
     if (mesh.ok) {
@@ -2844,7 +2878,7 @@ async function pollVnetHealth() {
           (k.ip && normIp(k.ip) === normIp(myVip))
         );
         if (amKicked) {
-          stopVnet();
+          stopVnet(true);
           c.vnet.enabled = false;
           writeConnectCfg(c);
           showDesktopNotif('مشاركة الصلاحية — HawazinTime', 'تم طردك من الشبكة الافتراضية من قِبل مدير الشبكة', 'share');
@@ -2853,36 +2887,47 @@ async function pollVnetHealth() {
           return;
         }
       }
-      // Measure real live ping (ms) for every peer with a tunnel URL
+      // Measure real live ping (ms) for every peer with a tunnel URL; evict peers unreachable for 2 consecutive checks
+      const alivePeers = [];
       await Promise.all(mesh.peers.map(async p => {
-        if (p.isSelf) { p.latMs = '0 ms'; return; }
-        if (!p.url) { p.latMs = '...'; return; }
+        if (p.isSelf) { p.latMs = '0 ms'; alivePeers.push(p); return; }
+        if (!p.url) { p.latMs = '...'; alivePeers.push(p); return; }
         const t0 = Date.now();
         try {
-          const r = await fetchT(`${p.url}/share/info`, {}, 4000);
-          p.latMs = r.ok ? `${Date.now() - t0} ms` : '-';
-        } catch { p.latMs = '-'; }
+          const r = await fetchT(`${p.url}/share/info`, {}, 2500);
+          if (r.ok) {
+            vnetFailCounts.delete(p.clientId);
+            p.latMs = `${Date.now() - t0} ms`;
+            alivePeers.push(p);
+            return;
+          }
+        } catch {}
+        const fails = (vnetFailCounts.get(p.clientId) || 0) + 1;
+        vnetFailCounts.set(p.clientId, fails);
+        if (fails < 2) { p.latMs = '-'; alivePeers.push(p); }
       }));
       // الأجهزة المتصلة بلوحتي الآن (لمنع الاتصال المتبادل وعرضها في الواجهة)
       const busyIds = activeShareClientIds();
-      for (const p of mesh.peers) p.connectedToMe = !p.isSelf && busyIds.has(p.clientId);
-      vnetState.peers = mesh.peers;
+      for (const p of alivePeers) p.connectedToMe = !p.isSelf && busyIds.has(p.clientId);
+      vnetState.peers = alivePeers;
       // إذا الجهاز اللي أنا متصل بلوحته أعاد تشغيل النفق وتغيّر رابطه، نتبع الرابط الجديد تلقائياً
       const cc = readConnectCfg();
       if (cc.enabled && cc.token && cc.hostClientId && /^https:\/\//i.test(cc.hostIp || '')) {
-        const hp = mesh.peers.find(p => p.clientId === cc.hostClientId && p.url);
+        const hp = alivePeers.find(p => p.clientId === cc.hostClientId && p.url);
         if (hp && hp.url !== cc.hostIp) {
           cc.hostIp = hp.url;
           writeConnectCfg(cc);
           startClientSyncStream();
         }
       }
-      const hostNode = mesh.peers.find(p => p.isHost && p.url);
+      const hostNode = alivePeers.find(p => p.isHost && p.url);
       vnetState.hostReachable = Boolean(hostNode);
       vnetState.hostName = hostNode ? hostNode.hostname : '';
       notifyShareUpdate();
     }
-  } catch {}
+  } catch {} finally {
+    vnetPolling = false;
+  }
 }
 
 async function startVnet(overrideCfg, isAutoStart = false) {
@@ -2953,7 +2998,7 @@ async function startVnet(overrideCfg, isAutoStart = false) {
       }
       publishSelfPresence(readConnectCfg().vnet || cfg).catch(() => {});
     }, 60000);
-    vnetState.pollT = setInterval(pollVnetHealth, 7000);
+    vnetState.pollT = setInterval(pollVnetHealth, 10000);
     setTimeout(pollVnetHealth, 1200);
     notifyShareUpdate();
     return { ok: true };
@@ -2964,12 +3009,12 @@ async function startVnet(overrideCfg, isAutoStart = false) {
   }
 }
 
-ipcMain.handle('vnet:setPanelEnabled', (_e, { enabled }) => {
+ipcMain.handle('vnet:setPanelEnabled', async (_e, { enabled }) => {
   const c = readConnectCfg();
   if (!c.vnet) c.vnet = { enabled: false, mode: 'host', name: '', secret: '', kicked: [] };
   c.vnet.panelOn = !!enabled;
   if (!enabled) {
-    stopVnet();
+    await stopVnet(true);
     c.vnet.enabled = false;
     if (c.enabled && c.hostIp && c.token && !/^https?:\/\//i.test(c.hostIp)) upsertSavedHost(c, c);
     c.enabled = false;
@@ -3061,7 +3106,7 @@ ipcMain.handle('vnet:deleteSaved', (_e, { name }) => {
   const target = String(name || '').trim().toLowerCase();
   c.vnet.savedNetworks = (c.vnet.savedNetworks || []).filter(n => String(n.name || '').toLowerCase() !== target);
   if (String(c.vnet.name || '').toLowerCase() === target) {
-    stopVnet();
+    stopVnet(true);
     c.vnet.enabled = false;
     c.vnet.name = '';
     c.vnet.secret = '';
@@ -3081,7 +3126,7 @@ ipcMain.handle('vnet:start', async (_e, { mode, name, secret, skipVerify }) => {
 });
 
 ipcMain.handle('vnet:stop', async () => {
-  stopVnet();
+  await stopVnet(true);
   const c = readConnectCfg();
   if (c.vnet) c.vnet.enabled = false;
   // الفصل من الشبكة يفصل أي اتصال قائم بلوحة جهاز عبر الشبكة ويرجعك للوحتك
@@ -3162,5 +3207,5 @@ if (gotLock) {
     setInterval(checkLicenseExpiryAlert, 6 * 3600 * 1000);
   });
 }
-app.on('before-quit', () => { isQuitting = true; stopVnet(); stopTelegramBot(); stopAdmsServer(); stopShareServer(); });
+app.on('before-quit', () => { isQuitting = true; stopVnet(true); stopTelegramBot(); stopAdmsServer(); stopShareServer(); });
 app.on('window-all-closed', () => { if (isQuitting) app.quit(); });

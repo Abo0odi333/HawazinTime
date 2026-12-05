@@ -201,7 +201,7 @@ const TABS = {
   devices: { name: 'الأجهزة', pages: [['devices', '', 'الأجهزة'], ['areas', '', 'المناطق'], ['adms', '', 'إعدادات السيرفر'], ['cmdLog', '', 'سجل الأوامر'], ['punches', '', 'سجلات البصمات']] },
   students: { name: 'الطلاب', pages: [['students', '', 'الطلاب'], ['departments', '', 'الأقسام']] },
   att: { name: 'الحضور والانصراف', pages: [['shifts', '', 'وقت التحضير والتأخير'], ['daily', '', 'التقرير اليومي'], ['absent', '', 'تقرير الغياب'], ['late', '', 'تقرير التأخير'], ['monthly', '', 'التقرير الشهري']] },
-  system: { name: 'النظام', pages: [['settings', '', 'الإعدادات'], ['appearance', '', 'المظهر'], ['telegram', '', 'بوت التيليجرام'], ['activity', '', 'سجل النشاط'], ['backup', '', 'النسخ الاحتياطي'], ['updates', '', 'التحديث'], ['share', '', 'مشاركة الصلاحية'], ['about', '', 'حول']] }
+  system: { name: 'النظام', pages: [['settings', '', 'الإعدادات'], ['appearance', '', 'المظهر'], ['telegram', '', 'بوت التيليجرام'], ['activity', '', 'سجل النشاط'], ['backup', '', 'النسخ الاحتياطي'], ['updates', '', 'التحديث'], ['share', '', 'مشاركة الصلاحية'], ['vnet', '', 'السيرفر المحلي'], ['about', '', 'حول']] }
 };
 const ALL_PAGES = Object.values(TABS).flatMap(t => t.pages);
 const pageMeta = id => ALL_PAGES.find(p => p[0] === id);
@@ -963,6 +963,88 @@ PAGES.updates = () => {
   </div></div>`;
 };
 
+PAGES.vnet = () => {
+  const st = ui.vnetSt || { installed: false, running: false, downloading: false, dlPct: 0, error: '', myIp: '', myHost: '', peers: [], hostReachable: false, hostName: '', proxyPort: 47825, cfg: { enabled: false, mode: 'host', name: '', secret: '', kicked: [] } };
+  const cfg = st.cfg || { mode: 'host', name: '', secret: '', kicked: [] };
+  const mode = ui.vnetDraftMode || cfg.mode || 'host';
+  const nameVal = ui.vnetDraftName !== undefined ? ui.vnetDraftName : (cfg.name || '');
+  const secVal = ui.vnetDraftSec !== undefined ? ui.vnetDraftSec : (cfg.secret || '');
+  const isHost = (st.running ? cfg.mode : mode) === 'host';
+  const peers = Array.isArray(st.peers) ? st.peers : [];
+  const kicked = Array.isArray(cfg.kicked) ? cfg.kicked : [];
+
+  const statusHtml = st.downloading
+    ? `<span class="badge b-late">جاري تحميل محرك الشبكة... ${st.dlPct || 0}%</span>`
+    : st.running
+      ? `<span class="badge b-present">متصل بالشبكة الافتراضية</span>`
+      : `<span class="badge b-absent">غير متصل</span>`;
+
+  const peerRows = peers.map(p => {
+    const connBadge = p.isSelf ? '<span class="tag">هذا الجهاز</span>'
+      : p.cost === 'p2p' ? '<span class="badge b-present">P2P مباشر</span>'
+      : '<span class="badge b-late">Relay</span>';
+    const roleTag = p.isHost ? '<span class="tag">مدير الشبكة</span>' : '';
+    const kickBtn = (isHost && st.running && !p.isSelf && !p.isHost)
+      ? `<button class="btn sm danger" data-act="vnetKick" data-host="${esc(p.hostname)}" data-ip="${esc(p.ipv4)}">طرد</button>`
+      : '';
+    return `<tr><td><b>${esc(p.hostname)}</b> ${roleTag}</td><td class="num" dir="ltr">${esc(p.ipv4)}</td><td>${connBadge}</td><td class="num" dir="ltr">${esc(p.latMs)}</td><td>${kickBtn}</td></tr>`;
+  });
+
+  const kickedHtml = (isHost && kicked.length) ? `
+    <div class="card pad">
+      <h3>الأجهزة المطرودة (${kicked.length})</h3>
+      ${table([{ h: 'اسم الجهاز' }, { h: 'العنوان', n: 1 }, { h: '' }], kicked.map(k =>
+        `<tr><td><b>${esc(k.hostname || '-')}</b></td><td class="num" dir="ltr">${esc(k.ip || '-')}</td><td><button class="btn sm ghost" data-act="vnetUnkick" data-host="${esc(k.hostname || '')}" data-ip="${esc(k.ip || '')}">إلغاء الطرد</button></td></tr>`
+      ))}
+    </div>` : '';
+
+  const joinBanner = (st.running && cfg.mode === 'join') ? `
+    <div class="card pad" style="border-inline-start:4px solid ${st.hostReachable ? 'var(--ok)' : 'var(--amb)'}">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <div>
+          <b>${st.hostReachable ? `المضيف متاح عبر السيرفر المحلي: ${esc(st.hostName || '10.144.144.1')}` : 'بانتظار اتصال المضيف بنفس اسم الشبكة وكلمة السر...'}</b>
+          <div class="note" style="margin:2px 0 0">${st.hostReachable ? 'يمكنك الآن ربط التطبيق بالمضيف مباشرة عبر مشاركة الصلاحية كأنكما في نفس الراوتر.' : 'تأكد أن الجهاز الرئيسي أنشأ الشبكة بنفس الاسم وكلمة السر.'}</div>
+        </div>
+        ${st.hostReachable ? `<button class="btn" data-act="vnetConnectHost">اتصال بالمضيف الآن</button>` : ''}
+      </div>
+    </div>` : '';
+
+  return head('السيرفر المحلي', 'اربط أجهزتك عبر الإنترنت كأنها في شبكة محلية واحدة (باسم شبكة وكلمة سر مثل Radmin VPN)',
+    `<button class="btn ghost" data-act="vnetRefresh">تحديث</button>`) +
+  `<div class="grid" style="max-width:860px;margin:0 auto;gap:16px">
+    <div class="card pad">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px">
+        <div>
+          <b style="font-size:15.5px">حالة الشبكة الافتراضية (EasyTier)</b>
+          <div class="note" style="margin:2px 0 0">${st.running ? `الشبكة: <b>${esc(cfg.name)}</b> · عنوانك الافتراضي: <span dir="ltr">${esc(st.myIp || 'جاري التعيين...')}</span>` : 'يعمل بدون كرت شبكة وهمي وبدون إعدادات راوتر؛ يتم تحميل المحرك مرة واحدة تلقائياً عند أول تشغيل.'}</div>
+        </div>
+        ${statusHtml}
+      </div>
+      ${st.downloading ? `<div style="height:8px;background:var(--ghost);border-radius:999px;overflow:hidden;margin-bottom:14px"><div style="height:100%;width:${st.dlPct || 0}%;background:var(--g);transition:width .2s"></div></div>` : ''}
+      ${st.error ? `<div class="note" style="color:var(--red);margin-bottom:12px"><b>خطأ:</b> ${esc(st.error)}</div>` : ''}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+        <button class="btn ${mode === 'host' ? '' : 'ghost'}" data-act="vnetMode" data-id="host" ${st.running ? 'disabled' : ''}>إنشاء شبكة (مدير الشبكة)</button>
+        <button class="btn ${mode === 'join' ? '' : 'ghost'}" data-act="vnetMode" data-id="join" ${st.running ? 'disabled' : ''}>الانضمام لشبكة</button>
+      </div>
+      <div class="grid g2" style="margin-bottom:14px">
+        <div class="fld"><label>اسم الشبكة</label><input data-vnet="name" placeholder="مثال: HawazinSchool" value="${esc(nameVal)}" ${st.running ? 'disabled' : ''}></div>
+        <div class="fld"><label>كلمة سر الشبكة</label><input data-vnet="secret" type="password" placeholder="أدخل كلمة سر قوية" value="${esc(secVal)}" ${st.running ? 'disabled' : ''}></div>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        ${st.running
+          ? `<button class="btn danger" data-act="vnetStop">إيقاف الشبكة</button>`
+          : `<button class="btn" data-act="vnetStart" ${st.downloading ? 'disabled' : ''}>${mode === 'host' ? 'إنشاء وتشغيل الشبكة' : 'الانضمام للشبكة'}</button>`}
+      </div>
+    </div>
+    ${joinBanner}
+    <div class="card pad">
+      <h3>الأجهزة الموجودة في الشبكة (${peers.length})</h3>
+      ${table([{ h: 'اسم الجهاز' }, { h: 'العنوان الافتراضي', n: 1 }, { h: 'نوع الاتصال' }, { h: 'البنق', n: 1 }, { h: '' }], peerRows, st.running ? 'جاري البحث عن الأجهزة المتصلة في الشبكة...' : 'شغّل الشبكة أو انضم لشبكة لعرض الأجهزة المتصلة.')}
+    </div>
+    ${kickedHtml}
+  </div>`;
+};
+
 PAGES.share = () => {
   const sh = ui.shareSt || { hostName: '', ips: [], peers: [], requests: [], clients: [], connectMode: { enabled: false, savedHosts: [] } };
   const cm = sh.connectMode || { enabled: false, savedHosts: [] };
@@ -1172,6 +1254,9 @@ function render() {
   }
   if (ui.page === 'share' && window.api.shareStatus) {
     window.api.shareStatus().then(st => { if (JSON.stringify(ui.shareSt) !== JSON.stringify(st)) { ui.shareSt = st; render(); } });
+  }
+  if (ui.page === 'vnet' && window.api.vnetStatus) {
+    window.api.vnetStatus().then(st => { if (JSON.stringify(ui.vnetSt) !== JSON.stringify(st)) { ui.vnetSt = st; render(); } });
   }
   const topBar = $('.top');
   if (topBar) {
@@ -2007,6 +2092,57 @@ const A = {
     const r = await window.api.applyDownloadedUpdate(ui.upd.readyFile);
     if (!r || !r.ok) toast((r && r.error) || 'تعذر تثبيت التحديث', 'err');
   },
+  vnetMode: el => { ui.vnetDraftMode = el.dataset.id === 'join' ? 'join' : 'host'; render(); },
+  vnetRefresh: async () => {
+    if (!window.api.vnetStatus) return;
+    ui.vnetSt = await window.api.vnetStatus();
+    render();
+  },
+  vnetStart: async () => {
+    const nEl = $('[data-vnet=name]'), sEl = $('[data-vnet=secret]');
+    const name = (nEl ? nEl.value : ui.vnetDraftName || '').trim();
+    const secret = (sEl ? sEl.value : ui.vnetDraftSec || '').trim();
+    const mode = ui.vnetDraftMode || (ui.vnetSt && ui.vnetSt.cfg && ui.vnetSt.cfg.mode) || 'host';
+    if (!name || !secret) return toast('أدخل اسم الشبكة وكلمة السر', 'err');
+    ui.vnetDraftName = name; ui.vnetDraftSec = secret;
+    toast('جاري تشغيل السيرفر المحلي...', 'ok');
+    const r = await window.api.vnetStart({ mode, name, secret });
+    ui.vnetSt = await window.api.vnetStatus();
+    render();
+    if (!r || !r.ok) return toast((r && r.error) || 'تعذر تشغيل الشبكة الافتراضية', 'err');
+    toast(mode === 'host' ? 'تم إنشاء وتشغيل الشبكة بنجاح' : 'تم الانضمام للشبكة بنجاح', 'ok');
+  },
+  vnetStop: async () => {
+    await window.api.vnetStop();
+    ui.vnetSt = await window.api.vnetStatus();
+    render();
+    toast('تم إيقاف الشبكة الافتراضية', 'ok');
+  },
+  vnetKick: el => {
+    const hostname = el.dataset.host || '', ip = el.dataset.ip || '';
+    modal('طرد جهاز من الشبكة', `سيتم طرد الجهاز «${esc(hostname || ip)}» ومنعه من الوصول للمضيف. هل أنت متأكد؟`, async () => {
+      const r = await window.api.vnetKick({ hostname, ip });
+      if (r && r.ok) toast(`تم طرد ${hostname || ip}`, 'ok');
+      ui.vnetSt = await window.api.vnetStatus();
+      render();
+    }, 'طرد');
+  },
+  vnetUnkick: async el => {
+    await window.api.vnetUnkick({ hostname: el.dataset.host || '', ip: el.dataset.ip || '' });
+    ui.vnetSt = await window.api.vnetStatus();
+    render();
+    toast('تم إلغاء الطرد', 'ok');
+  },
+  vnetConnectHost: async () => {
+    const port = (ui.vnetSt && ui.vnetSt.proxyPort) || 47825;
+    ui.connectFlow = { open: true, step: 'pick', hostIp: '127.0.0.1', hostName: (ui.vnetSt && ui.vnetSt.hostName) || 'المضيف', err: '' };
+    const r = await window.api.shareRequestConnect('127.0.0.1', port);
+    if (!r || !r.ok) return toast((r && r.error) || 'تعذر الاتصال بالمضيف', 'err');
+    ui.connectFlow.step = r.status === 'password_required' ? 'password' : 'waiting';
+    ui.connectFlow.hostName = r.hostName || ui.connectFlow.hostName;
+    go('share');
+    renderOverlays();
+  },
   openQuickSearch: () => { ui.quickSearch = true; const sb = $('#topSearch'), inp = $('#qsInp'); if (sb) sb.classList.add('open'); if (inp) { inp.focus(); inp.select(); } fillQsList(); },
   closeQuickSearch: () => { ui.quickSearch = false; ui.qsQuery = ''; const sb = $('#topSearch'), inp = $('#qsInp'); if (sb) sb.classList.remove('open'); if (inp) { inp.value = ''; inp.blur(); } },
   toggleAlwaysPresent: el => { const s = db.students.find(x => String(x.id) === el.dataset.id); if (s) { s.alwaysPresent = !!el.checked; save(); toast(s.alwaysPresent ? `تم تفعيل الحضور الدائم لـ ${s.name}` : `تم إلغاء الحضور الدائم لـ ${s.name}`, 'ok'); } },
@@ -2165,6 +2301,7 @@ function fillQsList() {
     ['أيام الإجازة الأسبوعية والإجازات الرسمية', 'shifts', 'حضور'],
     ['التحميل التلقائي للتحديثات', 'updates', 'تحديث'],
     ['وضع الاتصال وكلمة مرور المشاركة', 'share', 'مشاركة'],
+    ['السيرفر المحلي (شبكة افتراضية / VPN)', 'vnet', 'الشبكة'],
     ['رمز التنشيط والأيام المتبقية', 'about', 'حول']
   ];
   for (const p of ALL_PAGES) items.push({ label: p[2], page: p[0], cat: 'صفحة' });
@@ -2221,7 +2358,11 @@ function onField(e, debounce = false) {
   if (debounce) { clearTimeout(filterDebT); filterDebT = setTimeout(() => render(), 180); }
   else render();
 }
-document.addEventListener('input', e => { if (e.target.type === 'text' || (e.target.tagName === 'INPUT' && !e.target.type)) onField(e, true); });
+document.addEventListener('input', e => {
+  if (e.target.dataset && e.target.dataset.vnet === 'name') { ui.vnetDraftName = e.target.value; return; }
+  if (e.target.dataset && e.target.dataset.vnet === 'secret') { ui.vnetDraftSec = e.target.value; return; }
+  if (e.target.type === 'text' || (e.target.tagName === 'INPUT' && !e.target.type)) onField(e, true);
+});
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.dataset && t.dataset.actChg && A[t.dataset.actChg]) return A[t.dataset.actChg](t);
@@ -2540,7 +2681,25 @@ document.addEventListener('dragend', () => {
       const st = await window.api.shareStatus();
       if (shareSig(ui.shareSt) !== shareSig(st)) { ui.shareSt = st; render(); }
     }
+    if (ui.page === 'vnet' && window.api.vnetStatus) {
+      const active = document.activeElement;
+      const typingVnet = active && active.hasAttribute && active.hasAttribute('data-vnet');
+      if (!typingVnet) {
+        const vst = await window.api.vnetStatus();
+        if (JSON.stringify(ui.vnetSt) !== JSON.stringify(vst)) { ui.vnetSt = vst; render(); }
+      }
+    }
   }, 2500);
+  if (window.api.onVnetProgress) window.api.onVnetProgress(d => {
+    if (!ui.vnetSt) ui.vnetSt = { cfg: {} };
+    ui.vnetSt.dlPct = d.pct || 0; ui.vnetSt.downloading = !!d.downloading;
+    if (ui.page === 'vnet') render();
+  });
+  if (window.api.onVnetKicked) window.api.onVnetKicked(async () => {
+    toast('تم طردك من الشبكة الافتراضية من قِبل مدير الشبكة', 'err');
+    if (window.api.vnetStatus) ui.vnetSt = await window.api.vnetStatus();
+    if (ui.page === 'vnet') render();
+  });
   if (window.api.onUpdateProgress) window.api.onUpdateProgress(d => { ui.upd.pct = d.pct || 0; if (ui.versionLock) renderOverlays(); else if (ui.page === 'updates') render(); });
   if (window.api.onDbReload) window.api.onDbReload(async () => { const fresh = await window.api.load(); if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) { db = fresh; applyLocalUiPrefsToDb(); indexKeys(); render(); } });
   if (window.api.onNavigate) window.api.onNavigate(page => { if (page && PAGES[page]) go(page); });

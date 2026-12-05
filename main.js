@@ -618,7 +618,8 @@ ipcMain.handle('device:pushUsers', async (_e, { users }) => {
   for (const st of (users || [])) {
     const id = String(st.id);
     const nm = String(st.name || id).replace(/[\t\r\n]/g, ' ');
-    queued += queueAdmsAll(`DATA UPDATE USERINFO PIN=${id}\tName=${nm}\tPri=0\tPasswd=\tCard=${st.card || ''}\tGrp=1\tTZ=0000000100000000`);
+    const pri = st.isAdmin ? 14 : 0;
+    queued += queueAdmsAll(`DATA UPDATE USERINFO PIN=${id}\tName=${nm}\tPri=${pri}\tPasswd=\tCard=${st.card || ''}\tGrp=1\tTZ=0000000100000000`);
     if (st.photo && st.photo.includes(',')) {
       const b64 = st.photo.split(',')[1];
       const sz = Buffer.from(b64, 'base64').length;
@@ -1183,15 +1184,18 @@ function notifyAdmsProgress() {
 
 function queueAdmsCmd(sn, cmdBody) {
   if (!sn || !cmdBody) return null;
-  const id = admsState.cmdSeq++;
-  const entry = {
-    id, sn, cmd: `C:${id}:${cmdBody}`, label: describeAdmsCmd(cmdBody),
-    status: 'pending', createdAt: Date.now(), sentAt: 0, doneAt: 0
-  };
   let q = admsState.queues.get(sn);
   if (!q) admsState.queues.set(sn, q = []);
+  // منع تكرار نفس الأمر المعلّق لنفس الجهاز (يحمي من تضخم الطابور مع عدة أجهزة)
+  const dup = q.find(x => x && x.status === 'pending' && x.body === cmdBody);
+  if (dup) return dup;
+  const id = admsState.cmdSeq++;
+  const entry = {
+    id, sn, body: cmdBody, cmd: `C:${id}:${cmdBody}`, label: describeAdmsCmd(cmdBody),
+    status: 'pending', createdAt: Date.now(), sentAt: 0, doneAt: 0
+  };
   q.push(entry);
-  if (q.length > 3000) q.splice(0, q.length - 3000);
+  if (q.length > 25000) q.splice(0, q.length - 25000);
   admsState.cmdLog.unshift(entry);
   if (admsState.cmdLog.length > 300) admsState.cmdLog.length = 300;
   return entry;
@@ -1215,7 +1219,8 @@ function queueFullSyncToSn(sn, db) {
   for (const s of (db.students || [])) {
     const id = String(s.id);
     const nm = String(s.name || id).replace(/[\t\r\n]/g, ' ');
-    if (queueAdmsCmd(sn, `DATA UPDATE USERINFO PIN=${id}\tName=${nm}\tPri=0\tPasswd=\tCard=${s.card || ''}\tGrp=1\tTZ=0000000100000000`)) queued++;
+    const pri = s.isAdmin ? 14 : 0;
+    if (queueAdmsCmd(sn, `DATA UPDATE USERINFO PIN=${id}\tName=${nm}\tPri=${pri}\tPasswd=\tCard=${s.card || ''}\tGrp=1\tTZ=0000000100000000`)) queued++;
     if (s.photo && s.photo.includes(',')) {
       const b64 = s.photo.split(',')[1];
       const sz = Buffer.from(b64, 'base64').length;
@@ -1299,28 +1304,34 @@ function handleAdmsPostData(sn, table, rawBody, reqIp) {
         const pin = kv.PIN;
         if (!pin) continue;
         const nm = kv.Name || '';
+        const pri = parseInt(kv.Pri || '0', 10) || 0;
         let st = byId.get(pin);
         if (!st) {
-          st = { id: pin, name: nm || ('طالب ' + pin), dept: defDept, shift: '', card: Number(kv.Card || 0) || 0, fromDevice: true, onDevice: true };
+          st = { id: pin, name: nm || ('طالب ' + pin), dept: defDept, shift: '', card: Number(kv.Card || 0) || 0, isAdmin: pri === 14, fromDevice: true, onDevice: true };
           db.students.push(st); byId.set(pin, st); dirty = true;
         } else {
           st.onDevice = true;
           if (nm && (!st.name || st.name === ('طالب ' + pin))) { st.name = nm; dirty = true; }
+          if (pri === 14 && !st.isAdmin) { st.isAdmin = true; dirty = true; }
         }
       } else if (line.startsWith('FP ') || line.startsWith('FINGERTMP ')) {
         const kv = parseKvLine(line.replace(/^(FP|FINGERTMP)\s+/, ''));
         const pin = kv.PIN, fid = kv.FID || '0', tmp = kv.TMP || '';
         if (!pin || !tmp) continue;
         const key = pin + '|' + fid;
+        const prev = db.fpTemplates[key];
+        const changed = !prev || prev.tmp !== tmp;
         db.fpTemplates[key] = { id: pin, fid, size: Number(kv.Size || tmp.length), valid: 1, tmp };
         const st = byId.get(pin);
         if (st) {
           st.onDevice = true;
           st.fpCount = Object.values(db.fpTemplates).filter(x => x && String(x.id) === String(pin)).length;
         }
-        dirty = true;
-        // نسخ بصمة الإصبع تلقائياً لباقي الأجهزة
-        queueAdmsAll(`DATA UPDATE FINGERTMP PIN=${pin}\tFID=${fid}\tSize=${kv.Size || tmp.length}\tValid=1\tTMP=${tmp}`, sn);
+        if (changed) {
+          dirty = true;
+          // نسخ بصمة الإصبع تلقائياً لباقي الأجهزة فقط عند وجود بصمة جديدة أو محدّثة (لمنع التكرار اللانهائي بين الأجهزة)
+          queueAdmsAll(`DATA UPDATE FINGERTMP PIN=${pin}\tFID=${fid}\tSize=${kv.Size || tmp.length}\tValid=1\tTMP=${tmp}`, sn);
+        }
       } else if (line.startsWith('USERPIC ') || line.startsWith('BIOPHOTO ')) {
         const kv = parseKvLine(line.replace(/^(USERPIC|BIOPHOTO)\s+/, ''));
         const pin = kv.PIN || (kv.FileName ? kv.FileName.replace(/\.\w+$/, '') : '');
@@ -2301,7 +2312,8 @@ function startShareServer() {
                   for (const st of (pl.users || [])) {
                     const id = String(st.id);
                     const nm = String(st.name || id).replace(/[\t\r\n]/g, ' ');
-                    queued += queueAdmsAll(`DATA UPDATE USERINFO PIN=${id}\tName=${nm}\tPri=0\tPasswd=\tCard=${st.card || ''}\tGrp=1\tTZ=0000000100000000`);
+                    const pri = st.isAdmin ? 14 : 0;
+    queued += queueAdmsAll(`DATA UPDATE USERINFO PIN=${id}\tName=${nm}\tPri=${pri}\tPasswd=\tCard=${st.card || ''}\tGrp=1\tTZ=0000000100000000`);
                     if (st.photo && st.photo.includes(',')) {
                       const b64 = st.photo.split(',')[1];
                       const sz = Buffer.from(b64, 'base64').length;

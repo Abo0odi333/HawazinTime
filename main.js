@@ -112,6 +112,24 @@ function runDailyAutoBackup() {
 }
 
 let lastKnownStudentCount = 0;
+let dbFileRev = 0;
+// إعدادات خاصة بكل جهاز أو بالجهاز الرئيسي فقط — ما تنتقل بين الأجهزة أبداً
+const PROTECTED_SETTINGS = ['license', 'sharedClients', 'theme', 'lang', 'dashLayout', 'homeSide', 'appLock', 'timeFormat'];
+// آخر نسخ حمّلتها الواجهة (base) عشان نحسب فقط التعديلات الفعلية عند الحفظ وندمجها بدون مسح بيانات الآخرين
+const dbSnapshots = new Map();
+let dbLoadSeq = 0;
+function rememberDbSnapshot(key, db) {
+  if (!db || typeof db !== 'object' || Array.isArray(db)) return db;
+  const id = `${key}#${++dbLoadSeq}`;
+  db._loadId = id;
+  dbSnapshots.set(id, { key, db, rev: dbFileRev });
+  while (dbSnapshots.size > 4) dbSnapshots.delete(dbSnapshots.keys().next().value);
+  return db;
+}
+function stripPrivateKeys(db) {
+  if (db && typeof db === 'object') for (const k of Object.keys(db)) if (k.charAt(0) === '_') delete db[k];
+  return db;
+}
 function readDbFile() {
   try {
     const db = fs.existsSync(dbFile) ? JSON.parse(fs.readFileSync(dbFile, 'utf8')) : null;
@@ -128,11 +146,12 @@ function readDbFile() {
 function writeDbFile(db) {
   const tmp = `${dbFile}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify(db));
+    fs.writeFileSync(tmp, JSON.stringify(db, function (k, v) { return (this === db && k && k.charAt(0) === '_') ? undefined : v; }));
     if (lastKnownStudentCount > 0 && fs.existsSync(dbFile)) {
       try { fs.copyFileSync(dbFile, dbFile + '.bak'); } catch {}
     }
     fs.renameSync(tmp, dbFile);
+    dbFileRev++;
     if (db && Array.isArray(db.students)) lastKnownStudentCount = db.students.length;
   } catch (e) {
     try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
@@ -166,7 +185,7 @@ function upsertSavedHost(c, host) {
   if (!c || !host || !host.hostIp || !host.token) return;
   if (!Array.isArray(c.savedHosts)) c.savedHosts = [];
   c.savedHosts = c.savedHosts.filter(h => h.hostIp !== host.hostIp);
-  c.savedHosts.unshift({ hostIp: host.hostIp, hostPort: host.hostPort || SHARE_HTTP_PORT, hostName: host.hostName || host.hostIp, token: host.token, pairedAt: Date.now() });
+  c.savedHosts.unshift({ hostIp: host.hostIp, hostPort: host.hostPort || SHARE_HTTP_PORT, hostName: host.hostName || host.hostIp, hostClientId: host.hostClientId || '', token: host.token, pairedAt: Date.now() });
 }
 function removeSavedHost(c, hostIp) {
   if (!c || !Array.isArray(c.savedHosts)) return;
@@ -192,6 +211,19 @@ function isClientConnectedCfg() {
   return (c && c.enabled && c.hostIp && c.token) ? c : null;
 }
 
+// الجهاز الآخر رفض الجلسة لأنه متصل حالياً بلوحتنا (منع الاتصال المتبادل) — نفصل بهدوء ونرجع للوحة المحلية
+async function disconnectBusyHost(res) {
+  let msg = '';
+  try { const j = await res.json(); msg = (j && j.error) || ''; } catch {}
+  const c = readConnectCfg();
+  if (c.hostIp && c.token) upsertSavedHost(c, c);
+  c.enabled = false; c.token = ''; c.hostIp = ''; c.hostName = ''; c.hostClientId = '';
+  writeConnectCfg(c);
+  if (typeof stopClientSyncStream === 'function') stopClientSyncStream();
+  if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:revoked', { error: msg || 'تم فصل الاتصال لأن الجهاز الآخر متصل بلوحتك' });
+  if (typeof notifyShareUpdate === 'function') notifyShareUpdate();
+}
+
 async function proxyAdmsToHost(action, payload) {
   const c = isClientConnectedCfg();
   if (!c) return null;
@@ -206,6 +238,7 @@ async function proxyAdmsToHost(action, payload) {
       if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:versionMismatch', { hostVersion: j.hostVersion || '', clientVersion: app.getVersion() });
       return { ok: false, versionMismatch: true };
     }
+    if (res.status === 409) { await disconnectBusyHost(res); return { ok: false, revoked: true }; }
     if (res.status === 401) {
       c.token = ''; writeConnectCfg(c);
       if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:revoked');
@@ -227,7 +260,7 @@ ipcMain.handle('db:load', async () => {
     try {
       const res = await fetchT(`${hostBaseUrl(c.hostIp, c.hostPort)}/share/db`, {
         headers: { 'x-share-token': c.token, 'x-app-version': app.getVersion() }
-      });
+      }, 30000);
       if (res.status === 426) {
         const j = await res.json().catch(() => ({}));
         if (mainWin && !mainWin.isDestroyed()) {
@@ -235,29 +268,42 @@ ipcMain.handle('db:load', async () => {
         }
         return { _versionMismatch: true, hostVersion: j.hostVersion || '' };
       }
+      if (res.status === 409) {
+        await disconnectBusyHost(res);
+        return rememberDbSnapshot('local', readDbFile());
+      }
       if (res.status === 401) {
         c.token = '';
         writeConnectCfg(c);
         if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:revoked');
-        return readDbFile();
+        return rememberDbSnapshot('local', readDbFile());
       }
-      if (res.ok) return await res.json();
+      if (res.ok) return rememberDbSnapshot('remote:' + hostBaseUrl(c.hostIp, c.hostPort), await res.json());
     } catch {}
     return { _remoteOffline: true };
   }
-  return readDbFile();
+  return rememberDbSnapshot('local', readDbFile());
 });
 
 ipcMain.handle('db:save', async (_e, db) => {
   const c = readConnectCfg();
-  if (c.enabled && c.hostIp && c.token) {
-    if (!db || db._remoteOffline || db._versionMismatch) return false;
+  if (!db || typeof db !== 'object' || db._remoteOffline || db._versionMismatch) return false;
+  const remote = Boolean(c.enabled && c.hostIp && c.token);
+  const key = remote ? 'remote:' + hostBaseUrl(c.hostIp, c.hostPort) : 'local';
+  const loadId = typeof db._loadId === 'string' ? db._loadId : '';
+  const snap = loadId ? dbSnapshots.get(loadId) : null;
+  // نسخة محمّلة من جهاز/وضع ثاني (مثلاً بيانات محلية بعد الاتصال بلوحة جهاز آخر) — نرفض الحفظ حتى ما تختلط البيانات
+  if (loadId && !loadId.startsWith(key + '#')) return false;
+  const base = snap ? snap.db : null;
+  const { patch, changes } = Logic.computeDbPatch(base, db, { skipSettings: remote ? PROTECTED_SETTINGS : [] });
+  if (remote) {
+    if (!changes) return true;
     try {
       const res = await fetchT(`${hostBaseUrl(c.hostIp, c.hostPort)}/share/db`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-share-token': c.token, 'x-app-version': app.getVersion() },
-        body: JSON.stringify(db)
-      });
+        body: JSON.stringify(patch)
+      }, 20000);
       if (res.status === 426) {
         const j = await res.json().catch(() => ({}));
         if (mainWin && !mainWin.isDestroyed()) {
@@ -265,16 +311,28 @@ ipcMain.handle('db:save', async (_e, db) => {
         }
         return false;
       }
+      if (res.status === 409) { await disconnectBusyHost(res); return false; }
       if (res.status === 401) {
         c.token = '';
         writeConnectCfg(c);
         if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:revoked');
         return false;
       }
+      if (res.ok && loadId) dbSnapshots.set(loadId, { key, db, rev: 0 });
       return res.ok;
     } catch { return false; }
   }
-  writeDbFile(db);
+  const cur = readDbFile();
+  if (!cur) {
+    writeDbFile(stripPrivateKeys(Object.assign({}, db)));
+  } else {
+    if (!changes) return true;
+    // أي تغيير صار على الملف بعد ما حمّلته الواجهة (بصمات ADMS أو حفظ من جهاز تابع) يبقى محفوظ
+    const foreign = !snap || snap.rev !== dbFileRev;
+    writeDbFile(Logic.applyDbPatch(cur, patch, {}));
+    if (foreign && mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
+  }
+  if (loadId) dbSnapshots.set(loadId, { key, db, rev: dbFileRev });
   return true;
 });
 ipcMain.handle('app:dataDir', () => dataDir);
@@ -335,7 +393,7 @@ ipcMain.handle('backups:restoreFile', (_e, { name }) => {
       try { fs.copyFileSync(dbFile, path.join(bdir, safety)); } catch {}
     }
     writeDbFile(parsed);
-    return { ok: true, db: parsed };
+    return { ok: true, db: rememberDbSnapshot('local', parsed) };
   } catch (e) { return { ok: false, error: errText(e) }; }
 });
 
@@ -1665,6 +1723,7 @@ const shareState = {
   requests: new Map(), // clientId -> { clientId, clientName, ip, status, pin, token, createdAt }
   peers: new Map(),    // hostId -> { hostId, hostName, ip, port, lastSeen }
   sseClients: new Map(), // res -> { token, clientId }
+  clientSeen: new Map(), // clientId -> آخر طلب (للاتصال عبر الأنفاق بدون SSE)
   rev: 1,
   clientReq: null,
   clientReconnT: null,
@@ -1680,6 +1739,7 @@ function broadcastShareDbChanged() {
 }
 
 function broadcastShareAdmsChanged() {
+  shareState.admsRev = (shareState.admsRev || 0) + 1;
   const msg = `data: ${JSON.stringify({ type: 'adms', payload: getAdmsStatusPayload() })}\n\n`;
   for (const res of [...shareState.sseClients.keys()]) {
     try { res.write(msg); } catch { shareState.sseClients.delete(res); }
@@ -1687,15 +1747,63 @@ function broadcastShareAdmsChanged() {
 }
 
 function stopClientSyncStream() {
+  shareState.clientGen = (shareState.clientGen || 0) + 1;
   if (shareState.clientReconnT) { clearTimeout(shareState.clientReconnT); shareState.clientReconnT = null; }
   if (shareState.clientReq) { try { shareState.clientReq.destroy(); } catch {} shareState.clientReq = null; }
+}
+
+// أنفاق Cloudflare السريعة (trycloudflare) ما تدعم SSE — نستخدم استطلاع خفيف لرقم مراجعة البيانات بدلاً منه
+function startClientPoll(gen, lastRev) {
+  const tick = async () => {
+    if (gen !== shareState.clientGen) return;
+    const c = readConnectCfg();
+    if (!c.enabled || !c.hostIp || !c.token) return;
+    let next = 3000;
+    try {
+      const res = await fetchT(`${hostBaseUrl(c.hostIp, c.hostPort)}/share/rev?adms=${encodeURIComponent(shareState.lastAdmsRev || 0)}`, { headers: { 'x-share-token': c.token, 'x-app-version': app.getVersion() } }, 8000);
+      if (gen !== shareState.clientGen) return;
+      if (res.status === 426) {
+        const j = await res.json().catch(() => ({}));
+        if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:versionMismatch', { hostVersion: j.hostVersion || '', clientVersion: app.getVersion() });
+        return;
+      }
+      if (res.status === 409) { await disconnectBusyHost(res); return; }
+      if (res.status === 401) {
+        c.token = ''; writeConnectCfg(c);
+        if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:revoked');
+        notifyShareUpdate();
+        return;
+      }
+      if (!res.ok) throw new Error('bad status');
+      const j = await res.json().catch(() => ({}));
+      if (mainWin && !mainWin.isDestroyed()) {
+        if (shareState.clientOffline) mainWin.webContents.send('share:hostOffline', false);
+        if (lastRev !== null && j.rev !== lastRev) mainWin.webContents.send('db:reload');
+        if (j.adms) mainWin.webContents.send('adms:progress', j.adms);
+      }
+      if (j.admsRev !== undefined) shareState.lastAdmsRev = j.admsRev;
+      shareState.clientOffline = false;
+      lastRev = j.rev;
+    } catch {
+      if (gen !== shareState.clientGen) return;
+      if (!shareState.clientOffline && mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('share:hostOffline', true);
+      shareState.clientOffline = true;
+      next = 5000;
+    }
+    shareState.clientReconnT = setTimeout(tick, next);
+  };
+  shareState.clientReconnT = setTimeout(tick, 0);
 }
 
 function startClientSyncStream() {
   stopClientSyncStream();
   const c = readConnectCfg();
   if (!c.enabled || !c.hostIp || !c.token) return;
-  const url = `${hostBaseUrl(c.hostIp, c.hostPort)}/share/events?token=${encodeURIComponent(c.token)}&ver=${encodeURIComponent(app.getVersion())}`;
+  if (/^https:/i.test(hostBaseUrl(c.hostIp, c.hostPort))) {
+    shareState.clientOffline = false;
+    return startClientPoll(shareState.clientGen, null);
+  }
+  const url =`${hostBaseUrl(c.hostIp, c.hostPort)}/share/events?token=${encodeURIComponent(c.token)}&ver=${encodeURIComponent(app.getVersion())}`;
   try {
     const getter = /^https:/i.test(url) ? https : http;
     const req = getter.get(url, res => {
@@ -1710,6 +1818,12 @@ function startClientSyncStream() {
           }
         });
         stopClientSyncStream();
+        return;
+      }
+      if (res.statusCode === 409) {
+        const ch = [];
+        res.on('data', d => ch.push(d));
+        res.on('end', () => { disconnectBusyHost({ json: async () => JSON.parse(Buffer.concat(ch).toString('utf8') || '{}') }); });
         return;
       }
       if (res.statusCode === 401) {
@@ -1834,10 +1948,29 @@ function getShareStatusPayload() {
       name: (c.vnet && c.vnet.name) || '',
       hostReachable: vnetState.hostReachable,
       hostName: vnetState.hostName,
-      proxyPort: VNET_PROXY_PORT,
+      proxyPort: SHARE_HTTP_PORT,
       peers: vnetState.peers
     }
   };
+}
+
+// الأجهزة المتصلة بلوحتي حالياً (اتصال SSE مفتوح أو طلب خلال آخر 20 ثانية)
+function activeShareClientIds() {
+  const now = Date.now();
+  const ids = new Set();
+  for (const meta of shareState.sseClients.values()) if (meta && meta.clientId) ids.add(meta.clientId);
+  for (const [cid, ts] of shareState.clientSeen.entries()) {
+    if (now - ts <= 20000) ids.add(cid); else shareState.clientSeen.delete(cid);
+  }
+  return ids;
+}
+// منع الاتصال العكسي: إذا هذا الجهاز متصل بلوحة جهاز ثاني، ما يقدر أحد يتصل بلوحته في نفس الوقت
+function reverseConnectBlock(requesterId) {
+  const c = readConnectCfg();
+  if (c.enabled && c.token && requesterId && c.hostClientId && c.hostClientId === requesterId) {
+    return `الجهاز «${os.hostname()}» متصل حالياً بلوحتك — لا يمكن الاتصال بلوحته في نفس الوقت`;
+  }
+  return '';
 }
 
 function isHostActivated(db) {
@@ -1858,7 +1991,7 @@ function startShareServer() {
 
         if (p === '/share/info' && req.method === 'GET') {
           const db = readDbFile();
-          return sendJson(200, { ok: true, hostId: shareState.hostId, hostName: os.hostname(), hostVersion: app.getVersion(), port: SHARE_HTTP_PORT, activated: isHostActivated(db), ips: getLocalIps() });
+          return sendJson(200, { ok: true, hostId: shareState.hostId, hostClientId: readConnectCfg().clientId, hostName: os.hostname(), hostVersion: app.getVersion(), port: SHARE_HTTP_PORT, activated: isHostActivated(db), ips: getLocalIps() });
         }
 
         if (p === '/share/vnet/check' && req.method === 'GET') {
@@ -1879,6 +2012,10 @@ function startShareServer() {
           const db = readDbFile();
           const client = token && db && db.settings && Array.isArray(db.settings.sharedClients) && db.settings.sharedClients.find(x => x.token === token);
           if (!client) { sendJson(401, { ok: false, error: 'Unauthorized' }); return null; }
+          // إذا هذا الجهاز صار متصلاً بلوحة جهاز آخر، نوقف أي جلسة عكسية قائمة عليه
+          const blk = reverseConnectBlock(client.clientId);
+          if (blk) { sendJson(409, { ok: false, error: blk, busy: true }); return null; }
+          shareState.clientSeen.set(client.clientId, Date.now());
           return { db, client, hVer };
         };
 
@@ -1904,6 +2041,14 @@ function startShareServer() {
           return;
         }
 
+        if (p === '/share/rev' && req.method === 'GET') {
+          if (!authClient()) return;
+          const admsRev = shareState.admsRev || 0;
+          const out = { ok: true, rev: shareState.rev, admsRev };
+          if (String(admsRev) !== String(u.searchParams.get('adms') || '0')) out.adms = getAdmsStatusPayload();
+          return sendJson(200, out);
+        }
+
         if (p === '/share/adms/status' && req.method === 'GET') {
           if (!authClient()) return;
           return sendJson(200, getAdmsStatusPayload());
@@ -1921,25 +2066,19 @@ function startShareServer() {
           req.on('end', () => {
             try {
               const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-              if (p === '/share/vnet/heartbeat') {
-                const hn = String(body.hostname || 'جهاز').trim();
-                const cid = String(body.clientId || hn).trim();
-                const sec = String(body.sec || '').trim();
-                const c = readConnectCfg();
-                const expectedSec = (c.vnet && c.vnet.name && c.vnet.secret) ? vnetSecretHash(c.vnet.name, c.vnet.secret) : '';
-                if (expectedSec && sec && sec !== expectedSec) return sendJson(200, { ok: false, badSecret: true });
-                if (isVnetKicked(hn, cid)) return sendJson(200, { ok: false, kicked: true });
-                vnetState.hostPeers.set(cid, { clientId: cid, hostname: hn, ip: String(body.ip || reqIp || '-'), lastSeen: Date.now() });
-                return sendJson(200, { ok: true, hostName: os.hostname(), hostId: shareState.hostId, peers: listVnetPeersForApi() });
-              }
               if (p === '/share/vnet/direct-connect') {
                 const cid = String(body.clientId || '').trim();
                 const cname = String(body.clientName || 'جهاز').trim();
                 const sec = String(body.sec || '').trim();
                 const c = readConnectCfg();
                 const expectedSec = (c.vnet && c.vnet.name && c.vnet.secret) ? vnetSecretHash(c.vnet.name, c.vnet.secret) : '';
-                if (!cid || !expectedSec || sec !== expectedSec) return sendJson(403, { ok: false, error: 'بيانات الشبكة غير متطابقة' });
-                if (isVnetKicked(cname, reqIp)) return sendJson(403, { ok: false, error: 'تم طرد هذا الجهاز من الشبكة' });
+                if (!vnetState.running || !cid || !expectedSec || sec !== expectedSec) return sendJson(403, { ok: false, error: 'بيانات الشبكة غير متطابقة' });
+                if (cid === c.clientId) return sendJson(400, { ok: false, error: 'لا يمكن الاتصال بنفس الجهاز' });
+                const dcVer = String(req.headers['x-app-version'] || '');
+                if (dcVer && dcVer !== app.getVersion()) return sendJson(426, { ok: false, error: `إصدار الجهاز الآخر (v${app.getVersion()}) مختلف عن إصدارك (v${dcVer}) — حدّث الجهازين لنفس الإصدار`, hostVersion: app.getVersion() });
+                if (isVnetKicked(cname, body.ip || reqIp)) return sendJson(403, { ok: false, error: 'تم طرد هذا الجهاز من الشبكة' });
+                const busy = reverseConnectBlock(cid);
+                if (busy) return sendJson(409, { ok: false, error: busy });
                 const token = crypto.randomBytes(24).toString('hex');
                 const db = readDbFile();
                 if (db) {
@@ -1950,26 +2089,31 @@ function startShareServer() {
                   appendActivityLog(db, 'sys', `الشبكة الافتراضية: اتصال مباشر من الجهاز «${cname}»`);
                   writeDbFile(db);
                   if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
+                } else {
+                  return sendJson(503, { ok: false, error: 'بيانات الجهاز الآخر غير جاهزة بعد' });
                 }
                 notifyShareUpdate();
-                return sendJson(200, { ok: true, token, hostName: os.hostname() });
+                showDesktopNotif('مشاركة الصلاحية — HawazinTime', `الجهاز «${cname}» اتصل بلوحتك عبر الشبكة`, 'share');
+                return sendJson(200, { ok: true, token, hostName: os.hostname(), hostClientId: c.clientId, hostVersion: app.getVersion() });
               }
               if (p === '/share/request') {
                 const cid = String(body.clientId || '').trim();
                 const cname = String(body.clientName || 'جهاز').trim();
                 if (!cid) return sendJson(400, { ok: false });
+                const busyReq = reverseConnectBlock(cid);
+                if (busyReq) return sendJson(409, { ok: false, error: busyReq });
                 if (isVnetKicked(cname, reqIp)) return sendJson(403, { ok: false, error: 'تم طرد هذا الجهاز من الشبكة الافتراضية من قِبل مدير الشبكة' });
                 const curDb = readDbFile();
                 const auth = getShareAuthCfg(curDb);
                 if (auth.passwordOnly) {
                   shareState.requests.set(cid, { clientId: cid, clientName: cname, ip: reqIp, status: 'password_required', pin: '', token: '', createdAt: Date.now() });
-                  return sendJson(200, { ok: true, status: 'password_required', hostName: os.hostname() });
+                  return sendJson(200, { ok: true, status: 'password_required', hostName: os.hostname(), hostClientId: readConnectCfg().clientId });
                 }
                 const entry = { clientId: cid, clientName: cname, ip: reqIp, status: 'pending', pin: '', token: '', createdAt: Date.now() };
                 shareState.requests.set(cid, entry);
                 notifyShareUpdate();
                 showDesktopNotif('طلب مشاركة صلاحية — HawazinTime', `الجهاز «${cname}» (${reqIp}) يطلب الاتصال بلوحة النظام`, 'share');
-                return sendJson(200, { ok: true, status: 'pending', hostName: os.hostname() });
+                return sendJson(200, { ok: true, status: 'pending', hostName: os.hostname(), hostClientId: readConnectCfg().clientId });
               }
               if (p === '/share/verify') {
                 const cid = String(body.clientId || '').trim();
@@ -1977,6 +2121,8 @@ function startShareServer() {
                 const r = shareState.requests.get(cid);
                 const cnameChk = (r && r.clientName) || String(body.clientName || '');
                 if (isVnetKicked(cnameChk, reqIp)) return sendJson(403, { ok: false, error: 'تم طرد هذا الجهاز من الشبكة الافتراضية من قِبل مدير الشبكة' });
+                const busyVer = reverseConnectBlock(cid);
+                if (busyVer) return sendJson(409, { ok: false, error: busyVer });
                 const db = readDbFile();
                 const auth = getShareAuthCfg(db);
                 if (auth.passwordOnly) {
@@ -2000,7 +2146,7 @@ function startShareServer() {
                   if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
                 }
                 notifyShareUpdate();
-                return sendJson(200, { ok: true, token, hostName: os.hostname() });
+                return sendJson(200, { ok: true, token, hostName: os.hostname(), hostClientId: readConnectCfg().clientId });
               }
               if (p === '/share/adms/action') {
                 const auth = authClient();
@@ -2090,23 +2236,15 @@ function startShareServer() {
                 const auth = authClient();
                 if (!auth) return;
                 const cur = auth.db;
-                if (body && Array.isArray(body.students) && Array.isArray(body.devices)) {
-                  // حماية قصوى: منع أي جهاز تابع من مسح طلاب المضيف بقاعدة بيانات فاضية
-                  if (cur && Array.isArray(cur.students) && cur.students.length > 0 && body.students.length === 0 && !body._explicitWipe) {
-                    return sendJson(409, { ok: false, error: 'Blocked empty student overwrite' });
-                  }
-                  delete body._explicitWipe;
-                  body.settings = body.settings || {};
-                  // الحفاظ على إعدادات المضيف الخاصة (الترخيص، المتصلون، المظهر، اللغة، اللوحة، الشريط، القفل، وتنسيق الوقت)
-                  if (cur.settings && cur.settings.license) body.settings.license = cur.settings.license;
-                  if (cur.settings && cur.settings.sharedClients) body.settings.sharedClients = cur.settings.sharedClients;
-                  if (cur.settings && cur.settings.theme) body.settings.theme = cur.settings.theme;
-                  if (cur.settings && cur.settings.lang !== undefined) body.settings.lang = cur.settings.lang;
-                  if (cur.settings && cur.settings.dashLayout) body.settings.dashLayout = cur.settings.dashLayout;
-                  if (cur.settings && cur.settings.homeSide) body.settings.homeSide = cur.settings.homeSide;
-                  if (cur.settings && cur.settings.appLock) body.settings.appLock = cur.settings.appLock;
-                  if (cur.settings && cur.settings.timeFormat) body.settings.timeFormat = cur.settings.timeFormat;
-                  writeDbFile(body);
+                if (!cur) return sendJson(503, { ok: false, error: 'host_db_unavailable' });
+                // دمج آمن: الجهاز التابع يرسل تعديلاته فقط (patch)، ونطبّقها على أحدث نسخة عند الجهاز الرئيسي.
+                // أي نسخة كاملة قديمة تُدمج بدون حذف (union) — ما يقدر أي جهاز تابع يمسح بصمات أو طلاب أو حضور انضافت عند المضيف.
+                let patch = null;
+                if (body && body._patch) patch = body;
+                else if (body && Array.isArray(body.students) && Array.isArray(body.devices)) patch = Logic.computeDbPatch(null, body, { skipSettings: PROTECTED_SETTINGS }).patch;
+                if (patch) {
+                  Logic.applyDbPatch(cur, patch, { protectSettings: PROTECTED_SETTINGS });
+                  writeDbFile(cur);
                   if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
                 }
                 return sendJson(200, { ok: true });
@@ -2211,8 +2349,9 @@ ipcMain.handle('share:setConnectMode', (_e, { enabled }) => {
   c.enabled = !!enabled;
   if (!c.enabled) {
     // نحفظ الجهاز في savedHosts قبل الفصل عشان يقدر يرجع يتصل بدون رمز مرة ثانية
-    if (c.hostIp && c.token) upsertSavedHost(c, c);
-    c.token = ''; c.hostIp = ''; c.hostName = '';
+    // روابط أنفاق الشبكة تتغير مع كل تشغيل، فما نحفظها كأجهزة محفوظة
+    if (c.hostIp && c.token && !/^https?:\/\//i.test(c.hostIp)) upsertSavedHost(c, c);
+    c.token = ''; c.hostIp = ''; c.hostName = ''; c.hostClientId = '';
     stopClientSyncStream();
   }
   writeConnectCfg(c);
@@ -2225,12 +2364,13 @@ ipcMain.handle('share:reconnectSaved', async (_e, { hostIp }) => {
   if (!saved) return { ok: false, error: 'الجهاز غير محفوظ' };
   const port = saved.hostPort || SHARE_HTTP_PORT;
   try {
-    const res = await fetch(`http://${saved.hostIp}:${port}/share/db`, {
+    const res = await fetchT(`${hostBaseUrl(saved.hostIp, port)}/share/db`, {
       headers: { 'x-share-token': saved.token, 'x-app-version': app.getVersion() }
-    });
+    }, 30000);
+    if (res.status === 409) { const j = await res.json().catch(() => ({})); return { ok: false, error: j.error || 'الجهاز الآخر متصل بلوحتك حالياً' }; }
     if (res.status === 426) {
       const j = await res.json().catch(() => ({}));
-      c.enabled = true; c.hostIp = saved.hostIp; c.hostPort = port; c.hostName = saved.hostName; c.token = saved.token;
+      c.enabled = true; c.hostIp = saved.hostIp; c.hostPort = port; c.hostName = saved.hostName; c.hostClientId = saved.hostClientId || ''; c.token = saved.token;
       writeConnectCfg(c);
       if (mainWin && !mainWin.isDestroyed()) {
         mainWin.webContents.send('share:versionMismatch', { hostVersion: j.hostVersion || '', clientVersion: app.getVersion() });
@@ -2243,7 +2383,7 @@ ipcMain.handle('share:reconnectSaved', async (_e, { hostIp }) => {
       return { ok: false, revoked: true, error: 'تم إلغاء صلاحية هذا الجهاز من الجهاز الرئيسي — يلزم إرسال طلب جديد' };
     }
     if (!res.ok) return { ok: false, error: 'تعذر الاتصال بالجهاز الرئيسي' };
-    c.enabled = true; c.hostIp = saved.hostIp; c.hostPort = port; c.hostName = saved.hostName; c.token = saved.token;
+    c.enabled = true; c.hostIp = saved.hostIp; c.hostPort = port; c.hostName = saved.hostName; c.hostClientId = saved.hostClientId || ''; c.token = saved.token;
     writeConnectCfg(c);
     startClientSyncStream();
     notifyShareUpdate();
@@ -2302,8 +2442,8 @@ ipcMain.handle('share:requestConnect', async (_e, { ip, port }) => {
       body: JSON.stringify({ clientId: c.clientId, clientName: os.hostname() })
     });
     const data = await res.json();
-    if (!res.ok || !data.ok) return { ok: false, error: 'تعذر إرسال الطلب للجهاز الرئيسي' };
-    c.enabled = true; c.hostIp = ip; c.hostPort = hostPort; c.hostName = data.hostName || ip; c.token = '';
+    if (!res.ok || !data.ok) return { ok: false, error: data.error || 'تعذر إرسال الطلب للجهاز الرئيسي' };
+    c.enabled = true; c.hostIp = ip; c.hostPort = hostPort; c.hostName = data.hostName || ip; c.hostClientId = data.hostClientId || ''; c.token = '';
     writeConnectCfg(c);
     return { ok: true, status: data.status || 'pending', hostName: c.hostName, clientId: c.clientId };
   } catch {
@@ -2335,9 +2475,11 @@ ipcMain.handle('share:verifyPin', async (_e, { pin }) => {
     c.enabled = true;
     c.token = data.token;
     c.hostName = data.hostName || c.hostName;
+    if (data.hostClientId) c.hostClientId = data.hostClientId;
     upsertSavedHost(c, c);
     writeConnectCfg(c);
     startClientSyncStream();
+    notifyShareUpdate();
     return { ok: true, connectMode: c };
   } catch {
     return { ok: false, error: 'تعذر التحقق من الرمز' };
@@ -2440,7 +2582,14 @@ async function spawnCloudflaredTunnel() {
   let errBuf = '';
   const url = await new Promise((resolve, reject) => {
     let done = false;
-    const tm = setTimeout(() => { if (!done) { done = true; reject(new Error('انتهت مهلة إنشاء النفق السحابي')); } }, 22000);
+    const tm = setTimeout(() => {
+      if (!done) {
+        done = true;
+        try { proc.kill(); } catch {}
+        if (vnetState.proc === proc) vnetState.proc = null;
+        reject(new Error('انتهت مهلة إنشاء النفق السحابي'));
+      }
+    }, 30000);
     const onData = d => {
       const s = d.toString('utf8');
       errBuf = (errBuf + s).slice(-800);
@@ -2601,7 +2750,20 @@ async function pollVnetHealth() {
           p.latMs = r.ok ? `${Date.now() - t0} ms` : '-';
         } catch { p.latMs = '-'; }
       }));
+      // الأجهزة المتصلة بلوحتي الآن (لمنع الاتصال المتبادل وعرضها في الواجهة)
+      const busyIds = activeShareClientIds();
+      for (const p of mesh.peers) p.connectedToMe = !p.isSelf && busyIds.has(p.clientId);
       vnetState.peers = mesh.peers;
+      // إذا الجهاز اللي أنا متصل بلوحته أعاد تشغيل النفق وتغيّر رابطه، نتبع الرابط الجديد تلقائياً
+      const cc = readConnectCfg();
+      if (cc.enabled && cc.token && cc.hostClientId && /^https:\/\//i.test(cc.hostIp || '')) {
+        const hp = mesh.peers.find(p => p.clientId === cc.hostClientId && p.url);
+        if (hp && hp.url !== cc.hostIp) {
+          cc.hostIp = hp.url;
+          writeConnectCfg(cc);
+          startClientSyncStream();
+        }
+      }
       const hostNode = mesh.peers.find(p => p.isHost && p.url);
       vnetState.hostReachable = Boolean(hostNode);
       vnetState.hostName = hostNode ? hostNode.hostname : '';
@@ -2664,9 +2826,19 @@ async function startVnet(overrideCfg, isAutoStart = false) {
     // Start Cloudflare tunnel in background for BOTH creator and joined members so anyone can connect to anyone without blocking!
     spawnCloudflaredTunnel().then(u => {
       if (u && vnetState.running) publishSelfPresence(readConnectCfg().vnet || cfg).catch(() => {});
-    }).catch(() => {});
+      notifyShareUpdate();
+    }).catch(e => { if (vnetState.running) { vnetState.error = errText(e); notifyShareUpdate(); } });
     vnetState.pubT = setInterval(() => {
-      if (vnetState.running) publishSelfPresence(readConnectCfg().vnet || cfg).catch(() => {});
+      if (!vnetState.running) return;
+      // إعادة تشغيل النفق تلقائياً إذا توقف (انقطاع إنترنت أو إغلاق cloudflared)
+      if (!vnetState.proc && !vnetState.downloading && !vnetState.respawning) {
+        vnetState.respawning = true;
+        spawnCloudflaredTunnel().then(u => {
+          if (u && vnetState.running) { vnetState.error = ''; return publishSelfPresence(readConnectCfg().vnet || cfg); }
+        }).catch(e => { vnetState.error = errText(e); }).finally(() => { vnetState.respawning = false; notifyShareUpdate(); });
+        return;
+      }
+      publishSelfPresence(readConnectCfg().vnet || cfg).catch(() => {});
     }, 60000);
     vnetState.pollT = setInterval(pollVnetHealth, 7000);
     setTimeout(pollVnetHealth, 1200);
@@ -2686,8 +2858,10 @@ ipcMain.handle('vnet:setPanelEnabled', (_e, { enabled }) => {
   if (!enabled) {
     stopVnet();
     c.vnet.enabled = false;
+    if (c.enabled && c.hostIp && c.token && !/^https?:\/\//i.test(c.hostIp)) upsertSavedHost(c, c);
     c.enabled = false;
     c.token = '';
+    c.hostIp = ''; c.hostName = ''; c.hostClientId = '';
     stopClientSyncStream();
   }
   writeConnectCfg(c);
@@ -2695,35 +2869,51 @@ ipcMain.handle('vnet:setPanelEnabled', (_e, { enabled }) => {
   return { ok: true };
 });
 
-ipcMain.handle('vnet:directConnect', async (_e, { url, hostname }) => {
+let vnetConnecting = false;
+ipcMain.handle('vnet:directConnect', async (_e, { url, hostname, clientId }) => {
   const c = readConnectCfg();
-  if (!c.vnet || !c.vnet.name || !c.vnet.secret) return { ok: false, error: 'انضم لشبكة أولاً' };
+  if (!c.vnet || !c.vnet.name || !c.vnet.secret || !vnetState.running) return { ok: false, error: 'انضم لشبكة أولاً' };
   const target = String(url || '').trim().replace(/\/+$/, '');
-  if (!/^https?:\/\//i.test(target)) return { ok: false, error: 'رابط الجهاز غير جاهز بعد، انتظر لحظة' };
+  if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(target)) return { ok: false, error: 'رابط الجهاز غير جاهز بعد، انتظر لحظة' };
+  if (vnetState.tunnelUrl && target === vnetState.tunnelUrl) return { ok: false, error: 'لا يمكن الاتصال بنفس الجهاز' };
+  const tcid = String(clientId || '').trim();
+  // منع الاتصال المتبادل: الجهاز اللي متصل بلوحتي الآن ما أقدر أتصل بلوحته
+  if (tcid && activeShareClientIds().has(tcid)) {
+    return { ok: false, error: `الجهاز «${hostname || tcid}» متصل بلوحتك حالياً — لا يمكن الاتصال بلوحته في نفس الوقت` };
+  }
+  if (vnetConnecting) return { ok: false, error: 'جاري الاتصال بجهاز آخر، انتظر لحظة' };
+  vnetConnecting = true;
   try {
     const res = await fetchT(`${target}/share/vnet/direct-connect`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-app-version': app.getVersion() },
       body: JSON.stringify({
         clientId: c.clientId,
         clientName: os.hostname(),
-        ip: getLocalIps()[0] || '-',
+        ip: vnetVirtualIp(c.clientId),
         sec: vnetSecretHash(c.vnet.name, c.vnet.secret)
       })
-    }, 8000);
+    }, 20000);
     const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok || !data.token) return { ok: false, error: data.error || 'تعذر الاتصال بالجهاز' };
-    c.enabled = true;
-    c.hostIp = target;
-    c.hostPort = 443;
-    c.hostName = data.hostName || hostname || target;
-    c.token = data.token;
-    writeConnectCfg(c);
+    if (!res.ok || !data.ok || !data.token) return { ok: false, error: data.error || `تعذر الاتصال بالجهاز (${res.status})` };
+    if (data.hostVersion && data.hostVersion !== app.getVersion()) {
+      return { ok: false, error: `إصدار الجهاز الآخر (v${data.hostVersion}) مختلف عن إصدارك (v${app.getVersion()}) — حدّث الجهازين لنفس الإصدار` };
+    }
+    const cur = readConnectCfg();
+    cur.enabled = true;
+    cur.hostIp = target;
+    cur.hostPort = 443;
+    cur.hostName = data.hostName || hostname || target;
+    cur.hostClientId = data.hostClientId || tcid || '';
+    cur.token = data.token;
+    writeConnectCfg(cur);
     startClientSyncStream();
     notifyShareUpdate();
-    return { ok: true, hostName: c.hostName };
+    return { ok: true, hostName: cur.hostName };
   } catch {
-    return { ok: false, error: 'تعذر الوصول للجهاز الآخر، تأكد أنه ما زال متصلاً بالشبكة' };
+    return { ok: false, error: 'تعذر الوصول للجهاز الآخر خلال المهلة، تأكد أنه ما زال متصلاً بالشبكة ثم حاول مرة ثانية' };
+  } finally {
+    vnetConnecting = false;
   }
 });
 
@@ -2762,6 +2952,11 @@ ipcMain.handle('vnet:deleteSaved', (_e, { name }) => {
     c.vnet.enabled = false;
     c.vnet.name = '';
     c.vnet.secret = '';
+    if (c.enabled && /^https?:\/\//i.test(c.hostIp || '')) {
+      c.enabled = false; c.token = ''; c.hostIp = ''; c.hostName = ''; c.hostClientId = '';
+      stopClientSyncStream();
+      if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
+    }
   }
   writeConnectCfg(c);
   notifyShareUpdate();
@@ -2775,7 +2970,14 @@ ipcMain.handle('vnet:start', async (_e, { mode, name, secret, skipVerify }) => {
 ipcMain.handle('vnet:stop', async () => {
   stopVnet();
   const c = readConnectCfg();
-  if (c.vnet) { c.vnet.enabled = false; writeConnectCfg(c); }
+  if (c.vnet) c.vnet.enabled = false;
+  // الفصل من الشبكة يفصل أي اتصال قائم بلوحة جهاز عبر الشبكة ويرجعك للوحتك
+  if (c.enabled && /^https?:\/\//i.test(c.hostIp || '')) {
+    c.enabled = false; c.token = ''; c.hostIp = ''; c.hostName = ''; c.hostClientId = '';
+    stopClientSyncStream();
+    if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
+  }
+  writeConnectCfg(c);
   notifyShareUpdate();
   return { ok: true };
 });

@@ -111,5 +111,117 @@
     return [...m.values()];
   }
 
-  return { pad, dayKey, hm, toMin, parseDay, addDays, fmtMin, matchQuery, indexPunches, buildReport, summarize, monthly, isOffDay };
+  // ---------- دمج آمن للبيانات بين الأجهزة (Three-way merge) ----------
+  // يحسب فقط ما غيّره الجهاز مقارنة بآخر نسخة حمّلها (base)، ثم يطبّقه على أحدث نسخة عند الجهاز الرئيسي
+  // بدون ما يمسح أي بصمة أو طالب أو قالب بصمة انضاف بعد ما حمّل الجهاز التابع نسخته.
+  const isPlainObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const itemKey = (name, it) => {
+    if (Array.isArray(it)) return name === 'punches' ? String(it[0]) + '|' + Number(it[1]) : JSON.stringify(it);
+    if (isPlainObj(it)) {
+      if (it.id !== undefined && it.id !== null && it.id !== '') return 'i:' + String(it.id);
+      if (name === 'logs') return 'l:' + it.ts + '|' + (it.type || '') + '|' + (it.text || '');
+    }
+    return 'j:' + JSON.stringify(it);
+  };
+  function computeDbPatch(base, next, opts) {
+    opts = opts || {};
+    const skipSettings = new Set(opts.skipSettings || []);
+    const patch = { _patch: 2, arrays: {}, maps: {}, scalars: {} };
+    let changes = 0;
+    if (!isPlainObj(next)) return { patch, changes };
+    const b = isPlainObj(base) ? base : {};
+    for (const name of Object.keys(next)) {
+      if (name.charAt(0) === '_') continue;
+      const nv = next[name], bv = b[name];
+      if (Array.isArray(nv)) {
+        const bmap = new Map();
+        if (Array.isArray(bv)) for (const it of bv) bmap.set(itemKey(name, it), it);
+        const up = [], mod = [], seen = new Set();
+        for (const it of nv) {
+          const k = itemKey(name, it);
+          seen.add(k);
+          const prev = bmap.get(k);
+          if (prev === undefined) { up.push(it); continue; }
+          if (JSON.stringify(prev) === JSON.stringify(it)) continue;
+          if (isPlainObj(prev) && isPlainObj(it)) {
+            // تعديل على مستوى الحقول فقط حتى ما نمسح تحديثات الجهاز الرئيسي على نفس العنصر (مثل عدد البصمات)
+            const set = {}, unset = [];
+            for (const f of Object.keys(it)) if (!(f in prev) || JSON.stringify(prev[f]) !== JSON.stringify(it[f])) set[f] = it[f];
+            for (const f of Object.keys(prev)) if (!(f in it)) unset.push(f);
+            mod.push({ k, set, unset, full: it });
+          } else up.push(it);
+        }
+        const del = [];
+        for (const k of bmap.keys()) if (!seen.has(k)) del.push(k);
+        if (up.length || mod.length || del.length) { patch.arrays[name] = { up, mod, del }; changes += up.length + mod.length + del.length; }
+      } else if (isPlainObj(nv)) {
+        const bo = isPlainObj(bv) ? bv : {};
+        const up = {}, del = [];
+        for (const k of Object.keys(nv)) {
+          if (name === 'settings' && skipSettings.has(k)) continue;
+          if (!(k in bo) || JSON.stringify(bo[k]) !== JSON.stringify(nv[k])) { up[k] = nv[k]; changes++; }
+        }
+        for (const k of Object.keys(bo)) {
+          if (name === 'settings' && skipSettings.has(k)) continue;
+          if (!(k in nv)) { del.push(k); changes++; }
+        }
+        if (Object.keys(up).length || del.length) patch.maps[name] = { up, del };
+      } else if (JSON.stringify(nv) !== JSON.stringify(bv)) {
+        patch.scalars[name] = nv; changes++;
+      }
+    }
+    return { patch, changes };
+  }
+  function applyDbPatch(cur, patch, opts) {
+    opts = opts || {};
+    const protect = new Set(opts.protectSettings || []);
+    const db = isPlainObj(cur) ? cur : {};
+    if (!patch || !patch._patch) return db;
+    for (const [name, ch] of Object.entries(patch.arrays || {})) {
+      if (name.charAt(0) === '_') continue;
+      let arr = Array.isArray(db[name]) ? db[name] : [];
+      const del = new Set(ch.del || []);
+      if (del.size) arr = arr.filter(it => !del.has(itemKey(name, it)));
+      const idx = new Map();
+      arr.forEach((it, i) => idx.set(itemKey(name, it), i));
+      for (const it of (ch.up || [])) {
+        const k = itemKey(name, it);
+        if (idx.has(k)) arr[idx.get(k)] = it;
+        else { idx.set(k, arr.length); arr.push(it); }
+      }
+      for (const m of (ch.mod || [])) {
+        if (!m || !m.k) continue;
+        if (idx.has(m.k) && isPlainObj(arr[idx.get(m.k)])) {
+          const tgt = arr[idx.get(m.k)];
+          for (const f of (m.unset || [])) delete tgt[f];
+          Object.assign(tgt, m.set || {});
+        } else if (m.full !== undefined) { idx.set(m.k, arr.length); arr.push(m.full); }
+      }
+      if (name === 'logs') {
+        arr.sort((a, b2) => (Number(b2 && b2.ts) || 0) - (Number(a && a.ts) || 0));
+        if (arr.length > 250) arr.length = 250;
+      }
+      db[name] = arr;
+    }
+    for (const [name, ch] of Object.entries(patch.maps || {})) {
+      if (name.charAt(0) === '_') continue;
+      const obj = isPlainObj(db[name]) ? db[name] : {};
+      for (const k of (ch.del || [])) {
+        if (name === 'settings' && protect.has(k)) continue;
+        delete obj[k];
+      }
+      for (const [k, v] of Object.entries(ch.up || {})) {
+        if (name === 'settings' && protect.has(k)) continue;
+        obj[k] = v;
+      }
+      db[name] = obj;
+    }
+    for (const [name, v] of Object.entries(patch.scalars || {})) {
+      if (name.charAt(0) === '_') continue;
+      db[name] = v;
+    }
+    return db;
+  }
+
+  return { pad, dayKey, hm, toMin, parseDay, addDays, fmtMin, matchQuery, indexPunches, buildReport, summarize, monthly, isOffDay, computeDbPatch, applyDbPatch };
 });

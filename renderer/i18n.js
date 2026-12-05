@@ -518,7 +518,14 @@ const EXACT = {
   'اتصال بالمضيف الآن': 'Connect to Host Now',
   'بانتظار اتصال المضيف بنفس اسم الشبكة وكلمة السر...': 'Waiting for host with the same network name & password...',
   'الشبكة': 'Network',
-  'السيرفر المحلي (شبكة افتراضية / VPN)': 'Local Virtual Server (Virtual LAN / VPN)'
+  'السيرفر المحلي (شبكة افتراضية / VPN)': 'Local Virtual Server (Virtual LAN / VPN)',
+  'مشاركة الصلاحية والسيرفر المحلي': 'Share Permission & Local Virtual Server',
+  'السيرفر المحلي (الشبكة الافتراضية عبر الإنترنت)': 'Local Virtual Server (Internet Virtual LAN)',
+  'متصل بالسيرفر المحلي': 'Connected to Local Server',
+  'متاح للاتصال': 'Ready to Connect',
+  'جاري تجهيز النفق...': 'Preparing tunnel...',
+  'لم يبصم بعد': 'Not Punched Yet',
+  'عضو بالشبكة': 'Network Member'
 };
 
 const PATTERNS = [

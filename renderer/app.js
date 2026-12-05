@@ -1015,8 +1015,8 @@ PAGES.vnet = () => {
     <div class="card pad">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px">
         <div>
-          <b style="font-size:15.5px">حالة الشبكة الافتراضية (EasyTier)</b>
-          <div class="note" style="margin:2px 0 0">${st.running ? `الشبكة: <b>${esc(cfg.name)}</b> · عنوانك الافتراضي: <span dir="ltr">${esc(st.myIp || 'جاري التعيين...')}</span>` : 'يعمل بدون كرت شبكة وهمي وبدون إعدادات راوتر؛ يتم تحميل المحرك مرة واحدة تلقائياً عند أول تشغيل.'}</div>
+          <b style="font-size:15.5px">حالة الشبكة الافتراضية (سحابي مشفّر)</b>
+          <div class="note" style="margin:2px 0 0">${st.running ? `الشبكة: <b>${esc(cfg.name)}</b> · الحالة: <span dir="ltr">${esc(st.myIp || 'متصل')}</span>` : 'يعمل عبر HTTPS مشفّر (Cloudflare) على أي شبكة إنترنت أو جوال بدون راوتر ولا كرت شبكة وهمي؛ المتصل لا يحتاج تحميل أي ملف إضافي.'}</div>
         </div>
         ${statusHtml}
       </div>

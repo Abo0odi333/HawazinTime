@@ -33,6 +33,8 @@ contextBridge.exposeInMainWorld('api', {
   onShareVersionMismatch: cb => { ipcRenderer.removeAllListeners('share:versionMismatch'); ipcRenderer.on('share:versionMismatch', (_e, d) => cb(d)); },
   onShareHostOffline: cb => { ipcRenderer.removeAllListeners('share:hostOffline'); ipcRenderer.on('share:hostOffline', (_e, off) => cb(!!off)); },
   vnetStatus: () => ipcRenderer.invoke('vnet:status'),
+  vnetSetPanelEnabled: enabled => ipcRenderer.invoke('vnet:setPanelEnabled', { enabled }),
+  vnetDirectConnect: (url, hostname) => ipcRenderer.invoke('vnet:directConnect', { url, hostname }),
   vnetStart: opts => ipcRenderer.invoke('vnet:start', opts),
   vnetStop: () => ipcRenderer.invoke('vnet:stop'),
   vnetKick: opts => ipcRenderer.invoke('vnet:kick', opts),

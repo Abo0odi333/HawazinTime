@@ -178,6 +178,8 @@ test('Share/VNet regressions: no undefined references, reverse-connect guard pre
   assert.ok(/function reverseConnectBlock\(/.test(src), 'reverse connection guard exists');
   assert.ok(src.includes("p === '/share/rev'"), 'tunnel polling endpoint exists (Quick Tunnels do not support SSE)');
   assert.ok(src.includes('Logic.applyDbPatch(cur, patch'), 'host merges follower saves instead of overwriting');
+  assert.ok(src.includes("'x-db-delta': '1'") && src.includes('zlib.gzip('), 'remote reloads send only differences, compressed');
+  assert.ok(/function getShareStatusPayload\(\) \{\s*const db = readDbCached\(\)/.test(src), 'status polling does not re-parse the db file');
   assert.ok(/DEFAULT_TG\s*=\s*\{[^}]*token:\s*''/.test(src), 'no Telegram token in public code');
   const app = fs.readFileSync(path.join(root, 'renderer', 'app.js'), 'utf8');
   assert.ok(!app.includes('الوردية'), 'the word الوردية must not be used');

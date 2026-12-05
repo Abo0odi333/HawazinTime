@@ -1033,7 +1033,7 @@ PAGES.vnet = () => {
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         ${st.running
           ? `<button class="btn danger" data-act="vnetStop">إيقاف الشبكة</button>`
-          : `<button class="btn" data-act="vnetStart" ${st.downloading ? 'disabled' : ''}>${mode === 'host' ? 'إنشاء وتشغيل الشبكة' : 'الانضمام للشبكة'}</button>`}
+          : `<button class="btn" data-act="vnetStart" ${st.downloading || ui.vnetBusy ? 'disabled' : ''}>${ui.vnetBusy ? 'جاري التحقق والاتصال...' : (mode === 'host' ? 'إنشاء وتشغيل الشبكة' : 'الانضمام للشبكة')}</button>`}
       </div>
     </div>
     ${joinBanner}
@@ -2104,9 +2104,10 @@ const A = {
     const secret = (sEl ? sEl.value : ui.vnetDraftSec || '').trim();
     const mode = ui.vnetDraftMode || (ui.vnetSt && ui.vnetSt.cfg && ui.vnetSt.cfg.mode) || 'host';
     if (!name || !secret) return toast('أدخل اسم الشبكة وكلمة السر', 'err');
-    ui.vnetDraftName = name; ui.vnetDraftSec = secret;
-    toast('جاري تشغيل السيرفر المحلي...', 'ok');
+    ui.vnetDraftName = name; ui.vnetDraftSec = secret; ui.vnetBusy = true; render();
+    toast(mode === 'host' ? 'جاري إنشاء الشبكة...' : 'جاري التحقق من الشبكة وكلمة السر...', 'ok');
     const r = await window.api.vnetStart({ mode, name, secret });
+    ui.vnetBusy = false;
     ui.vnetSt = await window.api.vnetStatus();
     render();
     if (!r || !r.ok) return toast((r && r.error) || 'تعذر تشغيل الشبكة الافتراضية', 'err');

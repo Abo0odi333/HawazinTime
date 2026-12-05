@@ -451,6 +451,8 @@ const EXACT = {
   'تعديل أيام الإجازة': 'Edit Off Days',
   'وقت التحضير لا يزال مفتوحاً': 'Preparation Window Still Open',
   'لا يُحتسب الغياب في أيام الإجازة الأسبوعية أو الرسمية — تظهر هنا البصمات الفعلية فقط.': 'Absence is not counted on weekends or holidays — only actual punches are shown.',
+  'سوبر إدارة': 'Super Admin',
+  'صلاحية سوبر إدارة على أجهزة البصمة (قفل إعدادات الجهاز ببصمته)': 'Super Admin on fingerprint devices (locks device settings to their fingerprint)',
   'اتصال مباشر': 'Direct Connect',
   'طلب اتصال': 'Request Connect',
   'فصل والعودة للوضع المستقل': 'Disconnect & Return to Standalone',

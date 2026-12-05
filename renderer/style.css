@@ -455,7 +455,7 @@ html[data-mode="dark"] input[type="month"]::-webkit-calendar-picker-indicator{
 
 /* Quick Search anchored dropdown */
 .qs-drop{
-  display:none;position:absolute;top:calc(100% + 8px);inset-inline-start:0;
+  display:none;position:absolute;top:calc(100% + 8px);inset-inline-end:0;
   width:min(360px,88vw);max-height:360px;overflow:auto;padding:8px;
   background:var(--card);border:1px solid var(--line);border-radius:14px;
   box-shadow:0 16px 40px rgba(0,0,0,.26);z-index:10050;

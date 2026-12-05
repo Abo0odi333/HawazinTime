@@ -82,6 +82,11 @@
         const times = (idx.get(String(s.id)) || new Map()).get(d);
         if (offDay && (!times || !times.length)) continue;
         let r = evalDay(shift, times, d, now, db.settings.minGap, offDay || db.settings.absenceEnabled === false);
+        if (offDay && r.first) {
+          r.status = 'present';
+          r.lateMin = 0;
+          r.earlyMin = 0;
+        }
         if (s.alwaysPresent && !offDay) {
           const [ph, pm] = String(shift.prep || '05:00').split(':').map(Number);
           const pd = parseDay(d); pd.setHours(ph || 0, pm || 0, 0, 0);

@@ -525,7 +525,13 @@ const EXACT = {
   'متاح للاتصال': 'Ready to Connect',
   'جاري تجهيز النفق...': 'Preparing tunnel...',
   'لم يبصم بعد': 'Not Punched Yet',
-  'عضو بالشبكة': 'Network Member'
+  'عضو بالشبكة': 'Network Member',
+  'تفعيل السيرفر المحلي ومشاركة الصلاحية': 'Enable Local Server & Permission Sharing',
+  'الشبكة الافتراضية': 'Virtual Network',
+  'متصل بالشبكة': 'Connected to Network',
+  'متصل به الآن': 'Connected',
+  'اتصال': 'Connect',
+  'فصل والعودة للوحتي': 'Disconnect & Return to My Dashboard'
 };
 
 const PATTERNS = [

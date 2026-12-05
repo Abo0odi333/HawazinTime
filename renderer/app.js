@@ -356,7 +356,7 @@ const avHtml = (st, fallback, sm) => `<div class="av${sm ? ' sm' : ''}">${st && 
 async function pushUsersBg(users, silent) {
   if (!users || !users.length || !db.devices.length || !window.api.pushUsers) return;
   if (!silent) toast('جاري مزامنة الطلاب مع أجهزة البصمة...', 'ok');
-  const r = await window.api.pushUsers({ devices: db.devices.map(d => ({ ip: d.ip, port: d.port })), users: users.map(u => ({ id: u.id, name: u.name, card: u.card || 0 })) });
+  const r = await window.api.pushUsers({ devices: db.devices.map(d => ({ ip: d.ip, port: d.port })), users: users.map(u => ({ id: u.id, name: u.name, card: u.card || 0, isAdmin: !!u.isAdmin })) });
   if (r.okCount > 0) {
     addLog('sync', `تم رفع وتحديث ${users.length} طالب على ${r.okCount} جهاز بصمة`);
     save();
@@ -649,7 +649,7 @@ PAGES.students = () => {
   return head('الطلاب', `إجمالي الطلاب: ${db.students.length} (المطابق: ${total})`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="importStudentsModal">استيراد Excel</button><button class="btn ghost" data-act="admsPushToDevices">رفع الطلاب للأجهزة</button><button class="btn ghost" data-act="admsPullFromDevices">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
     admsTransferBanner() +
     `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sgr">${gradeOptions(gr)}</select><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select><select data-f="ssort">${sortOptions(sort, true, true)}</select><div id="bulkBar" style="display:contents">${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div></div>
-    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'وقت التحضير' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], shown.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td><div style="display:flex;align-items:center;gap:10px">${avHtml(s, s.name, true)}<span>${esc(s.name)}</span></div></td><td>${esc(deptMap.get(s.dept) || '-')}</td><td>${esc(shiftMap.get(s.shift) || defShiftName)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act-chg="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
+    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'وقت التحضير' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], shown.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td><div style="display:flex;align-items:center;gap:10px">${avHtml(s, s.name, true)}<span>${esc(s.name)}</span>${s.isAdmin ? '<span class="tag">سوبر إدارة</span>' : ''}</div></td><td>${esc(deptMap.get(s.dept) || '-')}</td><td>${esc(shiftMap.get(s.shift) || defShiftName)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act-chg="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
 };
 
 PAGES.departments = () => {
@@ -2304,14 +2304,14 @@ function studentForm(s) {
       <button type="button" class="btn sm danger" id="clearPhotoBtn" ${draftPhoto ? '' : 'hidden'}>إزالة الصورة</button>
     </div>
   </div></div>`;
-  modal(s ? 'تعديل الطالب' : 'إضافة طالب', photoBlock + fld('رقم الطالب (نفس رقمه في الجهاز)', 'id', s && s.id, s ? 'readonly' : '') + fld('الاسم', 'name', s && s.name) + `<div class="fld"><label>القسم</label><select name="dept">${deptOptions(s && s.dept)}</select></div><div class="fld"><label>وقت التحضير</label><select name="shift"><option value="">الافتراضي</option>${shifts}</select></div>`, v => {
+  modal(s ? 'تعديل الطالب' : 'إضافة طالب', photoBlock + fld('رقم الطالب (نفس رقمه في الجهاز)', 'id', s && s.id, s ? 'readonly' : '') + fld('الاسم', 'name', s && s.name) + `<div class="fld"><label>القسم</label><select name="dept">${deptOptions(s && s.dept)}</select></div><div class="fld"><label>وقت التحضير</label><select name="shift"><option value="">الافتراضي</option>${shifts}</select></div><div class="fld" style="margin-top:4px"><label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:600"><input type="checkbox" name="isAdmin" ${s && s.isAdmin ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--g)"><span>صلاحية سوبر إدارة على أجهزة البصمة (قفل إعدادات الجهاز ببصمته)</span></label></div>`, v => {
     const id = normDigits(v.id);
     if (!id || !v.name.trim()) { toast('أدخل الرقم والاسم', 'err'); return false; }
     if (!s && db.students.some(x => normDigits(x.id) === id)) { toast('رقم الطالب موجود مسبقاً', 'err'); return false; }
     const photoChanged = draftPhoto !== ((s && s.photo) || '');
     // نعدّل نسخة الطالب الموجودة حالياً في البيانات (لو انعادت البيانات أثناء فتح النافذة)
     const live = s ? db.students.find(x => String(x.id) === String(s.id)) : null;
-    const o = live || s || { id, onDevice: false }; Object.assign(o, { id, name: v.name.trim(), dept: v.dept, shift: v.shift, fromDevice: false, photo: draftPhoto || '' });
+    const o = live || s || { id, onDevice: false }; Object.assign(o, { id, name: v.name.trim(), dept: v.dept, shift: v.shift, isAdmin: !!v.isAdmin, fromDevice: false, photo: draftPhoto || '' });
     if (!live) db.students.push(o); save(); render();
     pushUsersBg([o], true);
     if (photoChanged && db.devices.length && window.api.pushUserPhoto) {
@@ -2715,11 +2715,13 @@ document.addEventListener('dragend', () => {
   try { ui.upd.current = await window.api.version(); } catch {}
   try { ui.autoLaunch = await window.api.getAutoLaunch(); } catch {}
   try { if (window.api.shareStatus) ui.shareSt = await window.api.shareStatus(); } catch {}
+  try { if (window.api.admsStatus) ui.admsSt = await window.api.admsStatus(); } catch {}
   if (window.api.onShareUpdate) window.api.onShareUpdate(st => { ui.shareSt = st; if (ui.page === 'share') render(); });
   if (window.api.onShareRevoked) window.api.onShareRevoked(async d => {
     ui.versionLock = null;
     ui.hostOffline = false;
     try { if (window.api.shareStatus) ui.shareSt = await window.api.shareStatus(); } catch {}
+  try { if (window.api.admsStatus) ui.admsSt = await window.api.admsStatus(); } catch {}
     toast((d && d.error) || 'تم إلغاء صلاحية الاتصال من الجهاز الرئيسي', 'err');
     if (!isConnectedClient()) {
       const localDb = await window.api.load();
@@ -2839,14 +2841,20 @@ document.addEventListener('dragend', () => {
       if (ui.admsTransfer.active && (!st.totalPending && !st.pullActive)) {
         ui.admsTransfer.active = false;
       }
-      if (ui.page === 'devices' || ui.page === 'adms' || ui.page === 'students') render();
+      if (ui.page === 'dashboard' || ui.page === 'devices' || ui.page === 'adms' || ui.page === 'students') render();
     });
   }
   if (window.api.admsStatus) {
     setInterval(() => {
-      if (ui.page === 'devices' || ui.page === 'adms') {
+      if (ui.page === 'dashboard' || ui.page === 'devices' || ui.page === 'adms') {
         window.api.admsStatus().then(st => {
-          if (JSON.stringify(ui.admsSt) !== JSON.stringify(st)) { ui.admsSt = st; render(); }
+          if (ui.page === 'dashboard') {
+            const devSig = x => JSON.stringify(((x && x.devices) || []).map(d => d.sn + '|' + d.state).sort());
+            if (devSig(ui.admsSt) !== devSig(st)) { ui.admsSt = st; render(); }
+            else ui.admsSt = st;
+          } else if (JSON.stringify(ui.admsSt) !== JSON.stringify(st)) {
+            ui.admsSt = st; render();
+          }
         }).catch(() => {});
       }
     }, 5000);

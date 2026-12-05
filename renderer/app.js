@@ -386,10 +386,11 @@ function donut(parts, size = 150, displayTotal) {
     if (p.v <= 0) return '';
     const len = p.v / sum * C;
     const pct = shownTotal ? Math.round((p.v / shownTotal) * 1000) / 10 : 0;
-    const s = `<circle class="d-seg" data-idx="${i}" data-lbl="${esc(p.l)}" data-val="${p.v}" data-col="${p.c}" data-tip="${esc(p.l)}: ${p.v} (${pct}%)" r="${r}" cx="70" cy="70" fill="none" stroke="${p.c}" stroke-width="22" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-off}" transform="rotate(-90 70 70)"/>`;
+    const goAttr = p.go ? ` data-go="${p.go}" style="cursor:pointer"` : '';
+    const s = `<circle class="d-seg" data-idx="${i}" data-lbl="${esc(p.l)}" data-val="${p.v}" data-col="${p.c}" data-tip="${esc(p.l)}: ${p.v} (${pct}%)"${goAttr} r="${r}" cx="70" cy="70" fill="none" stroke="${p.c}" stroke-width="22" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-off}" transform="rotate(-90 70 70)"/>`;
     off += len; return s;
   }).join('') : `<circle r="${r}" cx="70" cy="70" fill="none" stroke="#E7DFF0" stroke-width="22"/>`;
-  return `<div class="donut" data-total="${shownTotal}"><svg width="${size}" height="${size}" viewBox="0 0 140 140">${segs}<text class="d-num" x="70" y="72" text-anchor="middle" font-size="22" font-weight="700" fill="var(--ink)">${shownTotal}</text><text class="d-sub" x="70" y="89" text-anchor="middle" font-size="11" fill="var(--mut)">الإجمالي</text></svg><div class="leg">${parts.map((p, i) => { const pct = shownTotal ? Math.round((p.v / shownTotal) * 1000) / 10 : 0; return `<div class="leg-i" data-idx="${i}" data-lbl="${esc(p.l)}" data-val="${p.v}" data-col="${p.c}" data-tip="${esc(p.l)}: ${p.v} (${pct}%)"><i style="background:${p.c}"></i>${p.l}: <b>${p.v}</b></div>`; }).join('')}</div></div>`;
+  return `<div class="donut" data-total="${shownTotal}"><svg width="${size}" height="${size}" viewBox="0 0 140 140">${segs}<text class="d-num" x="70" y="72" text-anchor="middle" font-size="22" font-weight="700" fill="var(--ink)">${shownTotal}</text><text class="d-sub" x="70" y="89" text-anchor="middle" font-size="11" fill="var(--mut)">الإجمالي</text></svg><div class="leg">${parts.map((p, i) => { const pct = shownTotal ? Math.round((p.v / shownTotal) * 1000) / 10 : 0; const goAttr = p.go ? ` data-go="${p.go}" style="cursor:pointer"` : ''; return `<div class="leg-i" data-idx="${i}" data-lbl="${esc(p.l)}" data-val="${p.v}" data-col="${p.c}" data-tip="${esc(p.l)}: ${p.v} (${pct}%)"${goAttr}><i style="background:${p.c}"></i>${p.l}: <b>${p.v}</b></div>`; }).join('')}</div></div>`;
 }
 function head(title, sub, actions) { return `<div class="page-h"><div><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div><div class="bar" style="margin:0">${actions || ''}</div></div>`; }
 function deptOptions(sel, all) { return (all ? `<option value="">كل الأقسام</option>` : '') + db.departments.map(d => `<option value="${d.id}" ${d.id === sel ? 'selected' : ''}>${esc(d.name)}</option>`).join(''); }
@@ -425,19 +426,21 @@ PAGES.dashboard = () => {
   const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => { const s = db.students.find(x => String(x.id) === p[0]); const dv = db.devices.find(d => d.id === p[2]); return `<div class="fi">${avHtml(s, s ? s.name : p[0])}<div>${esc(s ? s.name : p[0])}<small>${p[0]} — جهاز ${esc(dv ? dv.name : '-')}</small></div><div class="t">${L.hm(p[1])}<small>${L.dayKey(p[1])}</small></div></div>`; }).join('');
   const lst = (st, title) => { const r = rows.filter(x => x.status === st).slice(0, 8); return `<div class="card pad"><h3>${title} <span class="tag">${rows.filter(x => x.status === st).length}</span></h3><div class="lst-body">${r.length ? r.map(x => { const stObj = db.students.find(s => String(s.id) === String(x.id)); return `<div class="fi">${avHtml(stObj, x.name)}<div>${esc(x.name)}<small>${x.id}</small></div><div class="t">${st === 'late' ? L.fmtMin(x.lateMin) : ''}</div></div>`; }).join('') : '<div class="empty">لا يوجد</div>'}</div><div class="note"><button class="link" data-go="${st === 'late' ? 'late' : 'absent'}">عرض التقرير الكامل</button></div></div>`; };
 
-  const absentCount = ab ? Math.max(0, db.students.length - sm.present - sm.late) : 0;
+  const absentCount = ab ? sm.absent : 0;
+  const kpiGo = pg => ui.editDash ? '' : ` data-go="${pg}"`;
+  const kpiCls = ui.editDash ? '' : ' clickable';
   const widgets = {
-    kpiTotal: () => `<div class="card stat"><div><b>${db.students.length}</b><span>إجمالي الطلاب</span></div></div>`,
-    kpiPresent: () => `<div class="card stat green"><div><b>${sm.present + sm.late}</b><span>حضروا اليوم</span></div></div>`,
-    kpiLate: () => `<div class="card stat amb"><div><b>${sm.late}</b><span>متأخرون</span></div></div>`,
-    kpiAbsent: () => ab ? `<div class="card stat red"><div><b>${absentCount}</b><span>غائبون</span></div></div>` : '',
+    kpiTotal: () => `<div class="card stat${kpiCls}"${kpiGo('students')}><div><b>${db.students.length}</b><span>إجمالي الطلاب</span></div></div>`,
+    kpiPresent: () => `<div class="card stat green${kpiCls}"${kpiGo('daily')}><div><b>${sm.present + sm.late}</b><span>حضروا اليوم</span></div></div>`,
+    kpiLate: () => `<div class="card stat amb${kpiCls}"${kpiGo('late')}><div><b>${sm.late}</b><span>متأخرون</span></div></div>`,
+    kpiAbsent: () => ab ? `<div class="card stat red${kpiCls}"${kpiGo('absent')}><div><b>${absentCount}</b><span>غائبون</span></div></div>` : '',
     feed: () => `<div class="card pad"><h3>آخر البصمات</h3><div class="feed">${feed || '<div class="empty">لا توجد بصمات بعد. اضغط «مزامنة الأجهزة».</div>'}</div></div>`,
-    devices: () => `<div class="card pad"><h3>حالة الأجهزة</h3>${donut([{ l: 'متصل', v: on, c: '#16A34A' }, { l: 'غير متصل', v: off, c: '#E5484D' }])}</div>`,
+    devices: () => `<div class="card pad"><h3>حالة الأجهزة</h3>${donut([{ l: 'متصل', v: on, c: '#16A34A', go: ui.editDash ? '' : 'devices' }, { l: 'غير متصل', v: off, c: '#E5484D', go: ui.editDash ? '' : 'devices' }])}</div>`,
     today: () => {
       const parts = [
-        { l: 'في الوقت', v: sm.present, c: '#16A34A' },
-        { l: 'متأخر', v: sm.late, c: '#F2A516' },
-        ...(ab ? [{ l: 'غائب', v: absentCount, c: '#E5484D' }] : [])
+        { l: 'في الوقت', v: sm.present, c: '#16A34A', go: ui.editDash ? '' : 'daily' },
+        { l: 'متأخر', v: sm.late, c: '#F2A516', go: ui.editDash ? '' : 'late' },
+        ...(ab ? [{ l: 'غائب', v: absentCount, c: '#E5484D', go: ui.editDash ? '' : 'absent' }] : [])
       ];
       return `<div class="card pad"><h3>حضور اليوم</h3>${donut(parts, 150, db.students.length)}</div>`;
     },
@@ -699,7 +702,7 @@ function reportPage(kind) {
   ui.rep = { kind, rows };
   const total = rows.length; const shown = rows.slice(0, ui.limit);
   const dailyNotice = isDailyOff
-    ? `<div class="card pad" style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-color:var(--g);background:var(--ghost)"><div><b>يوم إجازة (${DAYS[L.parseDay(from).getDay()]} ${from})</b><div class="note" style="margin:2px 0 0">لا يُحتسب الغياب في أيام الإجازة الأسبوعية أو الرسمية — تظهر هنا البصمات الفعلية وطلاب الحضور الدائم فقط.</div></div><button class="btn sm ghost" data-go="shifts">تعديل أيام الإجازة</button></div>`
+    ? `<div class="card pad" style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-color:var(--g);background:var(--ghost)"><div><b>يوم إجازة (${DAYS[L.parseDay(from).getDay()]} ${from})</b><div class="note" style="margin:2px 0 0">لا يُحتسب الغياب في أيام الإجازة الأسبوعية أو الرسمية — تظهر هنا البصمات الفعلية فقط.</div></div><button class="btn sm ghost" data-go="shifts">تعديل أيام الإجازة</button></div>`
     : (kind === 'daily' && sm.pending > 0 ? `<div class="card pad" style="margin-bottom:14px;border-color:var(--line)"><b>وقت التحضير لا يزال مفتوحاً</b><div class="note" style="margin:2px 0 0">يوجد <b>${sm.pending}</b> طالب بانتظار البصمة — يُحتسب الغياب تلقائياً بعد انتهاء وقت التأخير.</div></div>` : '');
   return head(titles[kind], kind === 'daily' ? from : `من ${from} إلى ${to}`, `<button class="btn ghost" data-act="expReport">تصدير Excel</button><button class="btn ghost" data-act="print">طباعة</button>`) +
     dailyNotice +
@@ -1457,7 +1460,6 @@ function renderOverlays() {
     const t = todayStr();
     const rows = L.buildReport(db, t, t, { includeOffDayPunches: true }); const sm = L.summarize(rows);
     const tot = db.students.length; const att = sm.present + sm.late;
-    const absentCount = ab ? Math.max(0, tot - sm.present - sm.late) : 0;
     const pct = tot ? Math.round((att / tot) * 1000) / 10 : 0;
     const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => {
       const s = db.students.find(x => String(x.id) === p[0]);
@@ -1477,7 +1479,7 @@ function renderOverlays() {
         <div class="live-kpi"><b>${tot}</b><span>إجمالي الطلاب</span></div>
         <div class="live-kpi green"><b>${att} <small style="font-size:20px;color:var(--ok)">(${pct}%)</small></b><span>حضروا اليوم</span></div>
         <div class="live-kpi amb"><b>${sm.late}</b><span>متأخرون</span></div>
-        ${ab ? `<div class="live-kpi red"><b>${absentCount}</b><span>غائبون</span></div>` : ''}
+        ${ab ? `<div class="live-kpi red"><b>${sm.absent}</b><span>غائبون</span></div>` : ''}
       </div>
       <div class="live-feed-card">
         <h3 style="margin:0 0 14px;color:var(--g);font-size:18px">آخر البصمات المباشرة — ${DAYS[new Date().getDay()]} ${t}</h3>

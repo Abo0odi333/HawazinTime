@@ -112,4 +112,75 @@ test('VNet AES-256-GCM offer encryption rejects wrong password', () => {
   assert.throws(() => dec(tok, 'Hawazin', 'WRONG'), 'wrong password must fail GCM auth tag');
 });
 
+test('Multi-PC sync: follower save never deletes host punches/students/fingerprints added after it loaded', () => {
+  const clone = o => JSON.parse(JSON.stringify(o));
+  const PROTECTED = ['license', 'sharedClients', 'theme', 'lang', 'dashLayout', 'homeSide', 'appLock', 'timeFormat'];
+  const host = {
+    v: 1,
+    settings: { weekend: [5, 6], minGap: 20, license: { expiresAt: 9e12 }, sharedClients: [{ clientId: 'c1', token: 't' }], theme: { mode: 'dark' } },
+    students: [{ id: '1', name: 'أحمد', dept: 'd1' }, { id: '2', name: 'خالد', dept: 'd1', fpCount: 1 }, { id: '9', name: 'محذوف', dept: 'd1' }],
+    punches: [['1', 1000, 'dev1'], ['2', 2000, 'dev1']],
+    fpTemplates: { '2|0': { id: '2', fid: '0', tmp: 'AAA' } },
+    devices: [{ id: 'dv1', sn: 'SN1', name: '201' }],
+    logs: [{ ts: 10, type: 'sys', text: 'a' }]
+  };
+  // الجهاز التابع حمّل نسخة (base) وعدّل عليها
+  const base = clone(host);
+  const follower = clone(base);
+  follower.students[0].name = 'أحمد علي';                 // تعديل اسم
+  follower.students = follower.students.filter(s => s.id !== '9'); // حذف طالب مقصود
+  follower.students.push({ id: '3', name: 'سالم', dept: 'd1' });  // إضافة طالب
+  follower.settings.minGap = 30;
+  follower.settings.theme = { mode: 'light' };            // إعداد محلي — ما ينتقل
+  follower.settings.sharedClients = [];                    // محاولة مسح المتصلين — محمي
+  follower.logs.unshift({ ts: 20, type: 'edit', text: 'b' });
+
+  // في نفس الوقت الجهاز الرئيسي استلم بصمات وقوالب جديدة من ADMS
+  host.punches.push(['1', 3000, 'dev1'], ['5', 4000, 'dev1']);
+  host.students.push({ id: '5', name: 'طالب 5', dept: 'd1', fromDevice: true });
+  host.students[1].fpCount = 2;
+  host.fpTemplates['2|1'] = { id: '2', fid: '1', tmp: 'BBB' };
+  host.devices.push({ id: 'dv2', sn: 'SN2', name: '202' });
+
+  const { patch, changes } = Logic.computeDbPatch(base, follower, { skipSettings: PROTECTED });
+  assert.ok(changes > 0);
+  const merged = Logic.applyDbPatch(clone(host), JSON.parse(JSON.stringify(patch)), { protectSettings: PROTECTED });
+
+  const pk = new Set(merged.punches.map(p => p[0] + '|' + p[1]));
+  ['1|1000', '2|2000', '1|3000', '5|4000'].forEach(k => assert.ok(pk.has(k), 'punch kept ' + k));
+  const ids = merged.students.map(s => s.id).sort();
+  assert.deepStrictEqual(ids, ['1', '2', '3', '5']);
+  assert.strictEqual(merged.students.find(s => s.id === '1').name, 'أحمد علي');
+  assert.strictEqual(merged.students.find(s => s.id === '2').fpCount, 2, 'host field update kept');
+  assert.ok(merged.fpTemplates['2|0'] && merged.fpTemplates['2|1'], 'fingerprint templates kept');
+  assert.strictEqual(merged.devices.length, 2);
+  assert.strictEqual(merged.settings.minGap, 30);
+  assert.strictEqual(merged.settings.theme.mode, 'dark', 'local-only setting not synced');
+  assert.strictEqual(merged.settings.sharedClients.length, 1, 'host-only setting protected');
+  assert.strictEqual(merged.settings.license.expiresAt, 9e12);
+  assert.deepStrictEqual(merged.logs.map(l => l.ts), [20, 10]);
+
+  // نسخة كاملة بدون base (أو قديمة) تُدمج بدون أي حذف
+  const stale = clone(base); stale.students = []; stale.punches = [];
+  const union = Logic.applyDbPatch(clone(host), Logic.computeDbPatch(null, stale, { skipSettings: PROTECTED }).patch, { protectSettings: PROTECTED });
+  assert.strictEqual(union.students.length, host.students.length, 'stale/empty copy cannot wipe host');
+  assert.strictEqual(union.punches.length, host.punches.length);
+
+  // لا تغييرات = لا شيء يُرسل
+  assert.strictEqual(Logic.computeDbPatch(base, clone(base)).changes, 0);
+});
+
+test('Share/VNet regressions: no undefined references, reverse-connect guard present', () => {
+  const src = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+  for (const name of ['VNET_PROXY_PORT', 'listVnetPeersForApi', 'vnetState.hostPeers']) {
+    assert.ok(!src.includes(name), `${name} must not be referenced (undefined)`);
+  }
+  assert.ok(/function reverseConnectBlock\(/.test(src), 'reverse connection guard exists');
+  assert.ok(src.includes("p === '/share/rev'"), 'tunnel polling endpoint exists (Quick Tunnels do not support SSE)');
+  assert.ok(src.includes('Logic.applyDbPatch(cur, patch'), 'host merges follower saves instead of overwriting');
+  assert.ok(/DEFAULT_TG\s*=\s*\{[^}]*token:\s*''/.test(src), 'no Telegram token in public code');
+  const app = fs.readFileSync(path.join(root, 'renderer', 'app.js'), 'utf8');
+  assert.ok(!app.includes('الوردية'), 'the word الوردية must not be used');
+});
+
 console.log(`\nAll ${passed} tests passed.`);

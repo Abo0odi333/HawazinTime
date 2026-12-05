@@ -284,7 +284,42 @@ function seed() {
   };
 }
 function indexKeys() { keys = new Set(db.punches.map(p => p[0] + '|' + p[1])); }
-function save() { clearTimeout(saveT); saveT = setTimeout(() => window.api.save(db), 700); }
+let savePromise = null;
+function runSave() {
+  saveT = null;
+  const p = Promise.resolve(window.api.save(db)).then(ok => {
+    if (ok === false && isConnectedClient()) toast('تعذر حفظ التعديل على الجهاز المتصل به — تأكد من الاتصال وحاول مرة ثانية', 'err');
+    return ok;
+  }).catch(() => false);
+  savePromise = p;
+  p.finally(() => { if (savePromise === p) savePromise = null; });
+  return p;
+}
+function save() { clearTimeout(saveT); saveT = setTimeout(runSave, 700); }
+// حفظ أي تعديل معلّق فوراً (قبل إعادة تحميل البيانات حتى ما يضيع)
+async function flushSave() {
+  if (saveT) { clearTimeout(saveT); await runSave(); }
+  else if (savePromise) { try { await savePromise; } catch {} }
+}
+// إعادة تحميل البيانات بأمان: ما نستبدل البيانات والنافذة المنبثقة مفتوحة (تعديل طالب مثلاً) أو فيه حفظ معلّق،
+// لأن الاستبدال وقتها يخلّي التعديل يروح على نسخة قديمة فيضيع من التطبيق رغم وصوله لجهاز البصمة
+let reloadQueued = false, reloadBusy = false;
+async function reloadDbSafely() {
+  const m = $('#modal');
+  if ((m && !m.hidden) || reloadBusy) { reloadQueued = true; return; }
+  reloadBusy = true; reloadQueued = false;
+  try {
+    await flushSave();
+    const fresh = await window.api.load();
+    const m2 = $('#modal');
+    if ((m2 && !m2.hidden) || saveT) { reloadQueued = true; return; }
+    if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) { db = fresh; applyLocalUiPrefsToDb(); indexKeys(); render(); }
+  } catch {} finally {
+    reloadBusy = false;
+    const m3 = $('#modal');
+    if (reloadQueued && !(m3 && !m3.hidden)) setTimeout(reloadDbSafely, 50);
+  }
+}
 function addLog(type, text) {
   if (!db) return;
   if (!Array.isArray(db.logs)) db.logs = [];
@@ -366,7 +401,7 @@ function modal(title, body, onSave, saveLabel) {
   if (onSave) $('#mSave').onclick = () => { const v = {}; w.querySelectorAll('[name]').forEach(e => v[e.name] = e.type === 'checkbox' ? e.checked : e.value); if (onSave(v) !== false) closeModal(); };
   const first = w.querySelector('input,select'); if (first) first.focus();
 }
-function closeModal() { const w = $('#modal'); w.hidden = true; w.innerHTML = ''; }
+function closeModal() { const w = $('#modal'); w.hidden = true; w.innerHTML = ''; if (reloadQueued) setTimeout(reloadDbSafely, 0); }
 const fld = (label, name, val, attrs) => `<div class="fld"><label>${label}</label><input name="${name}" value="${esc(val ?? '')}" ${attrs || ''}></div>`;
 function xlsx(name, sheets) {
   window.api.saveXlsx(name, sheets).then(p => p && toast('تم حفظ ملف Excel: ' + p, 'ok')).catch(e => toast('تعذر حفظ الملف: ' + e.message, 'err'));
@@ -2266,11 +2301,14 @@ function studentForm(s) {
     if (!id || !v.name.trim()) { toast('أدخل الرقم والاسم', 'err'); return false; }
     if (!s && db.students.some(x => normDigits(x.id) === id)) { toast('رقم الطالب موجود مسبقاً', 'err'); return false; }
     const photoChanged = draftPhoto !== ((s && s.photo) || '');
-    const o = s || { id, onDevice: false }; Object.assign(o, { id, name: v.name.trim(), dept: v.dept, shift: v.shift, fromDevice: false, photo: draftPhoto || '' });
-    if (!s) db.students.push(o); save(); render();
+    // نعدّل نسخة الطالب الموجودة حالياً في البيانات (لو انعادت البيانات أثناء فتح النافذة)
+    const live = s ? db.students.find(x => String(x.id) === String(s.id)) : null;
+    const o = live || s || { id, onDevice: false }; Object.assign(o, { id, name: v.name.trim(), dept: v.dept, shift: v.shift, fromDevice: false, photo: draftPhoto || '' });
+    if (!live) db.students.push(o); save(); render();
     pushUsersBg([o], true);
-    if (photoChanged && draftPhoto && db.devices.length && window.api.pushUserPhoto) {
-      window.api.pushUserPhoto({ devices: db.devices.map(d => ({ ip: d.ip, port: d.port })), userId: id, dataUrl: draftPhoto }).catch(() => {});
+    if (photoChanged && db.devices.length && window.api.pushUserPhoto) {
+      // صورة جديدة تنرفع، وحذف الصورة ينحذف من أجهزة البصمة كمان (عن طريق الجهاز المضيف لو أنت متصل بلوحة جهاز آخر)
+      window.api.pushUserPhoto({ devices: db.devices.map(d => ({ ip: d.ip, port: d.port })), userId: id, dataUrl: draftPhoto || '' }).catch(() => {});
     }
   });
   const pickBtn = $('#pickPhotoBtn'), clrBtn = $('#clearPhotoBtn'), prev = $('#stPhotoPrev');
@@ -2754,7 +2792,7 @@ document.addEventListener('dragend', () => {
     if (ui.page === 'share') render();
   });
   if (window.api.onUpdateProgress) window.api.onUpdateProgress(d => { ui.upd.pct = d.pct || 0; if (ui.versionLock) renderOverlays(); else if (ui.page === 'updates') render(); });
-  if (window.api.onDbReload) window.api.onDbReload(async () => { const fresh = await window.api.load(); if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) { db = fresh; applyLocalUiPrefsToDb(); indexKeys(); render(); } });
+  if (window.api.onDbReload) window.api.onDbReload(() => reloadDbSafely());
   if (window.api.onNavigate) window.api.onNavigate(page => { if (page && PAGES[page]) go(page); });
   if (window.api.onRtPunch) window.api.onRtPunch(({ deviceId, userId, timeMs }) => {
     if (!db) return;

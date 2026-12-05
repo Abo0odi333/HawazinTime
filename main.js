@@ -1781,7 +1781,18 @@ function getShareStatusPayload() {
   const clients = (db && db.settings && Array.isArray(db.settings.sharedClients)) ? db.settings.sharedClients : [];
   const auth = getShareAuthCfg(db);
   const peers = [];
+  if (vnetState.running && c.vnet && c.vnet.mode === 'join' && vnetState.hostReachable) {
+    peers.push({
+      hostId: 'vnet-host',
+      hostName: `${vnetState.hostName || 'المضيف'} (السيرفر المحلي)`,
+      ip: '127.0.0.1',
+      port: VNET_PROXY_PORT,
+      isVnet: true,
+      lastSeen: now
+    });
+  }
   for (const [hid, p] of shareState.peers.entries()) {
+    if (String(hid).startsWith('vnet-')) continue;
     if (now - p.lastSeen > 15000) { shareState.peers.delete(hid); continue; }
     if (hid === shareState.hostId) continue;
     peers.push(p);
@@ -1797,7 +1808,16 @@ function getShareStatusPayload() {
     auth,
     peers,
     requests,
-    clients: clients.map(x => ({ clientId: x.clientId, clientName: x.clientName, ip: x.ip, approvedAt: x.approvedAt }))
+    clients: clients.map(x => ({ clientId: x.clientId, clientName: x.clientName, ip: x.ip, approvedAt: x.approvedAt })),
+    vnet: {
+      running: vnetState.running,
+      mode: (c.vnet && c.vnet.mode) || '',
+      name: (c.vnet && c.vnet.name) || '',
+      hostReachable: vnetState.hostReachable,
+      hostName: vnetState.hostName,
+      proxyPort: VNET_PROXY_PORT,
+      peers: vnetState.peers
+    }
   };
 }
 

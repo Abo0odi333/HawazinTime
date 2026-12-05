@@ -345,16 +345,16 @@ function table(cols, rows, empty) {
   if (!rows.length) return `<div class="empty">${empty || 'لا توجد بيانات'}</div>`;
   return `<div class="tw"><table><thead><tr>${cols.map(c => `<th class="${c.n ? 'num' : ''}">${c.h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 }
-function donut(parts, size = 150) {
-  const total = parts.reduce((a, p) => a + p.v, 0), r = 56, C = 2 * Math.PI * r; let off = 0;
-  const segs = total ? parts.map((p, i) => {
+function donut(parts, size = 150, displayTotal) {
+  const sum = parts.reduce((a, p) => a + p.v, 0), shownTotal = displayTotal !== undefined ? displayTotal : sum, r = 56, C = 2 * Math.PI * r; let off = 0;
+  const segs = sum ? parts.map((p, i) => {
     if (p.v <= 0) return '';
-    const len = p.v / total * C;
-    const pct = Math.round((p.v / total) * 1000) / 10;
+    const len = p.v / sum * C;
+    const pct = shownTotal ? Math.round((p.v / shownTotal) * 1000) / 10 : 0;
     const s = `<circle class="d-seg" data-idx="${i}" data-lbl="${esc(p.l)}" data-val="${p.v}" data-col="${p.c}" data-tip="${esc(p.l)}: ${p.v} (${pct}%)" r="${r}" cx="70" cy="70" fill="none" stroke="${p.c}" stroke-width="22" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-off}" transform="rotate(-90 70 70)"/>`;
     off += len; return s;
   }).join('') : `<circle r="${r}" cx="70" cy="70" fill="none" stroke="#E7DFF0" stroke-width="22"/>`;
-  return `<div class="donut" data-total="${total}"><svg width="${size}" height="${size}" viewBox="0 0 140 140">${segs}<text class="d-num" x="70" y="72" text-anchor="middle" font-size="22" font-weight="700" fill="var(--ink)">${total}</text><text class="d-sub" x="70" y="89" text-anchor="middle" font-size="11" fill="var(--mut)">الإجمالي</text></svg><div class="leg">${parts.map((p, i) => { const pct = total ? Math.round((p.v / total) * 1000) / 10 : 0; return `<div class="leg-i" data-idx="${i}" data-lbl="${esc(p.l)}" data-val="${p.v}" data-col="${p.c}" data-tip="${esc(p.l)}: ${p.v} (${pct}%)"><i style="background:${p.c}"></i>${p.l}: <b>${p.v}</b></div>`; }).join('')}</div></div>`;
+  return `<div class="donut" data-total="${shownTotal}"><svg width="${size}" height="${size}" viewBox="0 0 140 140">${segs}<text class="d-num" x="70" y="72" text-anchor="middle" font-size="22" font-weight="700" fill="var(--ink)">${shownTotal}</text><text class="d-sub" x="70" y="89" text-anchor="middle" font-size="11" fill="var(--mut)">الإجمالي</text></svg><div class="leg">${parts.map((p, i) => { const pct = shownTotal ? Math.round((p.v / shownTotal) * 1000) / 10 : 0; return `<div class="leg-i" data-idx="${i}" data-lbl="${esc(p.l)}" data-val="${p.v}" data-col="${p.c}" data-tip="${esc(p.l)}: ${p.v} (${pct}%)"><i style="background:${p.c}"></i>${p.l}: <b>${p.v}</b></div>`; }).join('')}</div></div>`;
 }
 function head(title, sub, actions) { return `<div class="page-h"><div><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div><div class="bar" style="margin:0">${actions || ''}</div></div>`; }
 function deptOptions(sel, all) { return (all ? `<option value="">كل الأقسام</option>` : '') + db.departments.map(d => `<option value="${d.id}" ${d.id === sel ? 'selected' : ''}>${esc(d.name)}</option>`).join(''); }
@@ -378,7 +378,7 @@ const PAGES = {};
 PAGES.dashboard = () => {
   const ab = db.settings.absenceEnabled !== false;
   const t = todayStr();
-  const rows = L.buildReport(db, t, t, {}); const sm = L.summarize(rows);
+  const rows = L.buildReport(db, t, t, { includeOffDayPunches: true }); const sm = L.summarize(rows);
   const on = db.devices.filter(d => d.status === 'online').length, off = db.devices.length - on;
   const dept = db.departments.map(d => { const r = rows.filter(x => x.dept === d.name); const cnt = r.filter(x => x.status === 'present' || x.status === 'late').length; const p = r.length ? Math.round((cnt / r.length) * 1000) / 10 : 0; return { n: d.name, p, cnt, tot: r.length }; });
   const mx = Math.max(1, ...dept.map(d => d.p));
@@ -392,7 +392,7 @@ PAGES.dashboard = () => {
     kpiAbsent: () => ab ? `<div class="card stat red"><div><b>${sm.absent}</b><span>غائبون</span></div></div>` : '',
     feed: () => `<div class="card pad"><h3>آخر البصمات</h3><div class="feed">${feed || '<div class="empty">لا توجد بصمات بعد. اضغط «مزامنة الأجهزة».</div>'}</div></div>`,
     devices: () => `<div class="card pad"><h3>حالة الأجهزة</h3>${donut([{ l: 'متصل', v: on, c: '#16A34A' }, { l: 'غير متصل', v: off, c: '#E5484D' }])}</div>`,
-    today: () => `<div class="card pad"><h3>حضور اليوم</h3>${donut([{ l: 'في الوقت', v: sm.present, c: '#16A34A' }, { l: 'متأخر', v: sm.late, c: '#F2A516' }, ...(ab ? [{ l: 'غائب', v: sm.absent, c: '#E5484D' }] : [])])}</div>`,
+    today: () => `<div class="card pad"><h3>حضور اليوم</h3>${donut([{ l: 'في الوقت', v: sm.present, c: '#16A34A' }, { l: 'متأخر', v: sm.late, c: '#F2A516' }, ...(ab ? [{ l: 'غائب', v: sm.absent, c: '#E5484D' }] : [])], 150, db.students.length)}</div>`,
     dept: () => `<div class="card pad"><h3>نسبة الحضور حسب القسم</h3><div class="bars-wrap"><div class="bars">${dept.map(d => `<div class="bar-i" data-col="#16A34A" data-tip="${esc(d.n)} — نسبة الحضور: ${d.p}% (${d.cnt} من ${d.tot})" style="height:${Math.max(4, d.p / mx * 100)}%"><span>${d.p}%</span></div>`).join('')}</div><div class="bl">${dept.map(d => `<span>${esc(d.n)}</span>`).join('')}</div></div></div>`,
     lateList: () => lst('late', 'المتأخرون اليوم'),
     absentList: () => ab ? lst('absent', 'الغائبون اليوم') : ''
@@ -1494,7 +1494,7 @@ function renderOverlays() {
   if (ui.liveMode && !ui.locked) {
     const ab = db.settings.absenceEnabled !== false;
     const t = todayStr();
-    const rows = L.buildReport(db, t, t, {}); const sm = L.summarize(rows);
+    const rows = L.buildReport(db, t, t, { includeOffDayPunches: true }); const sm = L.summarize(rows);
     const tot = db.students.length; const att = sm.present + sm.late;
     const pct = tot ? Math.round((att / tot) * 1000) / 10 : 0;
     const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => {

@@ -468,3 +468,7 @@ html[data-mode="dark"] input[type="month"]::-webkit-calendar-picker-indicator{
 }
 .qs-item:hover,.qs-item.on{background:var(--ghost);color:var(--g);font-weight:600}
 .qs-cat{font-size:11.5px;color:var(--mut);background:var(--ghost);padding:2px 8px;border-radius:999px}
+
+/* Clickable Dashboard KPI cards */
+.card.stat.clickable{cursor:pointer;transition:transform .14s ease,border-color .14s ease,box-shadow .14s ease}
+.card.stat.clickable:hover{transform:translateY(-2px);border-color:var(--g);box-shadow:0 6px 16px rgba(var(--g-rgb),.12)}

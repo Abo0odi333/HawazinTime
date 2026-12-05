@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('api', {
   vnetSetPanelEnabled: enabled => ipcRenderer.invoke('vnet:setPanelEnabled', { enabled }),
   vnetDirectConnect: (url, hostname) => ipcRenderer.invoke('vnet:directConnect', { url, hostname }),
   vnetStart: opts => ipcRenderer.invoke('vnet:start', opts),
+  vnetDeleteSaved: name => ipcRenderer.invoke('vnet:deleteSaved', { name }),
   vnetStop: () => ipcRenderer.invoke('vnet:stop'),
   vnetKick: opts => ipcRenderer.invoke('vnet:kick', opts),
   vnetUnkick: opts => ipcRenderer.invoke('vnet:unkick', opts),

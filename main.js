@@ -152,11 +152,12 @@ function readConnectCfg() {
     const c = JSON.parse(fs.readFileSync(connectFile, 'utf8'));
     if (!c.clientId) { c.clientId = crypto.randomBytes(8).toString('hex'); writeConnectCfg(c); }
     if (!Array.isArray(c.savedHosts)) c.savedHosts = [];
-    if (!c.vnet || typeof c.vnet !== 'object') c.vnet = { enabled: false, mode: 'host', name: '', secret: '', kicked: [] };
+    if (!c.vnet || typeof c.vnet !== 'object') c.vnet = { enabled: false, panelOn: false, mode: 'host', name: '', secret: '', kicked: [], savedNetworks: [] };
     if (!Array.isArray(c.vnet.kicked)) c.vnet.kicked = [];
+    if (!Array.isArray(c.vnet.savedNetworks)) c.vnet.savedNetworks = [];
     return c;
   } catch {
-    const c = { enabled: false, hostIp: '', hostPort: SHARE_HTTP_PORT, hostName: '', token: '', clientId: crypto.randomBytes(8).toString('hex'), savedHosts: [], vnet: { enabled: false, mode: 'host', name: '', secret: '', kicked: [] } };
+    const c = { enabled: false, hostIp: '', hostPort: SHARE_HTTP_PORT, hostName: '', token: '', clientId: crypto.randomBytes(8).toString('hex'), savedHosts: [], vnet: { enabled: false, panelOn: false, mode: 'host', name: '', secret: '', kicked: [], savedNetworks: [] } };
     writeConnectCfg(c);
     return c;
   }
@@ -2354,6 +2355,10 @@ const vnetState = {
 };
 
 const normIp = ip => String(ip || '').split('/')[0].trim();
+const vnetVirtualIp = cid => {
+  const h = crypto.createHash('sha256').update('ht-vip:' + String(cid || os.hostname())).digest();
+  return `10.88.${(h[0] % 250) + 1}.${(h[1] % 250) + 2}`;
+};
 const vnetTopic = name => 'htv2-' + crypto.createHash('sha256').update('ht-topic:' + String(name || '').trim().toLowerCase()).digest('hex').slice(0, 24);
 const vnetKey = (name, secret) => crypto.createHash('sha256').update(`ht-key:${String(name || '').trim().toLowerCase()}:${String(secret || '').trim()}`).digest();
 const vnetSecretHash = (name, secret) => crypto.createHash('sha256').update(`${String(name || '').trim().toLowerCase()}:${String(secret || '').trim()}`).digest('hex');
@@ -2471,7 +2476,7 @@ async function publishSelfPresence(cfg) {
     type: 'node',
     clientId: c.clientId,
     hostname: os.hostname(),
-    ip: getLocalIps()[0] || '127.0.0.1',
+    ip: vnetVirtualIp(c.clientId),
     url: vnetState.tunnelUrl || '',
     role: cfg.mode === 'host' ? 'host' : 'join',
     kicked: cfg.mode === 'host' ? (cfg.kicked || []) : undefined,
@@ -2568,13 +2573,12 @@ async function pollVnetHealth() {
   try {
     const mesh = await fetchVnetMesh(c.vnet);
     if (mesh.ok) {
-      // Check if we got kicked by the network creator
+      const myHost = os.hostname().toLowerCase();
+      const myVip = vnetVirtualIp(c.clientId);
       if (c.vnet.mode !== 'host') {
-        const myHost = os.hostname().toLowerCase();
-        const myIp = getLocalIps()[0] || '';
         const amKicked = (mesh.kickedList || []).some(k =>
           (k.hostname && String(k.hostname).toLowerCase() === myHost) ||
-          (k.ip && myIp && normIp(k.ip) === normIp(myIp))
+          (k.ip && normIp(k.ip) === normIp(myVip))
         );
         if (amKicked) {
           stopVnet();
@@ -2586,6 +2590,16 @@ async function pollVnetHealth() {
           return;
         }
       }
+      // Measure real live ping (ms) for every peer with a tunnel URL
+      await Promise.all(mesh.peers.map(async p => {
+        if (p.isSelf) { p.latMs = '0 ms'; return; }
+        if (!p.url) { p.latMs = '...'; return; }
+        const t0 = Date.now();
+        try {
+          const r = await fetchT(`${p.url}/share/info`, {}, 4000);
+          p.latMs = r.ok ? `${Date.now() - t0} ms` : '-';
+        } catch { p.latMs = '-'; }
+      }));
       vnetState.peers = mesh.peers;
       const hostNode = mesh.peers.find(p => p.isHost && p.url);
       vnetState.hostReachable = Boolean(hostNode);
@@ -2604,48 +2618,57 @@ async function startVnet(overrideCfg, isAutoStart = false) {
   stopVnet();
   vnetState.error = '';
 
-  if (cfg.mode === 'join' && !isAutoStart) {
-    // Verify network name & password BEFORE joining!
+  if (cfg.mode === 'join' && !isAutoStart && !cfg.skipVerify) {
+    // Verify network name & password when joining a new network (unless re-joining a saved network)
     const chk = await fetchVnetMesh(cfg);
-    if (!chk.ok) {
+    if (!chk.ok && chk.badSecret) {
       vnetState.error = chk.error;
       return { ok: false, error: chk.error };
     }
-    const myHost = os.hostname().toLowerCase();
-    const myIp = getLocalIps()[0] || '';
-    const amKicked = (chk.kickedList || []).some(k =>
-      (k.hostname && String(k.hostname).toLowerCase() === myHost) ||
-      (k.ip && myIp && normIp(k.ip) === normIp(myIp))
-    );
-    if (amKicked) {
-      vnetState.error = 'تم طردك من هذه الشبكة من قِبل مدير الشبكة';
-      return { ok: false, error: vnetState.error };
+    if (chk.ok) {
+      const myHost = os.hostname().toLowerCase();
+      const myVip = vnetVirtualIp(c.clientId);
+      const amKicked = (chk.kickedList || []).some(k =>
+        (k.hostname && String(k.hostname).toLowerCase() === myHost) ||
+        (k.ip && normIp(k.ip) === normIp(myVip))
+      );
+      if (amKicked) {
+        vnetState.error = 'تم طردك من هذه الشبكة من قِبل مدير الشبكة';
+        return { ok: false, error: vnetState.error };
+      }
+      vnetState.peers = chk.peers;
     }
-    vnetState.peers = chk.peers;
   }
 
   try {
-    // Host starts tunnel synchronously; joined member starts tunnel in background so join is instant AND creator can connect to joined member too!
-    if (cfg.mode === 'host') {
-      const url = await spawnCloudflaredTunnel();
-      if (!url) return { ok: false, error: vnetState.error || 'تعذر إنشاء النفق السحابي' };
-    }
     vnetState.running = true;
-    vnetState.myIp = getLocalIps()[0] || '127.0.0.1';
+    vnetState.myIp = vnetVirtualIp(c.clientId);
     cfg.enabled = true;
+    cfg.panelOn = true;
+    const saved = Array.isArray(c.vnet.savedNetworks) ? c.vnet.savedNetworks.slice() : [];
+    const exIdx = saved.findIndex(n => String(n.name || '').toLowerCase() === cfg.name.toLowerCase());
+    const netRec = {
+      name: cfg.name,
+      secret: cfg.secret,
+      isCreator: exIdx >= 0 ? Boolean(saved[exIdx].isCreator || cfg.mode === 'host') : (cfg.mode === 'host'),
+      updatedAt: Date.now()
+    };
+    if (exIdx >= 0) saved[exIdx] = netRec; else saved.unshift(netRec);
+    cfg.savedNetworks = saved;
+    cfg.mode = netRec.isCreator ? 'host' : 'join';
+    delete cfg.skipVerify;
     c.vnet = cfg;
     writeConnectCfg(c);
     await publishSelfPresence(cfg);
-    if (cfg.mode === 'join') {
-      spawnCloudflaredTunnel().then(u => {
-        if (u && vnetState.running) publishSelfPresence(readConnectCfg().vnet || cfg).catch(() => {});
-      }).catch(() => {});
-    }
+    // Start Cloudflare tunnel in background for BOTH creator and joined members so anyone can connect to anyone without blocking!
+    spawnCloudflaredTunnel().then(u => {
+      if (u && vnetState.running) publishSelfPresence(readConnectCfg().vnet || cfg).catch(() => {});
+    }).catch(() => {});
     vnetState.pubT = setInterval(() => {
       if (vnetState.running) publishSelfPresence(readConnectCfg().vnet || cfg).catch(() => {});
     }, 60000);
     vnetState.pollT = setInterval(pollVnetHealth, 7000);
-    setTimeout(pollVnetHealth, 1000);
+    setTimeout(pollVnetHealth, 1200);
     notifyShareUpdate();
     return { ok: true };
   } catch (e) {
@@ -2711,18 +2734,34 @@ ipcMain.handle('vnet:status', async () => {
     downloading: vnetState.downloading,
     dlPct: vnetState.dlPct,
     error: vnetState.error,
-    myIp: getLocalIps()[0] || '-',
+    myIp: vnetVirtualIp(c.clientId),
     myHost: os.hostname(),
     tunnelReady: Boolean(vnetState.tunnelUrl),
     peers: vnetState.peers,
     hostReachable: vnetState.hostReachable,
     hostName: vnetState.hostName,
-    cfg: c.vnet || { enabled: false, mode: 'host', name: '', secret: '', kicked: [] }
+    cfg: c.vnet || { enabled: false, panelOn: false, mode: 'host', name: '', secret: '', kicked: [], savedNetworks: [] }
   };
 });
 
-ipcMain.handle('vnet:start', async (_e, { mode, name, secret }) => {
-  return await startVnet({ mode: mode === 'join' ? 'join' : 'host', name: String(name || '').trim(), secret: String(secret || '').trim(), enabled: true }, false);
+ipcMain.handle('vnet:deleteSaved', (_e, { name }) => {
+  const c = readConnectCfg();
+  if (!c.vnet) return { ok: false };
+  const target = String(name || '').trim().toLowerCase();
+  c.vnet.savedNetworks = (c.vnet.savedNetworks || []).filter(n => String(n.name || '').toLowerCase() !== target);
+  if (String(c.vnet.name || '').toLowerCase() === target) {
+    stopVnet();
+    c.vnet.enabled = false;
+    c.vnet.name = '';
+    c.vnet.secret = '';
+  }
+  writeConnectCfg(c);
+  notifyShareUpdate();
+  return { ok: true };
+});
+
+ipcMain.handle('vnet:start', async (_e, { mode, name, secret, skipVerify }) => {
+  return await startVnet({ mode: mode === 'join' ? 'join' : 'host', name: String(name || '').trim(), secret: String(secret || '').trim(), enabled: true, skipVerify: !!skipVerify }, false);
 });
 
 ipcMain.handle('vnet:stop', async () => {

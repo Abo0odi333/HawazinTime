@@ -423,8 +423,10 @@ PAGES.dashboard = () => {
   }).length, off = db.devices.length - on;
   const dept = db.departments.map(d => { const r = rows.filter(x => x.dept === d.name); const cnt = r.filter(x => x.status === 'present' || x.status === 'late').length; const p = r.length ? Math.round((cnt / r.length) * 1000) / 10 : 0; return { n: d.name, p, cnt, tot: r.length }; });
   const mx = Math.max(1, ...dept.map(d => d.p));
-  const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => { const s = db.students.find(x => String(x.id) === p[0]); const dv = db.devices.find(d => d.id === p[2]); return `<div class="fi">${avHtml(s, s ? s.name : p[0])}<div>${esc(s ? s.name : p[0])}<small>${p[0]} — جهاز ${esc(dv ? dv.name : '-')}</small></div><div class="t">${L.hm(p[1])}<small>${L.dayKey(p[1])}</small></div></div>`; }).join('');
-  const lst = (st, title) => { const r = rows.filter(x => x.status === st).slice(0, 8); return `<div class="card pad"><h3>${title} <span class="tag">${rows.filter(x => x.status === st).length}</span></h3><div class="lst-body">${r.length ? r.map(x => { const stObj = db.students.find(s => String(s.id) === String(x.id)); return `<div class="fi">${avHtml(stObj, x.name)}<div>${esc(x.name)}<small>${x.id}</small></div><div class="t">${st === 'late' ? L.fmtMin(x.lateMin) : ''}</div></div>`; }).join('') : '<div class="empty">لا يوجد</div>'}</div><div class="note"><button class="link" data-go="${st === 'late' ? 'late' : 'absent'}">عرض التقرير الكامل</button></div></div>`; };
+  const studentById = new Map(db.students.map(s => [String(s.id), s]));
+  const devById = new Map(db.devices.map(d => [d.id, d]));
+  const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => { const s = studentById.get(String(p[0])); const dv = devById.get(p[2]); return `<div class="fi">${avHtml(s, s ? s.name : p[0])}<div>${esc(s ? s.name : p[0])}<small>${p[0]} — جهاز ${esc(dv ? dv.name : '-')}</small></div><div class="t">${L.hm(p[1])}<small>${L.dayKey(p[1])}</small></div></div>`; }).join('');
+  const lst = (st, title) => { const matched = rows.filter(x => x.status === st); const r = matched.slice(0, 8); return `<div class="card pad"><h3>${title} <span class="tag">${matched.length}</span></h3><div class="lst-body">${r.length ? r.map(x => { const stObj = studentById.get(String(x.id)); return `<div class="fi">${avHtml(stObj, x.name)}<div>${esc(x.name)}<small>${x.id}</small></div><div class="t">${st === 'late' ? L.fmtMin(x.lateMin) : ''}</div></div>`; }).join('') : '<div class="empty">لا يوجد</div>'}</div><div class="note"><button class="link" data-go="${st === 'late' ? 'late' : 'absent'}">عرض التقرير الكامل</button></div></div>`; };
 
   const absentCount = ab ? sm.absent : 0;
   const kpiGo = pg => ui.editDash ? '' : ` data-go="${pg}"`;
@@ -1214,9 +1216,13 @@ function render() {
     window.api.tgStatus().then(st => { if (JSON.stringify(ui.tgSt) !== JSON.stringify(st)) { ui.tgSt = st; render(); } });
   }
   if ((ui.page === 'dashboard' || ui.page === 'devices' || ui.page === 'adms' || ui.page === 'cmdLog' || ui.page === 'students') && window.api.admsStatus) {
-    // مع الاتصال بلوحة جهاز آخر هذا الطلب يمر عبر الإنترنت — نتجاهل lastSeen حتى ما تصير حلقة طلبات ورسم متواصلة
-    const admsSig = o => JSON.stringify(o, (k, v) => (k === 'lastSeen' ? undefined : v));
-    window.api.admsStatus().then(st => { if (admsSig(ui.admsSt) !== admsSig(st)) { ui.admsSt = st; render(); } }).catch(() => {});
+    // منع تكرار الطلب مع كل حرف بحث أو رسم سريع (حد أدنى 3 ثوانٍ بين الطلبات)
+    const nowMs = Date.now();
+    if (!ui._admsFetchAt || nowMs - ui._admsFetchAt > 3000) {
+      ui._admsFetchAt = nowMs;
+      const admsSig = o => JSON.stringify(o, (k, v) => (k === 'lastSeen' ? undefined : v));
+      window.api.admsStatus().then(st => { if (admsSig(ui.admsSt) !== admsSig(st)) { ui.admsSt = st; render(); } else ui.admsSt = st; }).catch(() => {});
+    }
   }
   if (ui.page === 'adms' && !ui.netInfo && window.api.netGetInfo) {
     window.api.netGetInfo().then(ni => { ui.netInfo = ni; if (ui.page === 'adms') render(); });
@@ -1461,9 +1467,11 @@ function renderOverlays() {
     const rows = L.buildReport(db, t, t, { includeOffDayPunches: true }); const sm = L.summarize(rows);
     const tot = db.students.length; const att = sm.present + sm.late;
     const pct = tot ? Math.round((att / tot) * 1000) / 10 : 0;
+    const studentById = new Map(db.students.map(s => [String(s.id), s]));
+    const devById = new Map(db.devices.map(d => [d.id, d]));
     const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => {
-      const s = db.students.find(x => String(x.id) === p[0]);
-      const dv = db.devices.find(d => d.id === p[2]);
+      const s = studentById.get(String(p[0]));
+      const dv = devById.get(p[2]);
       return `<div class="live-item"><div class="av">${esc((s ? s.name : p[0]).trim().charAt(0))}</div><div><b>${esc(s ? s.name : p[0])}</b><div class="note" style="margin:2px 0 0">${p[0]} — ${s ? esc(deptName(s.dept)) : '-'} — جهاز ${esc(dv ? dv.name : '-')}</div></div><div class="t">${fmt12(p[1])}</div></div>`;
     }).join('');
     if (!lv) { lv = document.createElement('div'); lv.id = 'liveOverlay'; lv.className = 'live-wrap'; document.body.appendChild(lv); }
@@ -2845,16 +2853,18 @@ document.addEventListener('dragend', () => {
     });
   }
   if (window.api.admsStatus) {
+    const admsSig = o => JSON.stringify(o, (k, v) => (k === 'lastSeen' ? undefined : v));
     setInterval(() => {
       if (ui.page === 'dashboard' || ui.page === 'devices' || ui.page === 'adms') {
+        ui._admsFetchAt = Date.now();
         window.api.admsStatus().then(st => {
           if (ui.page === 'dashboard') {
             const devSig = x => JSON.stringify(((x && x.devices) || []).map(d => d.sn + '|' + d.state).sort());
             if (devSig(ui.admsSt) !== devSig(st)) { ui.admsSt = st; render(); }
             else ui.admsSt = st;
-          } else if (JSON.stringify(ui.admsSt) !== JSON.stringify(st)) {
+          } else if (admsSig(ui.admsSt) !== admsSig(st)) {
             ui.admsSt = st; render();
-          }
+          } else ui.admsSt = st;
         }).catch(() => {});
       }
     }, 5000);

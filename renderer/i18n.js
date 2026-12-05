@@ -494,7 +494,31 @@ const EXACT = {
   'دوام رمضان': 'Ramadan Schedule',
   'تم تطبيق الدوام الصيفي': 'Applied Summer Schedule',
   'تم تطبيق الدوام الشتوي': 'Applied Winter Schedule',
-  'تم تطبيق دوام رمضان': 'Applied Ramadan Schedule'
+  'تم تطبيق دوام رمضان': 'Applied Ramadan Schedule',
+  'السيرفر المحلي': 'Local Virtual Server',
+  'اربط أجهزتك عبر الإنترنت كأنها في شبكة محلية واحدة (باسم شبكة وكلمة سر مثل Radmin VPN)': 'Connect your PCs over the internet as one virtual LAN (network name & password like Radmin VPN)',
+  'حالة الشبكة الافتراضية (EasyTier)': 'Virtual Network Status (EasyTier)',
+  'متصل بالشبكة الافتراضية': 'Connected to Virtual Network',
+  'إنشاء شبكة (مدير الشبكة)': 'Create Network (Host)',
+  'الانضمام لشبكة': 'Join Network',
+  'اسم الشبكة': 'Network Name',
+  'كلمة سر الشبكة': 'Network Password',
+  'إنشاء وتشغيل الشبكة': 'Create & Start Network',
+  'الانضمام للشبكة': 'Join Network',
+  'إيقاف الشبكة': 'Stop Network',
+  'هذا الجهاز': 'This PC',
+  'مدير الشبكة': 'Network Host',
+  'P2P مباشر': 'Direct P2P',
+  'نوع الاتصال': 'Connection',
+  'العنوان الافتراضي': 'Virtual IP',
+  'البنق': 'Ping',
+  'طرد': 'Kick',
+  'إلغاء الطرد': 'Unban',
+  'طرد جهاز من الشبكة': 'Kick Device from Network',
+  'اتصال بالمضيف الآن': 'Connect to Host Now',
+  'بانتظار اتصال المضيف بنفس اسم الشبكة وكلمة السر...': 'Waiting for host with the same network name & password...',
+  'الشبكة': 'Network',
+  'السيرفر المحلي (شبكة افتراضية / VPN)': 'Local Virtual Server (Virtual LAN / VPN)'
 };
 
 const PATTERNS = [

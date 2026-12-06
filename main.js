@@ -157,11 +157,14 @@ function readDbFile() {
     } catch { return null; }
   }
 }
+let lastBakCopyTs = 0;
 function writeDbFile(db) {
   const tmp = `${dbFile}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
   try {
     fs.writeFileSync(tmp, JSON.stringify(db, function (k, v) { return (this === db && k && k.charAt(0) === '_') ? undefined : v; }));
-    if (lastKnownStudentCount > 0 && fs.existsSync(dbFile)) {
+    const nowMs = Date.now();
+    if (lastKnownStudentCount > 0 && fs.existsSync(dbFile) && (nowMs - lastBakCopyTs > 30000)) {
+      lastBakCopyTs = nowMs;
       try { fs.copyFileSync(dbFile, dbFile + '.bak'); } catch {}
     }
     fs.renameSync(tmp, dbFile);
@@ -275,6 +278,7 @@ function isAutoPushEnabled(db) {
 }
 
 ipcMain.handle('db:load', async () => {
+  flushAdmsDbNow();
   const c = readConnectCfg();
   if (c.enabled && c.hostIp && c.token) {
     try {
@@ -323,6 +327,7 @@ ipcMain.handle('db:load', async () => {
 });
 
 ipcMain.handle('db:save', async (_e, db) => {
+  flushAdmsDbNow();
   const c = readConnectCfg();
   if (!db || typeof db !== 'object' || db._remoteOffline || db._versionMismatch) return false;
   const remote = Boolean(c.enabled && c.hostIp && c.token);
@@ -618,10 +623,44 @@ function resolveTargetSns(opts, db) {
   return all;
 }
 
+function countStudentTemplates(db, pin) {
+  const p = String(pin);
+  const fids = new Set();
+  for (const tp of Object.values((db && db.fpTemplates) || {})) {
+    if (tp && String(tp.id) === p && tp.tmp) fids.add('fp:' + String(tp.fid ?? '0'));
+  }
+  for (const bt of Object.values((db && db.bioTemplates) || {})) {
+    if (bt && String(bt.id) === p && bt.tmp) fids.add('bio:' + String(bt.type || '1') + ':' + String(bt.no || '0'));
+  }
+  return fids.size;
+}
+
+function getAdmsTimezone(db) {
+  const tz = db && db.settings && db.settings.adms && db.settings.adms.timezone;
+  if (tz !== undefined && tz !== null && tz !== '' && isFinite(Number(tz))) return Number(tz);
+  return 3; // UTC+3 (الرياض / السعودية)
+}
+
+function buildCutoffTimezoneCmd(db) {
+  const enabled = Boolean(db && db.settings && db.settings.deviceCutoffEnabled);
+  const encodeWindow = (fromStr, toStr) => {
+    const [sh, sm] = String(fromStr || '00:00').split(':').map(n => parseInt(n, 10) || 0);
+    const [eh, em] = String(toStr || '23:59').split(':').map(n => parseInt(n, 10) || 0);
+    return ((sh * 100 + sm) * 65536) + (eh * 100 + em);
+  };
+  const defSh = (db && db.shifts || []).find(x => x.id === (db.settings && db.settings.defaultShift)) || (db && db.shifts && db.shifts[0]) || { prep: '06:15', lateTo: '08:30' };
+  const wk = new Set((db && db.settings && Array.isArray(db.settings.weekend)) ? db.settings.weekend : [5, 6]);
+  const openWin = enabled ? encodeWindow(defSh.prep || '06:00', defSh.lateTo || '09:00') : encodeWindow('00:00', '23:59');
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const parts = dayNames.map((dn, idx) => `${dn}Time1=${(enabled && wk.has(idx)) ? 0 : openWin}\t${dn}Time2=0\t${dn}Time3=0`);
+  return `DATA UPDATE TIMEZONE ID=1\t${parts.join('\t')}`;
+}
+
 function queueStudentsToSns(sns, users, db, includeTemplates) {
   let queued = 0;
   const byId = new Map(((db && db.students) || []).map(s => [String(s.id), s]));
   const tpls = (db && db.fpTemplates) || {};
+  const bios = (db && db.bioTemplates) || {};
   for (const st of (users || [])) {
     const id = String(st.id);
     const full = byId.get(id) || st;
@@ -640,6 +679,10 @@ function queueStudentsToSns(sns, users, db, includeTemplates) {
         for (const tp of Object.values(tpls)) {
           if (!tp || String(tp.id) !== id || !tp.tmp) continue;
           if (queueAdmsCmd(sn, `DATA UPDATE FINGERTMP PIN=${tp.id}\tFID=${tp.fid}\tSize=${tp.size || tp.tmp.length}\tValid=1\tTMP=${tp.tmp}`)) queued++;
+        }
+        for (const bt of Object.values(bios)) {
+          if (!bt || String(bt.id) !== id || !bt.tmp) continue;
+          if (queueAdmsCmd(sn, `DATA UPDATE BIODATA Pin=${bt.id}\tNo=${bt.no || '0'}\tIndex=${bt.index || '0'}\tValid=${bt.valid || '1'}\tDuress=${bt.duress || '0'}\tType=${bt.type || '1'}\tMajorVer=${bt.majorVer || '10'}\tMinorVer=${bt.minorVer || '0'}\tFormat=${bt.format || '0'}\tTmp=${bt.tmp}`)) queued++;
         }
       }
     }
@@ -1214,10 +1257,14 @@ function describeAdmsCmd(cmdBody) {
   if (/^DATA UPDATE USERINFO/i.test(s)) return `رفع/تحديث طالب (${pin})`;
   if (/^DATA UPDATE USERPIC/i.test(s)) return `رفع صورة طالب (${pin})`;
   if (/^DATA UPDATE FINGERTMP/i.test(s)) return `نسخ بصمة طالب (${pin})`;
+  if (/^DATA UPDATE BIODATA/i.test(s)) return `نسخ بصمة حيوية لطالب (${pin})`;
   if (/^DATA DELETE USERINFO/i.test(s)) return `حذف طالب (${pin})`;
   if (/^DATA QUERY USERINFO/i.test(s)) return 'سحب قائمة الطلاب والأسماء';
   if (/^DATA QUERY FINGERTMP/i.test(s)) return 'سحب قوالب بصمات الأصابع';
+  if (/^DATA QUERY BIODATA/i.test(s)) return 'سحب البصمات الحيوية (BIODATA)';
   if (/^DATA QUERY USERPIC/i.test(s)) return 'سحب صور الطلاب';
+  if (/^SET OPTION TimeZone=/i.test(s)) return 'ضبط المنطقة الزمنية للجهاز';
+  if (/^DATA UPDATE TIMEZONE/i.test(s)) return 'تحديث الحد الزمني للتبصيم';
   if (/^DATA QUERY ATTLOG/i.test(s) || /^CHECK$/i.test(s)) return 'سحب سجلات البصمات';
   if (/^REBOOT$/i.test(s)) return 'إعادة تشغيل الجهاز';
   return s.slice(0, 48);
@@ -1281,6 +1328,11 @@ function queueFullSyncToSn(sn, db) {
     if (!tp || !tp.id || !tp.tmp) continue;
     if (queueAdmsCmd(sn, `DATA UPDATE FINGERTMP PIN=${tp.id}\tFID=${tp.fid}\tSize=${tp.size || tp.tmp.length}\tValid=1\tTMP=${tp.tmp}`)) queued++;
   }
+  const bios = db.bioTemplates || {};
+  for (const bt of Object.values(bios)) {
+    if (!bt || !bt.id || !bt.tmp) continue;
+    if (queueAdmsCmd(sn, `DATA UPDATE BIODATA Pin=${bt.id}\tNo=${bt.no || '0'}\tIndex=${bt.index || '0'}\tValid=${bt.valid || '1'}\tDuress=${bt.duress || '0'}\tType=${bt.type || '1'}\tMajorVer=${bt.majorVer || '10'}\tMinorVer=${bt.minorVer || '0'}\tFormat=${bt.format || '0'}\tTmp=${bt.tmp}`)) queued++;
+  }
   return queued;
 }
 
@@ -1310,8 +1362,33 @@ function touchAdmsDevice(db, sn, reqIp) {
   return dev;
 }
 
+// تجميع كتابات ADMS في الذاكرة وكتابتها دفعة واحدة كل 350ms (أقصى حد 1500ms) لتحمل ضغط 4 أجهزة في نفس اللحظة بدون تقطيع
+let admsDirtyDb = null, admsFlushT = null, admsFlushFirstTs = 0, admsPendingPunchLog = 0;
+function flushAdmsDbNow() {
+  if (admsFlushT) { clearTimeout(admsFlushT); admsFlushT = null; }
+  admsFlushFirstTs = 0;
+  if (!admsDirtyDb) return;
+  const toWrite = admsDirtyDb;
+  admsDirtyDb = null;
+  if (admsPendingPunchLog > 0) {
+    appendActivityLog(toWrite, 'sync', `ADMS: استلام ${admsPendingPunchLog} بصمة فورية من أجهزة البصمة`);
+    admsPendingPunchLog = 0;
+  }
+  try {
+    writeDbFile(toWrite);
+    if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
+  } catch {}
+}
+function scheduleAdmsFlush() {
+  const now = Date.now();
+  if (!admsFlushFirstTs) admsFlushFirstTs = now;
+  if (now - admsFlushFirstTs >= 1500) { flushAdmsDbNow(); return; }
+  if (admsFlushT) clearTimeout(admsFlushT);
+  admsFlushT = setTimeout(flushAdmsDbNow, 350);
+}
+
 function handleAdmsPostData(sn, table, rawBody, reqIp) {
-  const db = readDbFile();
+  const db = admsDirtyDb || readDbFile();
   if (!db) return;
   const dev = touchAdmsDevice(db, sn, reqIp);
   const lines = String(rawBody || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -1345,6 +1422,7 @@ function handleAdmsPostData(sn, table, rawBody, reqIp) {
     const byId = new Map((db.students || []).map(s => [String(s.id), s]));
     const defDept = db.departments && db.departments[0] ? db.departments[0].id : '';
     if (!db.fpTemplates) db.fpTemplates = {};
+    if (!db.bioTemplates) db.bioTemplates = {};
     for (const line of lines) {
       if (line.startsWith('USER ') || line.startsWith('USERINFO ')) {
         // الطلاب والأسماء لا تتغير تلقائياً من الأجهزة إلا عند الضغط على «مزامنة من الأجهزة / سحب الطلاب»
@@ -1357,11 +1435,15 @@ function handleAdmsPostData(sn, table, rawBody, reqIp) {
         let st = byId.get(pin);
         if (!st) {
           st = { id: pin, name: nm || ('طالب ' + pin), dept: defDept, shift: '', card: Number(kv.Card || 0) || 0, isAdmin: pri === 14, fromDevice: true, onDevice: true };
+          const cnt = countStudentTemplates(db, pin);
+          if (cnt > 0) st.fpCount = cnt;
           db.students.push(st); byId.set(pin, st); dirty = true;
         } else {
           st.onDevice = true;
           if (nm && (!st.name || st.name === ('طالب ' + pin))) { st.name = nm; dirty = true; }
           if (pri === 14 && !st.isAdmin) { st.isAdmin = true; dirty = true; }
+          const cnt = countStudentTemplates(db, pin);
+          if (cnt > 0 && st.fpCount !== cnt) { st.fpCount = cnt; dirty = true; }
         }
       } else if (line.startsWith('FP ') || line.startsWith('FINGERTMP ')) {
         const kv = parseKvLine(line.replace(/^(FP|FINGERTMP)\s+/, ''));
@@ -1374,12 +1456,34 @@ function handleAdmsPostData(sn, table, rawBody, reqIp) {
         const st = byId.get(pin);
         if (st) {
           st.onDevice = true;
-          st.fpCount = Object.values(db.fpTemplates).filter(x => x && String(x.id) === String(pin)).length;
+          const cnt = countStudentTemplates(db, pin);
+          if (st.fpCount !== cnt) { st.fpCount = cnt; dirty = true; }
         }
         if (changed) {
           dirty = true;
           // نسخ بصمة الإصبع تلقائياً لباقي الأجهزة فقط عند وجود بصمة جديدة أو محدّثة (لمنع التكرار اللانهائي بين الأجهزة)
           queueAdmsAll(`DATA UPDATE FINGERTMP PIN=${pin}\tFID=${fid}\tSize=${kv.Size || tmp.length}\tValid=1\tTMP=${tmp}`, sn);
+        }
+      } else if (line.startsWith('BIODATA ')) {
+        const kv = parseKvLine(line.replace(/^BIODATA\s+/, ''));
+        const pin = kv.Pin || kv.PIN, type = kv.Type || '1', no = kv.No || kv.FID || '0', tmp = kv.Tmp || kv.TMP || '';
+        if (!pin || !tmp) continue;
+        const key = `${pin}|${type}|${no}`;
+        const prev = db.bioTemplates[key];
+        const changed = !prev || prev.tmp !== tmp;
+        db.bioTemplates[key] = {
+          id: pin, type, no, index: kv.Index || '0', valid: kv.Valid || '1', duress: kv.Duress || '0',
+          majorVer: kv.MajorVer || '10', minorVer: kv.MinorVer || '0', format: kv.Format || '0', tmp
+        };
+        const st = byId.get(pin);
+        if (st) {
+          st.onDevice = true;
+          const cnt = countStudentTemplates(db, pin);
+          if (st.fpCount !== cnt) { st.fpCount = cnt; dirty = true; }
+        }
+        if (changed) {
+          dirty = true;
+          queueAdmsAll(`DATA UPDATE BIODATA Pin=${pin}\tNo=${no}\tIndex=${kv.Index || '0'}\tValid=${kv.Valid || '1'}\tDuress=${kv.Duress || '0'}\tType=${type}\tMajorVer=${kv.MajorVer || '10'}\tMinorVer=${kv.MinorVer || '0'}\tFormat=${kv.Format || '0'}\tTmp=${tmp}`, sn);
         }
       } else if (line.startsWith('USERPIC ') || line.startsWith('BIOPHOTO ')) {
         const kv = parseKvLine(line.replace(/^(USERPIC|BIOPHOTO)\s+/, ''));
@@ -1397,9 +1501,9 @@ function handleAdmsPostData(sn, table, rawBody, reqIp) {
   }
 
   if (dirty) {
-    if (newPunches > 0) appendActivityLog(db, 'sync', `ADMS: استلام ${newPunches} بصمة فورية من الجهاز ${dev ? dev.name : sn}`);
-    writeDbFile(db);
-    if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
+    admsDirtyDb = db;
+    if (newPunches > 0) admsPendingPunchLog += newPunches;
+    scheduleAdmsFlush();
   }
 }
 
@@ -1462,6 +1566,7 @@ function startAdmsServer() {
           }
           if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('db:reload');
         }
+        const tz = getAdmsTimezone(curDb);
         const reply = [
           `GET OPTION FROM: ${sn}`,
           'ATTLOGStamp=0',
@@ -1471,7 +1576,8 @@ function startAdmsServer() {
           'Delay=5',
           'TransTimes=00:00;14:05',
           'TransInterval=1',
-          'TransFlag=TransData AttLog\tOpLog\tAttPhoto\tEnrollUser\tChgUser\tEnrollFP\tChgFP\tUserPic',
+          'TransFlag=TransData AttLog\tOpLog\tAttPhoto\tEnrollUser\tChgUser\tEnrollFP\tChgFP\tUserPic\tBioData',
+          `TimeZone=${tz}`,
           'Realtime=1',
           'Encrypt=0'
         ].join('\n') + '\n';
@@ -1637,11 +1743,37 @@ ipcMain.handle('adms:pullFromDevices', async (_e, opts) => {
   for (const sn of sns) {
     if (queueAdmsCmd(sn, 'DATA QUERY USERINFO')) queued++;
     if (queueAdmsCmd(sn, 'DATA QUERY FINGERTMP')) queued++;
+    if (queueAdmsCmd(sn, 'DATA QUERY BIODATA')) queued++;
     if (queueAdmsCmd(sn, 'DATA QUERY USERPIC')) queued++;
     if (queueAdmsCmd(sn, 'CHECK')) queued++;
   }
   notifyAdmsProgress();
   return { ok: sns.length > 0, count: sns.length, queued };
+});
+ipcMain.handle('adms:syncTime', async (_e, opts) => {
+  if (isClientConnectedCfg()) return await proxyAdmsToHost('syncTime', opts || {});
+  const db = readDbCached();
+  const sns = resolveTargetSns(opts, db);
+  const tz = (opts && opts.timezone !== undefined && isFinite(Number(opts.timezone))) ? Number(opts.timezone) : getAdmsTimezone(db);
+  let queued = 0;
+  for (const sn of sns) {
+    if (queueAdmsCmd(sn, `SET OPTION TimeZone=${tz}`)) queued++;
+    if (queueAdmsCmd(sn, 'CHECK')) queued++;
+  }
+  notifyAdmsProgress();
+  return { ok: sns.length > 0, count: sns.length, queued, timezone: tz };
+});
+ipcMain.handle('adms:syncCutoff', async (_e, opts) => {
+  if (isClientConnectedCfg()) return await proxyAdmsToHost('syncCutoff', opts || {});
+  const db = readDbCached();
+  const sns = resolveTargetSns(opts, db);
+  const cmd = buildCutoffTimezoneCmd(db);
+  let queued = 0;
+  for (const sn of sns) {
+    if (queueAdmsCmd(sn, cmd)) queued++;
+  }
+  notifyAdmsProgress();
+  return { ok: sns.length > 0, count: sns.length, queued, enabled: Boolean(db && db.settings && db.settings.deviceCutoffEnabled) };
 });
 ipcMain.handle('adms:cancelCmd', async (_e, { id }) => {
   if (isClientConnectedCfg()) return await proxyAdmsToHost('cancelCmd', { id });
@@ -2323,11 +2455,31 @@ function startShareServer() {
                   for (const sn of sns) {
                     if (queueAdmsCmd(sn, 'DATA QUERY USERINFO')) queued++;
                     if (queueAdmsCmd(sn, 'DATA QUERY FINGERTMP')) queued++;
+                    if (queueAdmsCmd(sn, 'DATA QUERY BIODATA')) queued++;
                     if (queueAdmsCmd(sn, 'DATA QUERY USERPIC')) queued++;
                     if (queueAdmsCmd(sn, 'CHECK')) queued++;
                   }
                   notifyAdmsProgress();
                   return sendJson(200, { ok: sns.length > 0, count: sns.length, queued });
+                }
+                if (act === 'syncTime') {
+                  const sns = resolveTargetSns(pl, cur);
+                  const tz = (pl && pl.timezone !== undefined && isFinite(Number(pl.timezone))) ? Number(pl.timezone) : getAdmsTimezone(cur);
+                  let queued = 0;
+                  for (const sn of sns) {
+                    if (queueAdmsCmd(sn, `SET OPTION TimeZone=${tz}`)) queued++;
+                    if (queueAdmsCmd(sn, 'CHECK')) queued++;
+                  }
+                  notifyAdmsProgress();
+                  return sendJson(200, { ok: sns.length > 0, count: sns.length, queued, timezone: tz });
+                }
+                if (act === 'syncCutoff') {
+                  const sns = resolveTargetSns(pl, cur);
+                  const cmd = buildCutoffTimezoneCmd(cur);
+                  let queued = 0;
+                  for (const sn of sns) { if (queueAdmsCmd(sn, cmd)) queued++; }
+                  notifyAdmsProgress();
+                  return sendJson(200, { ok: sns.length > 0, count: sns.length, queued, enabled: Boolean(cur && cur.settings && cur.settings.deviceCutoffEnabled) });
                 }
                 if (act === 'cancelCmd') {
                   const cid = Number(pl.id);
@@ -3242,5 +3394,5 @@ if (gotLock) {
     setInterval(checkLicenseExpiryAlert, 6 * 3600 * 1000);
   });
 }
-app.on('before-quit', () => { isQuitting = true; stopVnet(true); stopTelegramBot(); stopAdmsServer(); stopShareServer(); });
+app.on('before-quit', () => { isQuitting = true; flushAdmsDbNow(); stopVnet(true); stopTelegramBot(); stopAdmsServer(); stopShareServer(); });
 app.on('window-all-closed', () => { if (isQuitting) app.quit(); });

@@ -394,6 +394,92 @@ function donut(parts, size = 150, displayTotal) {
 }
 function head(title, sub, actions) { return `<div class="page-h"><div><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div><div class="bar" style="margin:0">${actions || ''}</div></div>`; }
 function deptOptions(sel, all) { return (all ? `<option value="">كل الأقسام</option>` : '') + db.departments.map(d => `<option value="${d.id}" ${d.id === sel ? 'selected' : ''}>${esc(d.name)}</option>`).join(''); }
+function pickDevicesModal(title, desc, saveLabel, onConfirm) {
+  const admsBySn = new Map((((ui.admsSt && ui.admsSt.devices) || [])).map(x => [x.sn, x]));
+  const list = [];
+  const seen = new Set();
+  for (const d of (db.devices || [])) {
+    if (!d.sn || seen.has(d.sn)) continue;
+    seen.add(d.sn);
+    const ad = admsBySn.get(d.sn);
+    const online = ad ? (ad.state === 'online' || ad.state === 'transferring') : d.status === 'online';
+    list.push({ sn: d.sn, name: d.name || d.sn, ip: d.ip || '', online });
+  }
+  for (const ad of (((ui.admsSt && ui.admsSt.devices) || []))) {
+    if (!ad.sn || seen.has(ad.sn)) continue;
+    seen.add(ad.sn);
+    list.push({ sn: ad.sn, name: ad.sn, ip: '', online: ad.state === 'online' || ad.state === 'transferring' });
+  }
+  if (!list.length) return toast('لا توجد أجهزة بصمة مضافة أو متصلة حالياً', 'err');
+
+  const itemsHtml = list.map(d => `
+    <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer;background:var(--card)">
+      <div style="display:flex;align-items:center;gap:10px">
+        <input type="checkbox" class="dp-chk" value="${esc(d.sn)}" checked style="width:17px;height:17px;accent-color:var(--g)">
+        <div>
+          <div style="font-weight:700">${esc(d.name)}</div>
+          <div class="note" style="margin:0" dir="ltr">${esc(d.sn)}${d.ip ? ' — ' + esc(d.ip) : ''}</div>
+        </div>
+      </div>
+      <span class="badge ${d.online ? 'b-online' : 'b-offline'}">${d.online ? 'متصل' : 'منفصل'}</span>
+    </label>
+  `).join('');
+
+  const body = `
+    <p class="note" style="margin:0 0 12px">${esc(desc)}</p>
+    <div class="fld">
+      <label>الأجهزة المستهدفة</label>
+      <button type="button" id="dpToggleBtn" class="btn ghost" style="width:100%;justify-content:space-between;padding:10px 14px;border:1.5px solid var(--g);background:var(--ghost)">
+        <span id="dpSummary" style="font-weight:700;color:var(--g)">الكل (جميع الأجهزة — ${list.length})</span>
+        <span id="dpArrow">▾</span>
+      </button>
+    </div>
+    <div id="dpListWrap" hidden style="display:none;margin-top:10px;border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--bg)">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;padding:0 4px">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700;font-size:13px">
+          <input type="checkbox" id="dpAllChk" checked style="width:16px;height:16px;accent-color:var(--g)">
+          <span>تحديد الكل</span>
+        </label>
+        <span class="note" style="margin:0">${list.length} جهاز</span>
+      </div>
+      <div style="display:grid;gap:6px;max-height:240px;overflow:auto">${itemsHtml}</div>
+    </div>
+  `;
+
+  modal(title, body, () => {
+    const picked = [...document.querySelectorAll('#modal .dp-chk:checked')].map(el => el.value);
+    if (!picked.length) { toast('اختر جهازاً واحداً على الأقل', 'err'); return false; }
+    onConfirm(picked);
+  }, saveLabel || 'بدء المزامنة');
+
+  const togBtn = $('#dpToggleBtn'), wrap = $('#dpListWrap'), arrow = $('#dpArrow'), sumEl = $('#dpSummary'), allChk = $('#dpAllChk');
+  const syncSummary = () => {
+    const chks = [...document.querySelectorAll('#modal .dp-chk')];
+    const cnt = chks.filter(x => x.checked).length;
+    if (allChk) allChk.checked = cnt === chks.length;
+    if (sumEl) {
+      sumEl.textContent = cnt === chks.length
+        ? `الكل (جميع الأجهزة — ${chks.length})`
+        : (cnt === 0 ? 'لم يتم اختيار أي جهاز' : `تم اختيار ${cnt} من ${chks.length} أجهزة`);
+    }
+  };
+  if (togBtn && wrap) {
+    togBtn.onclick = () => {
+      const open = wrap.style.display === 'none';
+      wrap.hidden = !open;
+      wrap.style.display = open ? 'block' : 'none';
+      if (arrow) arrow.textContent = open ? '▴' : '▾';
+    };
+  }
+  if (allChk) {
+    allChk.onchange = () => {
+      document.querySelectorAll('#modal .dp-chk').forEach(x => { x.checked = allChk.checked; });
+      syncSummary();
+    };
+  }
+  document.querySelectorAll('#modal .dp-chk').forEach(x => { x.onchange = syncSummary; });
+}
+
 function modal(title, body, onSave, saveLabel) {
   const w = $('#modal'); w.hidden = false;
   w.innerHTML = `<div class="modal"><header>${title}</header><div class="body">${body}</div><footer>${onSave ? `<button class="btn" id="mSave">${saveLabel || 'حفظ'}</button>` : ''}<button class="btn ghost" id="mCancel">إغلاق</button></footer></div>`;
@@ -652,7 +738,7 @@ PAGES.students = () => {
   const shown = list.slice(0, ui.limit);
   return head('الطلاب', `إجمالي الطلاب: ${db.students.length} (المطابق: ${total})`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="importStudentsModal">استيراد Excel</button><button class="btn ghost" data-act="admsPushToDevices">رفع الطلاب للأجهزة</button><button class="btn ghost" data-act="admsPullFromDevices">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
     admsTransferBanner() +
-    `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sgr">${gradeOptions(gr)}</select><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select><select data-f="ssort">${sortOptions(sort, true, true)}</select><div id="bulkBar" style="display:contents">${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div></div>
+    `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sgr">${gradeOptions(gr)}</select><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select><select data-f="ssort">${sortOptions(sort, true, true)}</select><div id="bulkBar" style="display:contents">${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkPush">مزامنة للأجهزة</button><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div></div>
     <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'وقت التحضير' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], shown.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td><div style="display:flex;align-items:center;gap:10px">${avHtml(s, s.name, true)}<span>${esc(s.name)}</span>${s.isAdmin ? '<span class="tag">سوبر إدارة</span>' : ''}</div></td><td>${esc(deptMap.get(s.dept) || '-')}</td><td>${esc(shiftMap.get(s.shift) || defShiftName)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act-chg="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
 };
 
@@ -1515,24 +1601,24 @@ const A = {
       if (r.ok) { addLog('sync', `إعادة تشغيل جهاز البصمة ${d.name}`); save(); }
     }, 'إعادة تشغيل');
   },
-  admsPushToDevices: async () => {
-    const r = await window.api.admsPushToDevices({});
+  admsPushToDevices: () => pickDevicesModal('مزامنة للأجهزة (رفع البيانات)', 'سيتم رفع بيانات وصور وبصمات جميع الطلاب إلى الأجهزة المختارة عبر ADMS.', 'رفع للأجهزة', async sns => {
+    const r = await window.api.admsPushToDevices({ sns });
     if (!r.ok) return toast('لا توجد أجهزة متصلة بسيرفر ADMS حالياً', 'err');
     ui.admsTransfer = { active: true, mode: 'push', total: r.queued || 1, remaining: r.queued || 0, startedAt: Date.now() };
     ui.admsSt = await window.api.admsStatus();
     toast(`بدأت المزامنة إلى ${r.count} جهاز عبر ADMS (${r.queued} أمر)`, 'ok');
     addLog('sync', `ADMS: مزامنة البيانات للأجهزة (${r.count} جهاز، ${r.queued} أمر)`);
     save(); render();
-  },
-  admsPullFromDevices: async () => {
-    const r = await window.api.admsPullFromDevices({});
+  }),
+  admsPullFromDevices: () => pickDevicesModal('مزامنة من الأجهزة (سحب البيانات)', 'سيتم طلب سحب الطلاب والصور وقوالب البصمات من الأجهزة المختارة عبر ADMS.', 'سحب من الأجهزة', async sns => {
+    const r = await window.api.admsPullFromDevices({ sns });
     if (!r.ok) return toast('لا توجد أجهزة متصلة بسيرفر ADMS حالياً', 'err');
     ui.admsTransfer = { active: true, mode: 'pull', total: r.queued || 1, remaining: r.queued || 0, startedAt: Date.now() };
     ui.admsSt = await window.api.admsStatus();
     toast(`تم طلب سحب الطلاب والصور والبصمات من ${r.count} جهاز عبر ADMS`, 'ok');
     addLog('sync', `ADMS: طلب سحب الطلاب والصور والبصمات من ${r.count} جهاز`);
     save(); render();
-  },
+  }),
   admsCancelCmd: async el => {
     const r = await window.api.admsCancelCmd(el.dataset.cid);
     if (r && r.ok) { toast('تم إيقاف الأمر', 'ok'); ui.admsSt = await window.api.admsStatus(); render(); }
@@ -1807,11 +1893,32 @@ const A = {
     toast(`تم حفظ منفذ ADMS (${port})`, 'ok');
     render();
   },
-  admsSyncAll: async () => {
-    const r = await window.api.admsSyncAll();
+  admsSyncAll: () => pickDevicesModal('مزامنة شاملة للأجهزة', 'سيتم رفع بيانات وصور وبصمات جميع الطلاب إلى الأجهزة المختارة عبر ADMS.', 'بدء المزامنة', async sns => {
+    const r = await window.api.admsPushToDevices({ sns });
+    if (!r.ok) return toast('لا توجد أجهزة متصلة بسيرفر ADMS حالياً', 'err');
+    ui.admsTransfer = { active: true, mode: 'push', total: r.queued || 1, remaining: r.queued || 0, startedAt: Date.now() };
     toast(`تمت جدولة المزامنة الشاملة (الطلاب والصور والبصمات) على ${r.count} جهاز ADMS`, 'ok');
     addLog('sync', `ADMS: جدولة مزامنة شاملة على ${r.count} جهاز`);
-    save();
+    ui.admsSt = await window.api.admsStatus();
+    save(); render();
+  }),
+  bulkPush: () => {
+    const list = db.students.filter(s => ui.sel.has(String(s.id)));
+    if (!list.length) return toast('حدد طالباً واحداً على الأقل', 'err');
+    pickDevicesModal(`مزامنة ${list.length} طالب محدد`, `سيتم رفع بيانات وصور وبصمات ${list.length} طالب محدد فقط إلى الأجهزة المختارة عبر ADMS.`, 'مزامنة المحدد', async sns => {
+      const r = await window.api.pushUsers({
+        users: list.map(u => ({ id: u.id, name: u.name, card: u.card || 0, isAdmin: !!u.isAdmin })),
+        sns,
+        includeTemplates: true,
+        manual: true
+      });
+      if (!r || !r.ok) return toast('تعذر جدولة المزامنة — تأكد من وجود أجهزة متصلة', 'err');
+      ui.admsTransfer = { active: true, mode: 'push', total: r.queued || 1, remaining: r.queued || 0, startedAt: Date.now() };
+      ui.admsSt = await window.api.admsStatus();
+      addLog('sync', `ADMS: مزامنة ${list.length} طالب محدد إلى ${r.count || sns.length} جهاز (${r.queued} أمر)`);
+      toast(`بدأت مزامنة ${list.length} طالب إلى ${r.count || sns.length} جهاز (${r.queued} أمر)`, 'ok');
+      save(); render();
+    });
   },
   toggleAbsence: () => { db.settings.absenceEnabled = db.settings.absenceEnabled === false; save(); render(); toast(db.settings.absenceEnabled ? 'تم تفعيل احتساب الغياب' : 'تم تعطيل الغياب بالكامل', 'ok'); },
   clearSel: () => { ui.sel.clear(); updateBulkBar(); },
@@ -2365,7 +2472,7 @@ function demoData() {
 function updateBulkBar() {
   const bar = $('#bulkBar');
   if (bar) {
-    bar.innerHTML = ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : '';
+    bar.innerHTML = ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkPush">مزامنة للأجهزة</button><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : '';
   }
   const sa = $('[data-selall]');
   if (sa) sa.checked = ui.filt.length > 0 && ui.filt.every(i => ui.sel.has(i));

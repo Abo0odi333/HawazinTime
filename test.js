@@ -187,6 +187,7 @@ test('Share/VNet regressions: no undefined references, reverse-connect guard pre
   assert.ok(src.includes('const changed = !prev || prev.tmp !== tmp;'), 'ADMS fingerprint broadcast must deduplicate to prevent multi-device echo storms');
   assert.ok(src.includes("type: 'leave'") && src.includes("dec.type === 'leave'"), 'VNet must broadcast and honor explicit leave messages on disconnect');
   assert.ok(src.includes('vnetFailCounts') && src.includes('let vnetPolling = false'), 'VNet must evict unreachable peers and guard against overlapping polls');
+  assert.ok(src.includes('function cleanupOldUpdateFiles()'), 'startup must clean up old update installers from temp folder');
   const app = fs.readFileSync(path.join(root, 'renderer', 'app.js'), 'utf8');
   assert.ok(!app.includes('الوردية'), 'the word الوردية must not be used');
 });

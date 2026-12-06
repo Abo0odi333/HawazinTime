@@ -650,6 +650,24 @@ PAGES.adms = () => {
           </div>
         </div>
       </div>
+      <div style="display:flex;align-items:end;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:12px;background:var(--ghost)">
+        <div class="fld" style="flex:1;min-width:220px;margin:0">
+          <label>المنطقة الزمنية لأجهزة البصمة (TimeZone)</label>
+          <select data-act-chg="setAdmsTimezone">
+            ${[
+              [3, 'UTC+3 — الرياض / السعودية (الافتراضي)'],
+              [4, 'UTC+4 — الإمارات / عُمان'],
+              [2, 'UTC+2 — مصر / الأردن / فلسطين'],
+              [1, 'UTC+1 — المغرب / الجزائر / تونس'],
+              [0, 'UTC+0 — غرينتش (GMT)'],
+              [5, 'UTC+5 — باكستان'],
+              [-5, 'UTC-5 — شرق أمريكا'],
+              [-8, 'UTC-8 — غرب أمريكا']
+            ].map(([v, lbl]) => `<option value="${v}" ${(admsCfg.timezone !== undefined ? Number(admsCfg.timezone) : 3) === v ? 'selected' : ''}>${lbl}</option>`).join('')}
+          </select>
+        </div>
+        <button class="btn sm" data-act="admsSyncTime">مزامنة الوقت والمنطقة الزمنية للأجهزة</button>
+      </div>
       <div class="card pad" style="background:var(--ghost);font-size:13px;line-height:1.9">
         <b>طريقة ربط جهاز البصمة بالسيرفر:</b><br>
         1. افتح قائمة جهاز البصمة ← <b>الاتصالات (Comm)</b> ← <b>إعدادات السيرفر السحابي (ADMS / Cloud Server)</b>.<br>
@@ -718,11 +736,25 @@ PAGES.students = () => {
   const deptMap = new Map(db.departments.map(d => [d.id, d.name]));
   const shiftMap = new Map(db.shifts.map(x => [x.id, x.name]));
   const defShiftName = shiftMap.get(db.settings.defaultShift) || (db.shifts[0] && db.shifts[0].name) || '-';
-  const isReg = s => (s.fpCount !== undefined && s.fpCount !== null) ? s.fpCount > 0 : punchSet.has(String(s.id));
+  const tplCounts = new Map();
+  for (const tp of Object.values(db.fpTemplates || {})) {
+    if (!tp || !tp.id || !tp.tmp) continue;
+    const pid = String(tp.id);
+    let set = tplCounts.get(pid); if (!set) tplCounts.set(pid, set = new Set());
+    set.add('fp:' + String(tp.fid ?? '0'));
+  }
+  for (const bt of Object.values(db.bioTemplates || {})) {
+    if (!bt || !bt.id || !bt.tmp) continue;
+    const pid = String(bt.id);
+    let set = tplCounts.get(pid); if (!set) tplCounts.set(pid, set = new Set());
+    set.add('bio:' + String(bt.type || '1') + ':' + String(bt.no || '0'));
+  }
+  const getFpCount = s => Math.max(tplCounts.get(String(s.id)) ? tplCounts.get(String(s.id)).size : 0, Number(s.fpCount || 0));
+  const isReg = s => getFpCount(s) > 0 || punchSet.has(String(s.id));
   const fpLabel = s => {
-    const reg = isReg(s);
-    if (!reg) return 'غير مسجلة';
-    return (s.fpCount && s.fpCount > 0) ? `مسجلة (${s.fpCount})` : 'مسجلة';
+    const cnt = getFpCount(s);
+    if (cnt > 0) return `مسجلة (${cnt})`;
+    return punchSet.has(String(s.id)) ? 'مسجلة' : 'غير مسجلة';
   };
   let list = db.students.filter(s => {
     if (dp && s.dept !== dp) return false;
@@ -738,7 +770,7 @@ PAGES.students = () => {
   const shown = list.slice(0, ui.limit);
   return head('الطلاب', `إجمالي الطلاب: ${db.students.length} (المطابق: ${total})`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="importStudentsModal">استيراد Excel</button><button class="btn ghost" data-act="admsPushToDevices">رفع الطلاب للأجهزة</button><button class="btn ghost" data-act="admsPullFromDevices">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
     admsTransferBanner() +
-    `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sgr">${gradeOptions(gr)}</select><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select><select data-f="ssort">${sortOptions(sort, true, true)}</select><div id="bulkBar" style="display:contents">${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkPush">مزامنة للأجهزة</button><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div></div>
+    `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sgr">${gradeOptions(gr)}</select><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select><select data-f="ssort">${sortOptions(sort, true, true)}</select><div id="bulkBar" style="display:contents">${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkPush">مزامنة للأجهزة</button><button class="btn sm ghost" data-act="bulkExport">تصدير Excel</button><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div></div>
     <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'وقت التحضير' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], shown.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td><div style="display:flex;align-items:center;gap:10px">${avHtml(s, s.name, true)}<span>${esc(s.name)}</span>${s.isAdmin ? '<span class="tag">سوبر إدارة</span>' : ''}</div></td><td>${esc(deptMap.get(s.dept) || '-')}</td><td>${esc(shiftMap.get(s.shift) || defShiftName)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act-chg="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
 };
 
@@ -766,6 +798,7 @@ PAGES.shifts = () => {
   }).join('');
   return head('وقت التحضير والتأخير', 'حدد وقت بدء التحضير، ووقت بداية التأخير، وانتهائه، وأيام الإجازة', `<button class="btn" data-act="addShift">+ إضافة وقت تحضير</button>`) +
   `<div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px"><div><b>احتساب الغياب</b><div class="note" style="margin:2px 0 0">${ab ? 'مفعّل: من لم يبصم قبل انتهاء وقت التأخير يُحسب غائباً.' : 'معطّل بالكامل: لا يظهر الغياب في أي شاشة أو تقرير أو ملف Excel، ومن بصم بعد انتهاء التأخير يُحسب متأخراً.'}</div></div><label class="switch"><input type="checkbox" data-act-chg="toggleAbsence" ${ab ? 'checked' : ''}><span></span></label></div>
+  <div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:16px"><div><b>الحد الزمني للتبصيم على أجهزة البصمة</b><div class="note" style="margin:2px 0 0">${s.deviceCutoffEnabled ? `مفعّل: يغلق التبصيم على الأجهزة تلقائياً خارج الفترة (${fmtHmStr(defSh && defSh.prep)} – ${fmtHmStr(defSh && defSh.lateTo)}) وفي أيام الإجازة.` : 'معطّل: تسمح الأجهزة بالتبصيم في أي وقت.'}</div></div><div style="display:flex;align-items:center;gap:10px"><button class="btn sm ghost" data-act="admsSyncCutoff">تطبيق على الأجهزة</button><label class="switch"><input type="checkbox" data-act-chg="toggleDeviceCutoff" ${s.deviceCutoffEnabled ? 'checked' : ''}><span></span></label></div></div>
   <div class="card pad" style="margin-bottom:16px"><div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px"><div><b>قوالب الدوام المعتمدة (السعودية)</b><div class="note" style="margin:2px 0 0">بدّل أوقات التحضير والتأخير الافتراضية بضغطة زر حسب الموسم الدراسي</div></div><div style="display:flex;gap:8px;flex-wrap:wrap">${presetBtns}</div></div></div>
   <div class="card">${table([{ h: 'اسم وقت التحضير' }, { h: 'بدء التحضير', n: 1 }, { h: 'بداية التأخير', n: 1 }, { h: 'انتهاء التأخير', n: 1 }, { h: '' }], db.shifts.map(sh => `<tr><td><b>${esc(sh.name)}</b>${sh.id === db.settings.defaultShift ? '<span class="tag">الافتراضية</span>' : ''}</td><td class="num" dir="ltr">${fmtHmStr(sh.prep)}</td><td class="num" dir="ltr">${fmtHmStr(sh.lateFrom)}</td><td class="num" dir="ltr">${fmtHmStr(sh.lateTo)}</td><td>${sh.id !== db.settings.defaultShift ? `<button class="btn sm ghost" data-act="defShift" data-id="${sh.id}">جعلها افتراضية</button> ` : ''}<button class="btn sm ghost" data-act="editShift" data-id="${sh.id}">تعديل</button>${db.shifts.length > 1 ? `<button class="btn sm danger" data-act="delShift" data-id="${sh.id}">حذف</button>` : ''}</td></tr>`))}</div>
   <div class="card pad" style="margin-top:16px;display:grid;gap:14px">
@@ -1887,11 +1920,48 @@ const A = {
   },
   saveAdms: async () => {
     const port = Math.max(1, Math.min(65535, +($('[data-adms=port]').value) || 80));
-    db.settings.adms = Object.assign({ enabled: true, port: 80 }, db.settings.adms, { port });
+    db.settings.adms = Object.assign({ enabled: true, port: 80, autoPush: true, timezone: 3 }, db.settings.adms, { port });
     await window.api.save(db);
     ui.admsSt = await window.api.admsRestart();
     toast(`تم حفظ منفذ ADMS (${port})`, 'ok');
     render();
+  },
+  setAdmsTimezone: async el => {
+    const tz = Number(el.value);
+    db.settings.adms = Object.assign({ enabled: true, port: 80, autoPush: true, timezone: 3 }, db.settings.adms, { timezone: isFinite(tz) ? tz : 3 });
+    await window.api.save(db);
+    toast(`تم حفظ المنطقة الزمنية (UTC${tz >= 0 ? '+' + tz : tz}) — اضغط «مزامنة الوقت» لإرسالها للأجهزة`, 'ok');
+  },
+  admsSyncTime: () => {
+    const tz = (db.settings.adms && db.settings.adms.timezone !== undefined) ? Number(db.settings.adms.timezone) : 3;
+    pickDevicesModal('مزامنة الوقت والمنطقة الزمنية', `سيتم ضبط المنطقة الزمنية (UTC${tz >= 0 ? '+' + tz : tz}) ومزامنة الوقت على الأجهزة المختارة عبر ADMS.`, 'إرسال للأجهزة', async sns => {
+      const r = await window.api.admsSyncTime({ sns, timezone: tz });
+      if (!r || !r.ok) return toast('لا توجد أجهزة متصلة بسيرفر ADMS حالياً', 'err');
+      addLog('sync', `ADMS: ضبط المنطقة الزمنية (UTC${tz >= 0 ? '+' + tz : tz}) على ${r.count} جهاز`);
+      toast(`تم إرسال أمر ضبط الوقت والمنطقة الزمنية إلى ${r.count} جهاز`, 'ok');
+      save(); render();
+    });
+  },
+  toggleDeviceCutoff: async el => {
+    db.settings.deviceCutoffEnabled = !!el.checked;
+    await window.api.save(db);
+    toast(db.settings.deviceCutoffEnabled ? 'تم تفعيل الحد الزمني للتبصيم — اضغط «تطبيق على الأجهزة» لإرساله' : 'تم إلغاء الحد الزمني — اضغط «تطبيق على الأجهزة» لفتح التبصيم', 'ok');
+    render();
+  },
+  admsSyncCutoff: () => {
+    const defSh = db.shifts.find(x => x.id === db.settings.defaultShift) || db.shifts[0];
+    const on = !!db.settings.deviceCutoffEnabled;
+    const desc = on
+      ? `سيتم إرسال الحد الزمني (${fmtHmStr(defSh && defSh.prep)} – ${fmtHmStr(defSh && defSh.lateTo)}) إلى الأجهزة المختارة بحيث لا يقبل الجهاز التبصيم بعد انتهاء وقت التأخير.`
+      : 'سيتم فتح وقت التبصيم (24 ساعة) وإلغاء الحد الزمني على الأجهزة المختارة.';
+    pickDevicesModal('تطبيق الحد الزمني للتبصيم', desc, 'إرسال للأجهزة', async sns => {
+      await window.api.save(db);
+      const r = await window.api.admsSyncCutoff({ sns });
+      if (!r || !r.ok) return toast('لا توجد أجهزة متصلة بسيرفر ADMS حالياً', 'err');
+      addLog('sync', on ? `ADMS: تطبيق الحد الزمني للتبصيم على ${r.count} جهاز` : `ADMS: إلغاء الحد الزمني للتبصيم على ${r.count} جهاز`);
+      toast(`تم إرسال إعداد الحد الزمني إلى ${r.count} جهاز`, 'ok');
+      save(); render();
+    });
   },
   admsSyncAll: () => pickDevicesModal('مزامنة شاملة للأجهزة', 'سيتم رفع بيانات وصور وبصمات جميع الطلاب إلى الأجهزة المختارة عبر ADMS.', 'بدء المزامنة', async sns => {
     const r = await window.api.admsPushToDevices({ sns });
@@ -1922,11 +1992,34 @@ const A = {
   },
   toggleAbsence: () => { db.settings.absenceEnabled = db.settings.absenceEnabled === false; save(); render(); toast(db.settings.absenceEnabled ? 'تم تفعيل احتساب الغياب' : 'تم تعطيل الغياب بالكامل', 'ok'); },
   clearSel: () => { ui.sel.clear(); updateBulkBar(); },
+  bulkExport: () => {
+    const list = db.students.filter(s => ui.sel.has(String(s.id)));
+    if (!list.length) return toast('حدد طالباً واحداً على الأقل', 'err');
+    const t = todayStr();
+    modal(`تصدير ${list.length} طالب محدد إلى Excel`, `<p class="note" style="margin:0 0 12px">سيتم تصدير ملف Excel يحتوي على الاسم والقسم وحالة الحضور/التأخير/الغياب للطلاب المحددين في التاريخ المختار.</p>${fld('تاريخ التقرير', 'day', t, 'type="date"')}`, v => {
+      const day = v.day || t;
+      const off = L.isOffDay(day, db.settings);
+      const rep = L.buildReport(db, day, day, { includeOffDayPunches: true });
+      const byId = new Map(rep.map(r => [String(r.id), r]));
+      const deptMap = new Map(db.departments.map(d => [d.id, d.name]));
+      const rows = list.slice().sort((a, b) => a.name.localeCompare(b.name, 'ar')).map(s => {
+        const r = byId.get(String(s.id));
+        const stTxt = r ? (STATUS[r.status] || r.status) : (off ? 'إجازة' : 'لم يبدأ الدوام');
+        return [s.id, s.name, deptMap.get(s.dept) || '-', r && r.first ? fmtTime(r.first) : '-', r && r.lateMin ? L.fmtMin(r.lateMin) : '-', stTxt];
+      });
+      xlsx(`طلاب-محددون-${day}.xlsx`, [{
+        name: day,
+        headers: ['رقم الطالب', 'الاسم', 'القسم', 'وقت الدخول', 'مدة التأخير', 'الحالة'],
+        widths: [18, 32, 18, 15, 16, 16],
+        rows
+      }]);
+    }, 'تصدير Excel');
+  },
   bulkDept: () => modal('تغيير قسم ' + ui.sel.size + ' طالب', `<div class="fld"><label>القسم الجديد</label><select name="dept">${deptOptions('')}</select></div>`, v => { db.students.forEach(s => { if (ui.sel.has(String(s.id))) s.dept = v.dept; }); save(); ui.sel.clear(); render(); toast('تم تغيير القسم', 'ok'); }),
   bulkShift: () => modal('تغيير وقت تحضير ' + ui.sel.size + ' طالب', `<div class="fld"><label>وقت التحضير الجديد</label><select name="shift"><option value="">الافتراضي</option>${db.shifts.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></div>`, v => { db.students.forEach(s => { if (ui.sel.has(String(s.id))) s.shift = v.shift; }); save(); ui.sel.clear(); render(); toast('تم تغيير وقت التحضير', 'ok'); }),
   bulkDel: () => modal('حذف الطلاب المحددين', 'سيتم حذف ' + ui.sel.size + ' طالب من البرنامج ومن أجهزة البصمة المتصلة. هل أنت متأكد؟', () => { const ids = [...ui.sel]; db.students = db.students.filter(s => !ui.sel.has(String(s.id))); ui.sel.clear(); save(); render(); deleteUsersBg(ids); }, 'نعم، احذف'),
   addStudent: () => studentForm(null),
-  pushAllStudents: () => pushUsersBg(db.students, false),
+  pushAllStudents: () => A.admsPushToDevices(),
   importStudentsModal: () => {
     modal('استيراد الطلاب من ملف Excel / CSV', `<div style="display:grid;gap:12px;line-height:1.8">
     <div><b>الصيغ المدعومة تلقائياً:</b></div>
@@ -2472,7 +2565,7 @@ function demoData() {
 function updateBulkBar() {
   const bar = $('#bulkBar');
   if (bar) {
-    bar.innerHTML = ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkPush">مزامنة للأجهزة</button><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : '';
+    bar.innerHTML = ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkPush">مزامنة للأجهزة</button><button class="btn sm ghost" data-act="bulkExport">تصدير Excel</button><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : '';
   }
   const sa = $('[data-selall]');
   if (sa) sa.checked = ui.filt.length > 0 && ui.filt.every(i => ui.sel.has(i));

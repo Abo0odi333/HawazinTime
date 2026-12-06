@@ -192,6 +192,7 @@ test('Share/VNet regressions: no undefined references, reverse-connect guard pre
   assert.ok(src.includes('function scheduleAdmsFlush()') && src.includes('DATA QUERY BIODATA') && src.includes('buildCutoffTimezoneCmd'), 'ADMS must batch writes, support BIODATA, TimeZone, and Cutoff');
   const app = fs.readFileSync(path.join(root, 'renderer', 'app.js'), 'utf8');
   assert.ok(app.includes('function pickDevicesModal(') && app.includes('bulkPush:') && app.includes('bulkExport:'), 'UI must provide device picker modal, bulkPush, and bulkExport');
+  assert.ok(app.includes('togglePerfMode:') && app.includes('root.dataset.perf'), 'Settings must include Best Performance toggle');
   assert.ok(!app.includes('الوردية'), 'the word الوردية must not be used');
 });
 

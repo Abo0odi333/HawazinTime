@@ -609,25 +609,53 @@ ipcMain.handle('file:openXlsx', async () => {
 
 const errText = e => (e && (e.message || e.err && e.err.message)) || String(e);
 
-// رفع أو تحديث طلاب على أجهزة البصمة عبر سيرفر ADMS
-ipcMain.handle('device:pushUsers', async (_e, { users }) => {
-  if (isClientConnectedCfg()) return await proxyAdmsToHost('pushUsers', { users });
-  const db = readDbCached();
-  if (!isAutoPushEnabled(db)) return { ok: true, skipped: true, okCount: 0, failCount: 0, queued: 0 };
+function resolveTargetSns(opts, db) {
+  const all = [...new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))])];
+  if (opts && Array.isArray(opts.sns) && opts.sns.length) {
+    return [...new Set(opts.sns.map(x => String(x || '').trim()).filter(Boolean))];
+  }
+  if (opts && opts.sn) return [String(opts.sn).trim()];
+  return all;
+}
+
+function queueStudentsToSns(sns, users, db, includeTemplates) {
   let queued = 0;
+  const byId = new Map(((db && db.students) || []).map(s => [String(s.id), s]));
+  const tpls = (db && db.fpTemplates) || {};
   for (const st of (users || [])) {
     const id = String(st.id);
-    const nm = String(st.name || id).replace(/[\t\r\n]/g, ' ');
-    const pri = st.isAdmin ? 14 : 0;
-    queued += queueAdmsAll(`DATA UPDATE USERINFO PIN=${id}\tName=${nm}\tPri=${pri}\tPasswd=\tCard=${st.card || ''}\tGrp=1\tTZ=0000000100000000`);
-    if (st.photo && st.photo.includes(',')) {
-      const b64 = st.photo.split(',')[1];
-      const sz = Buffer.from(b64, 'base64').length;
-      queued += queueAdmsAll(`DATA UPDATE USERPIC PIN=${id}\tFileName=${id}.jpg\tSize=${sz}\tContent=${b64}`);
+    const full = byId.get(id) || st;
+    const nm = String(st.name || full.name || id).replace(/[\t\r\n]/g, ' ');
+    const pri = (st.isAdmin !== undefined ? st.isAdmin : full.isAdmin) ? 14 : 0;
+    const card = st.card !== undefined ? st.card : (full.card || '');
+    const photo = st.photo || full.photo || '';
+    for (const sn of sns) {
+      if (queueAdmsCmd(sn, `DATA UPDATE USERINFO PIN=${id}\tName=${nm}\tPri=${pri}\tPasswd=\tCard=${card || ''}\tGrp=1\tTZ=0000000100000000`)) queued++;
+      if (photo && photo.includes(',')) {
+        const b64 = photo.split(',')[1];
+        const sz = Buffer.from(b64, 'base64').length;
+        if (queueAdmsCmd(sn, `DATA UPDATE USERPIC PIN=${id}\tFileName=${id}.jpg\tSize=${sz}\tContent=${b64}`)) queued++;
+      }
+      if (includeTemplates) {
+        for (const tp of Object.values(tpls)) {
+          if (!tp || String(tp.id) !== id || !tp.tmp) continue;
+          if (queueAdmsCmd(sn, `DATA UPDATE FINGERTMP PIN=${tp.id}\tFID=${tp.fid}\tSize=${tp.size || tp.tmp.length}\tValid=1\tTMP=${tp.tmp}`)) queued++;
+        }
+      }
     }
   }
-  const sns = new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))]);
-  return { ok: sns.size > 0, okCount: sns.size, failCount: 0, queued };
+  notifyAdmsProgress();
+  return queued;
+}
+
+// رفع أو تحديث طلاب على أجهزة البصمة عبر سيرفر ADMS
+ipcMain.handle('device:pushUsers', async (_e, { users, sns, includeTemplates, manual }) => {
+  if (isClientConnectedCfg()) return await proxyAdmsToHost('pushUsers', { users, sns, includeTemplates: !!includeTemplates, manual: !!manual });
+  const db = readDbCached();
+  if (!manual && !isAutoPushEnabled(db)) return { ok: true, skipped: true, okCount: 0, failCount: 0, queued: 0 };
+  const targetSns = resolveTargetSns({ sns }, db);
+  const queued = queueStudentsToSns(targetSns, users, db, !!includeTemplates);
+  return { ok: targetSns.length > 0, okCount: targetSns.length, count: targetSns.length, failCount: 0, queued };
 });
 
 // حذف طلاب من أجهزة البصمة عبر سيرفر ADMS
@@ -1582,20 +1610,19 @@ ipcMain.handle('adms:restart', () => {
   startAdmsServer();
   return getAdmsStatusPayload();
 });
-ipcMain.handle('adms:syncAll', async () => {
-  if (isClientConnectedCfg()) return await proxyAdmsToHost('pushToDevices', {});
+ipcMain.handle('adms:syncAll', async (_e, opts) => {
+  if (isClientConnectedCfg()) return await proxyAdmsToHost('pushToDevices', opts || {});
   const db = readDbCached();
-  const sns = new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))]);
+  const sns = resolveTargetSns(opts, db);
   let queued = 0;
   for (const sn of sns) queued += queueFullSyncToSn(sn, db);
   notifyAdmsProgress();
-  return { ok: true, count: sns.size, queued };
+  return { ok: sns.length > 0, count: sns.length, queued };
 });
 ipcMain.handle('adms:pushToDevices', async (_e, opts) => {
   if (isClientConnectedCfg()) return await proxyAdmsToHost('pushToDevices', opts || {});
   const db = readDbCached();
-  const targetSn = opts && opts.sn ? String(opts.sn) : '';
-  const sns = targetSn ? [targetSn] : [...new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))])];
+  const sns = resolveTargetSns(opts, db);
   let queued = 0;
   for (const sn of sns) queued += queueFullSyncToSn(sn, db);
   notifyAdmsProgress();
@@ -1604,8 +1631,7 @@ ipcMain.handle('adms:pushToDevices', async (_e, opts) => {
 ipcMain.handle('adms:pullFromDevices', async (_e, opts) => {
   if (isClientConnectedCfg()) return await proxyAdmsToHost('pullFromDevices', opts || {});
   const db = readDbCached();
-  const targetSn = opts && opts.sn ? String(opts.sn) : '';
-  const sns = targetSn ? [targetSn] : [...new Set([...admsState.connectedSns, ...((db && db.devices || []).map(d => d.sn).filter(Boolean))])];
+  const sns = resolveTargetSns(opts, db);
   admsState.pullUntil = Date.now() + 5 * 60 * 1000;
   let queued = 0;
   for (const sn of sns) {
@@ -2284,14 +2310,14 @@ function startShareServer() {
                 const pl = body.payload || {};
                 const snsAll = [...new Set([...admsState.connectedSns, ...((cur && cur.devices || []).map(d => d.sn).filter(Boolean))])];
                 if (act === 'pushToDevices') {
-                  const sns = pl.sn ? [String(pl.sn)] : snsAll;
+                  const sns = resolveTargetSns(pl, cur);
                   let queued = 0;
                   for (const sn of sns) queued += queueFullSyncToSn(sn, cur);
                   notifyAdmsProgress();
                   return sendJson(200, { ok: sns.length > 0, count: sns.length, queued });
                 }
                 if (act === 'pullFromDevices') {
-                  const sns = pl.sn ? [String(pl.sn)] : snsAll;
+                  const sns = resolveTargetSns(pl, cur);
                   admsState.pullUntil = Date.now() + 5 * 60 * 1000;
                   let queued = 0;
                   for (const sn of sns) {
@@ -2331,21 +2357,10 @@ function startShareServer() {
                   return sendJson(200, { ok: true });
                 }
                 if (act === 'pushUsers') {
-                  if (!isAutoPushEnabled(cur)) return sendJson(200, { ok: true, skipped: true, okCount: 0, failCount: 0, queued: 0 });
-                  let queued = 0;
-                  for (const st of (pl.users || [])) {
-                    const id = String(st.id);
-                    const nm = String(st.name || id).replace(/[\t\r\n]/g, ' ');
-                    const pri = st.isAdmin ? 14 : 0;
-    queued += queueAdmsAll(`DATA UPDATE USERINFO PIN=${id}\tName=${nm}\tPri=${pri}\tPasswd=\tCard=${st.card || ''}\tGrp=1\tTZ=0000000100000000`);
-                    if (st.photo && st.photo.includes(',')) {
-                      const b64 = st.photo.split(',')[1];
-                      const sz = Buffer.from(b64, 'base64').length;
-                      queued += queueAdmsAll(`DATA UPDATE USERPIC PIN=${id}\tFileName=${id}.jpg\tSize=${sz}\tContent=${b64}`);
-                    }
-                  }
-                  notifyAdmsProgress();
-                  return sendJson(200, { ok: snsAll.length > 0, okCount: snsAll.length, failCount: 0, queued });
+                  if (!pl.manual && !isAutoPushEnabled(cur)) return sendJson(200, { ok: true, skipped: true, okCount: 0, failCount: 0, queued: 0 });
+                  const sns = resolveTargetSns(pl, cur);
+                  const queued = queueStudentsToSns(sns, pl.users || [], cur, !!pl.includeTemplates);
+                  return sendJson(200, { ok: sns.length > 0, okCount: sns.length, count: sns.length, failCount: 0, queued });
                 }
                 if (act === 'deleteUsers') {
                   if (!isAutoPushEnabled(cur)) return sendJson(200, { ok: true, skipped: true, okCount: 0, failCount: 0, queued: 0 });

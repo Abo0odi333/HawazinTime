@@ -421,7 +421,9 @@ PAGES.dashboard = () => {
     if (ad) return ad.state === 'online' || ad.state === 'transferring';
     return d.status === 'online';
   }).length, off = db.devices.length - on;
-  const dept = db.departments.map(d => { const r = rows.filter(x => x.dept === d.name); const cnt = r.filter(x => x.status === 'present' || x.status === 'late').length; const p = r.length ? Math.round((cnt / r.length) * 1000) / 10 : 0; return { n: d.name, p, cnt, tot: r.length }; });
+  const deptTotals = new Map();
+  for (const s of db.students) deptTotals.set(s.dept, (deptTotals.get(s.dept) || 0) + 1);
+  const dept = db.departments.map(d => { const r = rows.filter(x => x.dept === d.name); const cnt = r.filter(x => x.status === 'present' || x.status === 'late').length; const tot = deptTotals.get(d.id) || 0; const p = tot ? Math.round((cnt / tot) * 1000) / 10 : 0; return { n: d.name, p, cnt, tot }; });
   const mx = Math.max(1, ...dept.map(d => d.p));
   const studentById = new Map(db.students.map(s => [String(s.id), s]));
   const devById = new Map(db.devices.map(d => [d.id, d]));

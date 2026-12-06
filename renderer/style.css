@@ -472,3 +472,24 @@ html[data-mode="dark"] input[type="month"]::-webkit-calendar-picker-indicator{
 /* Clickable Dashboard KPI cards */
 .card.stat.clickable{cursor:pointer;transition:transform .14s ease,border-color .14s ease,box-shadow .14s ease}
 .card.stat.clickable:hover{transform:translateY(-2px);border-color:var(--g);box-shadow:0 6px 16px rgba(var(--g-rgb),.12)}
+
+/* Best Performance Mode (lightweight mode for low-spec PCs) */
+html[data-perf="on"] *,
+html[data-perf="on"] *::before,
+html[data-perf="on"] *::after{
+  animation:none!important;
+  transition:none!important;
+  backdrop-filter:none!important;
+  -webkit-backdrop-filter:none!important;
+}
+html[data-perf="on"] .card,
+html[data-perf="on"] .modal,
+html[data-perf="on"] .lock-card,
+html[data-perf="on"] .toast,
+html[data-perf="on"] .btn,
+html[data-perf="on"] .qs-drop{
+  box-shadow:none!important;
+}
+html[data-perf="on"] .card.stat.clickable:hover{transform:none!important;box-shadow:none!important}
+html[data-perf="on"] .st-gif{display:none!important}
+html[data-perf="on"] .dev-st::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor;display:inline-block;flex:none}

@@ -115,7 +115,7 @@ function runDailyAutoBackup() {
 let lastKnownStudentCount = 0;
 let dbFileRev = 0;
 // إعدادات خاصة بكل جهاز أو بالجهاز الرئيسي فقط — ما تنتقل بين الأجهزة أبداً
-const PROTECTED_SETTINGS = ['license', 'sharedClients', 'theme', 'lang', 'dashLayout', 'homeSide', 'appLock', 'timeFormat'];
+const PROTECTED_SETTINGS = ['license', 'sharedClients', 'theme', 'lang', 'dashLayout', 'homeSide', 'appLock', 'timeFormat', 'perfMode'];
 // آخر نسخ حمّلتها الواجهة (base) عشان نحسب فقط التعديلات الفعلية عند الحفظ وندمجها بدون مسح بيانات الآخرين
 const dbSnapshots = new Map();
 let dbLoadSeq = 0;

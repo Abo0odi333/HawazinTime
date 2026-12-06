@@ -222,13 +222,18 @@ function shadeHex(rgb, factor) {
   const c = v => Math.max(0, Math.min(255, Math.round(v * factor)));
   return '#' + [c(rgb[0]), c(rgb[1]), c(rgb[2])].map(x => x.toString(16).padStart(2, '0')).join('');
 }
+function isPerfMode() {
+  return Boolean(db && db.settings && db.settings.perfMode === true);
+}
 function applyTheme() {
   const th = Object.assign({ mode: 'light', accent: 'purple', customColor: '', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' }, db && db.settings && db.settings.theme);
+  const perf = isPerfMode();
   const lang = (db && db.settings && db.settings.lang) === 'en' ? 'en' : 'ar';
   const root = document.documentElement;
   root.dataset.mode = th.mode;
   root.dataset.accent = th.accent;
-  root.dataset.grad = th.gradient === true ? 'on' : 'off';
+  root.dataset.perf = perf ? 'on' : 'off';
+  root.dataset.grad = (!perf && th.gradient === true) ? 'on' : 'off';
   root.dataset.font = th.fontSize || 'md';
   root.dataset.radius = th.radius || 'med';
   root.dataset.density = th.density || 'cozy';
@@ -351,7 +356,7 @@ const deptName = id => (db.departments.find(d => d.id === id) || {}).name || '-'
 const shiftOf = s => db.shifts.find(x => x.id === s.shift) || db.shifts.find(x => x.id === db.settings.defaultShift) || db.shifts[0];
 const todayStr = () => L.dayKey(Date.now());
 const normDigits = s => String(s ?? '').replace(/[٠-٩]/g, d => '0123456789'['٠١٢٣٤٥٦٧٨٩'.indexOf(d)]).replace(/[۰-۹]/g, d => '0123456789'['۰۱۲۳۴۵۶۷۸۹'.indexOf(d)]).trim();
-const avHtml = (st, fallback, sm) => `<div class="av${sm ? ' sm' : ''}">${st && st.photo ? `<img src="${st.photo}" alt="">` : esc(String(fallback || (st && st.name) || '?').trim().charAt(0))}</div>`;
+const avHtml = (st, fallback, sm) => `<div class="av${sm ? ' sm' : ''}">${(!isPerfMode() && st && st.photo) ? `<img src="${st.photo}" alt="">` : esc(String(fallback || (st && st.name) || '?').trim().charAt(0))}</div>`;
 
 async function pushUsersBg(users, silent) {
   if (!users || !users.length || !db.devices.length || !window.api.pushUsers) return;
@@ -884,6 +889,13 @@ PAGES.settings = () => {
 
   <div class="card pad" style="display:grid;gap:14px">
     <h3 style="margin:0">التشغيل والإشعارات</h3>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 14px;border-radius:12px;background:var(--ghost)">
+      <div>
+        <div style="font-weight:700">أفضل أداء</div>
+        <div class="note" style="margin:2px 0 0">يزيل الحركات والشفافيات والظلال والصور المصغرة ويخفّض عمليات الخلفية لتسريع التطبيق على الأجهزة الضعيفة (خاص بهذا الجهاز).</div>
+      </div>
+      <label class="switch"><input type="checkbox" data-act-chg="togglePerfMode" ${s.perfMode === true ? 'checked' : ''}><span></span></label>
+    </div>
     <div style="display:flex;align-items:center;justify-content:space-between;gap:16px">
       <div>
         <div style="font-weight:700">التشغيل التلقائي مع الجهاز</div>
@@ -1424,7 +1436,8 @@ function saveLocalUiPrefs() {
       dashLayout: db.settings.dashLayout,
       homeSide: db.settings.homeSide,
       appLock: db.settings.appLock,
-      timeFormat: db.settings.timeFormat
+      timeFormat: db.settings.timeFormat,
+      perfMode: db.settings.perfMode === true
     }));
   } catch {}
 }
@@ -1432,6 +1445,7 @@ function applyLocalUiPrefsToDb() {
   if (!db || !db.settings) return;
   const p = loadLocalUiPrefs();
   if (!p) return;
+  if (typeof p.perfMode === 'boolean') db.settings.perfMode = p.perfMode;
   if (isConnectedClient()) {
     if (p.theme) db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' }, p.theme);
     if (p.lang) db.settings.lang = p.lang;
@@ -2438,6 +2452,15 @@ const A = {
   openQuickSearch: () => { ui.quickSearch = true; const sb = $('#topSearch'), inp = $('#qsInp'); if (sb) sb.classList.add('open'); if (inp) { inp.focus(); inp.select(); } fillQsList(); },
   closeQuickSearch: () => { ui.quickSearch = false; ui.qsQuery = ''; const sb = $('#topSearch'), inp = $('#qsInp'); if (sb) sb.classList.remove('open'); if (inp) { inp.value = ''; inp.blur(); } },
   toggleAlwaysPresent: el => { const s = db.students.find(x => String(x.id) === el.dataset.id); if (s) { s.alwaysPresent = !!el.checked; save(); flushSave(); toast(s.alwaysPresent ? `تم تفعيل الحضور الدائم لـ ${s.name}` : `تم إلغاء الحضور الدائم لـ ${s.name}`, 'ok'); } },
+  togglePerfMode: async el => {
+    db.settings.perfMode = !!el.checked;
+    ui.limit = db.settings.perfMode ? 50 : 80;
+    saveLocalUiPrefs();
+    applyTheme();
+    if (!isConnectedClient()) await window.api.save(db);
+    toast(db.settings.perfMode ? 'تم تفعيل وضع أفضل أداء — التطبيق الآن بأخف وأسرع حالة' : 'تم إيقاف وضع أفضل أداء وعادت التأثيرات الكاملة', 'ok');
+    render();
+  },
   toggleAutoLaunch: async el => { ui.autoLaunch = await window.api.setAutoLaunch(!!el.checked); toast(ui.autoLaunch ? 'تم تفعيل التشغيل التلقائي مع الجهاز' : 'تم إيقاف التشغيل التلقائي', 'ok'); render(); },
   toggleTray: async el => { db.settings.minimizeToTray = !!el.checked; await window.api.save(db); toast(db.settings.minimizeToTray ? 'سيبقى التطبيق في الخلفية عند الإغلاق' : 'سيُغلق التطبيق نهائياً عند الإغلاق', 'ok'); },
   toggleNotif: async el => { db.settings.desktopNotif = !!el.checked; await window.api.save(db); toast(db.settings.desktopNotif ? 'تم تفعيل إشعارات ويندوز' : 'تم إيقاف إشعارات ويندوز', 'ok'); },
@@ -2587,6 +2610,7 @@ function fillQsList() {
   const items = [];
   const settingShortcuts = [
     ['لغة التطبيق / Language', 'settings', 'إعداد'],
+    ['أفضل أداء (وضع الأجهزة الضعيفة)', 'settings', 'إعداد'],
     ['تنسيق الوقت 12 / 24 ساعة', 'settings', 'إعداد'],
     ['قفل التطبيق بكلمة مرور', 'settings', 'إعداد'],
     ['وضع المظهر (فاتح / غامق) والألوان', 'appearance', 'مظهر'],
@@ -3056,7 +3080,10 @@ document.addEventListener('dragend', () => {
   }
   if (window.api.admsStatus) {
     const admsSig = o => JSON.stringify(o, (k, v) => (k === 'lastSeen' ? undefined : v));
+    let admsPollTicks = 0;
     setInterval(() => {
+      admsPollTicks++;
+      if (isPerfMode() && (admsPollTicks % 3 !== 0)) return;
       if (ui.page === 'dashboard' || ui.page === 'devices' || ui.page === 'adms') {
         ui._admsFetchAt = Date.now();
         window.api.admsStatus().then(st => {
@@ -3106,6 +3133,11 @@ document.addEventListener('dragend', () => {
   function playSplash(ms = 3650, fresh = true) {
     if (!splashHtml) return;
     clearTimeout(splashT1); clearTimeout(splashT2);
+    if (isPerfMode()) {
+      const old = $('#splash');
+      if (old) old.remove();
+      return;
+    }
     if (fresh) {
       const old = $('#splash');
       if (old) old.remove();

@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('api', {
   admsSyncAll: () => ipcRenderer.invoke('adms:syncAll'),
   admsPushToDevices: opts => ipcRenderer.invoke('adms:pushToDevices', opts),
   admsPullFromDevices: opts => ipcRenderer.invoke('adms:pullFromDevices', opts),
+  admsSyncTime: opts => ipcRenderer.invoke('adms:syncTime', opts),
+  admsSyncCutoff: opts => ipcRenderer.invoke('adms:syncCutoff', opts),
   admsCancelCmd: id => ipcRenderer.invoke('adms:cancelCmd', { id }),
   admsCancelAll: opts => ipcRenderer.invoke('adms:cancelAll', opts),
   admsReboot: sn => ipcRenderer.invoke('adms:reboot', { sn }),

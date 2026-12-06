@@ -188,7 +188,9 @@ test('Share/VNet regressions: no undefined references, reverse-connect guard pre
   assert.ok(src.includes("type: 'leave'") && src.includes("dec.type === 'leave'"), 'VNet must broadcast and honor explicit leave messages on disconnect');
   assert.ok(src.includes('vnetFailCounts') && src.includes('let vnetPolling = false'), 'VNet must evict unreachable peers and guard against overlapping polls');
   assert.ok(src.includes('function cleanupOldUpdateFiles()'), 'startup must clean up old update installers from temp folder');
+  assert.ok(src.includes('function resolveTargetSns(') && src.includes('function queueStudentsToSns('), 'ADMS must support targeted multi-device sns and selected-student template sync');
   const app = fs.readFileSync(path.join(root, 'renderer', 'app.js'), 'utf8');
+  assert.ok(app.includes('function pickDevicesModal(') && app.includes('bulkPush:'), 'UI must provide device picker modal and bulkPush for selected students');
   assert.ok(!app.includes('الوردية'), 'the word الوردية must not be used');
 });
 

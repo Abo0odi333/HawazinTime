@@ -692,6 +692,25 @@ ipcMain.handle('update:check', async () => {
   }
 });
 
+function cleanupOldUpdateFiles() {
+  try {
+    const dir = os.tmpdir();
+    const curVer = app.getVersion();
+    for (const f of fs.readdirSync(dir)) {
+      if (f === 'hawazintime-updater.bat') {
+        try { fs.unlinkSync(path.join(dir, f)); } catch {}
+        continue;
+      }
+      const m = f.match(/^HawazinTime-(?:Update|Setup|update)-(.+)\.exe$/);
+      if (!m) continue;
+      const tag = m[1];
+      // إذا كان الملف لنسخة أحدث محمّلة مسبقاً وبانتظار التثبيت نبقيه، وأي نسخة حالية أو أقدم أو بختم زمني نحذفها
+      if (/^\d+\.\d+\.\d+/.test(tag) && cmpVer(tag, curVer) > 0) continue;
+      try { fs.unlinkSync(path.join(dir, f)); } catch {}
+    }
+  } catch {}
+}
+
 ipcMain.handle('update:downloadOnly', async (e, { downloadUrl, version }) => {
   if (!downloadUrl) return { ok: false, error: 'رابط التحميل غير متوفر' };
   try {
@@ -843,7 +862,7 @@ async function buildReportXlsxBuffer(kind, db) {
   const ExcelJS = require('exceljs');
   const today = Logic.dayKey(Date.now());
   const ab = db.settings.absenceEnabled !== false;
-  let rows = Logic.buildReport(db, today, today, {});
+  let rows = Logic.buildReport(db, today, today, { includeOffDayPunches: true });
   const meta = {
     all: { title: 'ملف التحضير', file: `التحضير-${today}.xlsx` },
     present: { title: 'ملف الحضور', file: `الحضور-${today}.xlsx` },
@@ -3190,6 +3209,7 @@ ipcMain.handle('vnet:unkick', async (_e, { hostname, ip }) => {
 
 if (gotLock) {
   app.whenReady().then(() => {
+    cleanupOldUpdateFiles();
     createWindow();
     runDailyAutoBackup();
     setInterval(runDailyAutoBackup, 6 * 3600 * 1000);

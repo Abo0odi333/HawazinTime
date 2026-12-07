@@ -1,0 +1,613 @@
+use crate::adms::{
+    build_cutoff_timezone_cmds, flush_adms_db_now, get_adms_status_payload, get_adms_timezone,
+    notify_adms_progress, probe_adms_device_impl, queue_adms_all, queue_adms_cmd,
+    queue_full_sync_to_sn, queue_students_to_sns, resolve_target_sns, ADMS_STATE,
+};
+use crate::db::{
+    append_activity_log, current_share_rev, get_rev_snapshot, get_share_auth_cfg,
+    is_auto_push_enabled, is_client_connected_cfg, is_host_activated, random_hex, read_connect_cfg,
+    read_db_cached, read_db_file, write_connect_cfg, write_db_file, PROTECTED_SETTINGS,
+};
+use crate::logic::{apply_db_patch, compute_db_patch, now_ms};
+use crate::system::{get_local_ips, host_name};
+use crate::vnet::{is_vnet_kicked, norm_ip, vnet_secret_hash, vnet_virtual_ip, VNET_STATE};
+use axum::extract::{ConnectInfo, Query};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
+use axum::Router;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use once_cell::sync::Lazy;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::net::SocketAddr;
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter};
+
+pub const SHARE_HTTP_PORT: u16 = 47821;
+pub const SHARE_UDP_PORT: u16 = 47822;
+
+pub struct ShareState {
+    pub host_id: String,
+    pub requests: HashMap<String, Value>,
+    pub peers: HashMap<String, Value>,
+    pub client_seen: HashMap<String, i64>,
+    pub client_req: Option<Value>,
+    pub sync_gen: u64,
+    pub app: Option<AppHandle>,
+    pub app_version: String,
+}
+
+pub static SHARE_STATE: Lazy<Mutex<ShareState>> = Lazy::new(|| {
+    Mutex::new(ShareState {
+        host_id: random_hex(6),
+        requests: HashMap::new(),
+        peers: HashMap::new(),
+        client_seen: HashMap::new(),
+        client_req: None,
+        sync_gen: 0,
+        app: None,
+        app_version: "2.0.0".to_string(),
+    })
+});
+
+pub fn set_app_handle(app: AppHandle, version: String) {
+    if let Ok(mut st) = SHARE_STATE.lock() {
+        st.app = Some(app);
+        st.app_version = version;
+    }
+}
+
+pub fn host_base_url(host_ip: &str, host_port: u16) -> String {
+    let s = host_ip.trim().trim_end_matches('/');
+    if s.starts_with("http://") || s.starts_with("https://") {
+        s.to_string()
+    } else {
+        format!("http://{s}:{host_port}")
+    }
+}
+
+pub fn active_share_client_ids() -> HashSet<String> {
+    let mut ids = HashSet::new();
+    let now = now_ms();
+    if let Ok(st) = SHARE_STATE.lock() {
+        for (cid, &ts) in &st.client_seen {
+            if now - ts < 20_000 {
+                ids.insert(cid.clone());
+            }
+        }
+    }
+    ids
+}
+
+fn reverse_connect_block(other_client_id: &str) -> Option<String> {
+    let c = is_client_connected_cfg()?;
+    let hcid = c.get("hostClientId").and_then(|v| v.as_str()).unwrap_or("");
+    if !hcid.is_empty() && hcid == other_client_id {
+        let hnm = c.get("hostName").and_then(|v| v.as_str()).unwrap_or("جهازك");
+        return Some(format!("هذا الجهاز متصل بلوحتك حالياً ({hnm}) — لا يمكن الاتصال بالاتجاهين في نفس الوقت"));
+    }
+    let hnm = c.get("hostName").and_then(|v| v.as_str()).unwrap_or("جهاز آخر");
+    Some(format!("هذا الجهاز متصل بلوحة «{hnm}» حالياً — افصل أولاً قبل الاتصال بلوحته"))
+}
+
+pub fn notify_share_update() {
+    let payload = get_share_status_payload();
+    if let Ok(st) = SHARE_STATE.lock() {
+        if let Some(ref app) = st.app {
+            let _ = app.emit("share:update", payload);
+        }
+    }
+    crate::vnet::notify_vnet_update();
+}
+
+pub fn get_share_status_payload() -> Value {
+    let db = read_db_cached();
+    let now = now_ms();
+    let c = read_connect_cfg();
+    let clients = db
+        .as_ref()
+        .and_then(|d| d.pointer("/settings/sharedClients"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let (pass_only, pass) = get_share_auth_cfg(db.as_ref());
+    let mut peers = Vec::new();
+    if let Ok(vst) = VNET_STATE.lock() {
+        if vst.running {
+            let my_cid = c.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
+            for p in &vst.peers {
+                let is_self = p.get("isSelf").and_then(|v| v.as_bool()).unwrap_or(false);
+                let url = p.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let pcid = p.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
+                if !is_self && !url.is_empty() && pcid != my_cid {
+                    peers.push(json!({
+                        "hostId": format!("vnet-{pcid}"),
+                        "hostName": p.get("hostname").and_then(|v| v.as_str()).unwrap_or("جهاز"),
+                        "ip": url,
+                        "port": SHARE_HTTP_PORT,
+                        "vnet": true,
+                        "vip": p.get("ipv4").and_then(|v| v.as_str()).unwrap_or("")
+                    }));
+                }
+            }
+        }
+    }
+    let reqs: Vec<Value> = SHARE_STATE
+        .lock()
+        .map(|st| {
+            st.requests
+                .values()
+                .filter(|r| now - r.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0) < 300_000)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let app_ver = SHARE_STATE.lock().map(|s| s.app_version.clone()).unwrap_or_else(|_| "2.0.0".into());
+
+    json!({
+        "port": SHARE_HTTP_PORT,
+        "hostName": host_name(),
+        "hostVersion": app_ver,
+        "ips": get_local_ips(),
+        "activated": is_host_activated(db.as_ref()),
+        "connectMode": {
+            "enabled": c.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
+            "hostIp": c.get("hostIp").and_then(|v| v.as_str()).unwrap_or(""),
+            "hostPort": c.get("hostPort").and_then(|v| v.as_u64()).unwrap_or(SHARE_HTTP_PORT as u64),
+            "hostName": c.get("hostName").and_then(|v| v.as_str()).unwrap_or(""),
+            "hostClientId": c.get("hostClientId").and_then(|v| v.as_str()).unwrap_or(""),
+            "token": c.get("token").and_then(|v| v.as_str()).unwrap_or(""),
+            "savedHosts": c.get("savedHosts").and_then(|v| v.as_array()).cloned().unwrap_or_default()
+        },
+        "auth": {"passwordOnly": pass_only, "password": pass},
+        "vnet": crate::vnet::get_vnet_status_payload(),
+        "peers": peers,
+        "requests": reqs,
+        "clients": clients.iter().map(|cl| json!({
+            "clientId": cl.get("clientId").and_then(|v| v.as_str()).unwrap_or(""),
+            "clientName": cl.get("clientName").and_then(|v| v.as_str()).unwrap_or(""),
+            "ip": cl.get("ip").and_then(|v| v.as_str()).unwrap_or(""),
+            "approvedAt": cl.get("approvedAt").and_then(|v| v.as_i64()).unwrap_or(0)
+        })).collect::<Vec<_>>()
+    })
+}
+
+pub async fn proxy_adms_to_host(action: &str, payload: Value) -> Value {
+    let Some(c) = is_client_connected_cfg() else {
+        return json!({"ok": false, "error": "غير متصل بجهاز رئيسي"});
+    };
+    let ip = c.get("hostIp").and_then(|v| v.as_str()).unwrap_or("");
+    let port = c.get("hostPort").and_then(|v| v.as_u64()).unwrap_or(SHARE_HTTP_PORT as u64) as u16;
+    let token = c.get("token").and_then(|v| v.as_str()).unwrap_or("");
+    let ver = SHARE_STATE.lock().map(|s| s.app_version.clone()).unwrap_or_else(|_| "2.0.0".into());
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .unwrap_or_default();
+    match client
+        .post(format!("{}/share/adms/action", host_base_url(ip, port)))
+        .header("x-share-token", token)
+        .header("x-app-version", ver)
+        .json(&json!({"action": action, "payload": payload}))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_else(|_| json!({"ok": false})),
+        _ => json!({"ok": false, "error": "تعذر التواصل مع الجهاز الرئيسي"}),
+    }
+}
+
+pub fn stop_client_sync_stream() {
+    if let Ok(mut st) = SHARE_STATE.lock() {
+        st.sync_gen += 1;
+    }
+}
+
+pub fn start_client_sync_stream() {
+    stop_client_sync_stream();
+    let Some(c) = is_client_connected_cfg() else {
+        return;
+    };
+    let ip = c.get("hostIp").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let port = c.get("hostPort").and_then(|v| v.as_u64()).unwrap_or(SHARE_HTTP_PORT as u64) as u16;
+    let token = c.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let (my_gen, app_opt, ver) = {
+        let Ok(mut st) = SHARE_STATE.lock() else {
+            return;
+        };
+        st.sync_gen += 1;
+        (st.sync_gen, st.app.clone(), st.app_version.clone())
+    };
+
+    tokio::spawn(async move {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(8))
+            .build()
+            .unwrap_or_default();
+        let mut last_rev = String::new();
+        let mut offline_reported = false;
+        loop {
+            let alive = SHARE_STATE.lock().map(|s| s.sync_gen == my_gen).unwrap_or(false);
+            if !alive {
+                break;
+            }
+            let url = format!("{}/share/rev", host_base_url(&ip, port));
+            match client
+                .get(&url)
+                .header("x-share-token", &token)
+                .header("x-app-version", &ver)
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => {
+                    if offline_reported {
+                        offline_reported = false;
+                        if let Some(ref app) = app_opt {
+                            let _ = app.emit("share:hostOffline", false);
+                        }
+                    }
+                    if let Ok(j) = r.json::<Value>().await {
+                        let rev = j.get("rev").map(|v| v.to_string()).unwrap_or_default();
+                        if !last_rev.is_empty() && rev != last_rev {
+                            if let Some(ref app) = app_opt {
+                                let _ = app.emit("db:reload", ());
+                            }
+                        }
+                        if !rev.is_empty() {
+                            last_rev = rev;
+                        }
+                    }
+                }
+                Ok(r) if r.status().as_u16() == 401 => {
+                    let mut cfg = read_connect_cfg();
+                    cfg["enabled"] = json!(false);
+                    cfg["token"] = json!("");
+                    let _ = write_connect_cfg(&cfg);
+                    if let Some(ref app) = app_opt {
+                        let _ = app.emit("share:revoked", json!({"error": "تم إلغاء صلاحية الاتصال من الجهاز الرئيسي"}));
+                    }
+                    break;
+                }
+                Ok(r) if r.status().as_u16() == 426 => {
+                    let j = r.json::<Value>().await.unwrap_or_else(|_| json!({}));
+                    if let Some(ref app) = app_opt {
+                        let _ = app.emit("share:versionMismatch", json!({"hostVersion": j.get("hostVersion").and_then(|v| v.as_str()).unwrap_or(""), "clientVersion": ver}));
+                    }
+                }
+                _ => {
+                    if !offline_reported {
+                        offline_reported = true;
+                        if let Some(ref app) = app_opt {
+                            let _ = app.emit("share:hostOffline", true);
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        }
+    });
+}
+
+fn auth_client_headers(headers: &HeaderMap) -> Result<(Value, String), (StatusCode, String)> {
+    let token = headers.get("x-share-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let c_ver = headers.get("x-app-version").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let h_ver = SHARE_STATE.lock().map(|s| s.app_version.clone()).unwrap_or_else(|_| "2.0.0".into());
+    if !c_ver.is_empty() && c_ver != h_ver {
+        return Err((
+            StatusCode::UPGRADE_REQUIRED,
+            json!({"ok": false, "error": "version_mismatch", "hostVersion": h_ver, "clientVersion": c_ver}).to_string(),
+        ));
+    }
+    let Some(db) = read_db_cached() else {
+        return Err((StatusCode::UNAUTHORIZED, json!({"ok": false, "error": "Unauthorized"}).to_string()));
+    };
+    let client = db
+        .pointer("/settings/sharedClients")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.iter().find(|x| x.get("token").and_then(|t| t.as_str()) == Some(token)))
+        .cloned();
+    let Some(cl) = client else {
+        return Err((StatusCode::UNAUTHORIZED, json!({"ok": false, "error": "Unauthorized"}).to_string()));
+    };
+    let cid = cl.get("clientId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if let Some(blk) = reverse_connect_block(&cid) {
+        return Err((StatusCode::CONFLICT, json!({"ok": false, "error": blk, "busy": true}).to_string()));
+    }
+    if let Ok(mut st) = SHARE_STATE.lock() {
+        st.client_seen.insert(cid.clone(), now_ms());
+    }
+    Ok((db, cid))
+}
+
+pub fn start_share_server() {
+    tokio::spawn(async move {
+        let app = Router::new()
+            .route("/share/info", get(share_info))
+            .route("/share/rev", get(share_rev))
+            .route("/share/db", get(share_db_get).post(share_db_post))
+            .route("/share/adms/status", get(share_adms_status))
+            .route("/share/adms/action", post(share_adms_action))
+            .route("/share/vnet/direct-connect", post(share_vnet_direct_connect));
+
+        let addr = SocketAddr::from(([0, 0, 0, 0], SHARE_HTTP_PORT));
+        if let Ok(listener) = tokio::net::TcpListener::bind(addr).await {
+            let _ = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+        }
+    });
+}
+
+async fn share_info() -> impl IntoResponse {
+    let db = read_db_cached();
+    let c = read_connect_cfg();
+    let (hid, hver) = SHARE_STATE
+        .lock()
+        .map(|s| (s.host_id.clone(), s.app_version.clone()))
+        .unwrap_or_else(|_| (String::new(), "2.0.0".into()));
+    (
+        StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        json!({
+            "ok": true,
+            "hostId": hid,
+            "hostClientId": c.get("clientId").and_then(|v| v.as_str()).unwrap_or(""),
+            "hostName": host_name(),
+            "hostVersion": hver,
+            "port": SHARE_HTTP_PORT,
+            "activated": is_host_activated(db.as_ref()),
+            "ips": get_local_ips()
+        })
+        .to_string(),
+    )
+}
+
+async fn share_rev(headers: HeaderMap) -> impl IntoResponse {
+    if let Err((st, body)) = auth_client_headers(&headers) {
+        return (st, [(axum::http::header::CONTENT_TYPE, "application/json")], body);
+    }
+    let rev = current_share_rev();
+    (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"rev": rev}).to_string())
+}
+
+async fn share_db_get(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {
+    let (db, _cid) = match auth_client_headers(&headers) {
+        Ok(x) => x,
+        Err((st, body)) => return (st, HeaderMap::new(), body.into_bytes()),
+    };
+    let rev = current_share_rev();
+    let mut out_hdr = HeaderMap::new();
+    out_hdr.insert("content-type", HeaderValue::from_static("application/json"));
+    if let Ok(v) = HeaderValue::from_str(&rev.to_string()) {
+        out_hdr.insert("x-db-rev", v);
+    }
+    let payload_bytes = if let Some(since_str) = q.get("since") {
+        if let Ok(since_rev) = since_str.parse::<u64>() {
+            if since_rev == rev {
+                out_hdr.insert("x-db-delta", HeaderValue::from_static("1"));
+                json!({"_unchanged": true}).to_string().into_bytes()
+            } else if let Some(base) = get_rev_snapshot(since_rev) {
+                let (patch, _) = compute_db_patch(Some(&base), &db, &[]);
+                out_hdr.insert("x-db-delta", HeaderValue::from_static("1"));
+                json!({"_delta": patch}).to_string().into_bytes()
+            } else {
+                serde_json::to_vec(&db).unwrap_or_default()
+            }
+        } else {
+            serde_json::to_vec(&db).unwrap_or_default()
+        }
+    } else {
+        serde_json::to_vec(&db).unwrap_or_default()
+    };
+
+    let accepts_gz = headers
+        .get("accept-encoding")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.contains("gzip"))
+        .unwrap_or(false);
+    if accepts_gz {
+        let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+        if enc.write_all(&payload_bytes).is_ok() {
+            if let Ok(gz) = enc.finish() {
+                out_hdr.insert("content-encoding", HeaderValue::from_static("gzip"));
+                return (StatusCode::OK, out_hdr, gz);
+            }
+        }
+    }
+    (StatusCode::OK, out_hdr, payload_bytes)
+}
+
+async fn share_db_post(headers: HeaderMap, body: String) -> impl IntoResponse {
+    if let Err((st, b)) = auth_client_headers(&headers) {
+        return (st, [(axum::http::header::CONTENT_TYPE, "application/json")], b);
+    }
+    flush_adms_db_now();
+    let incoming: Value = match serde_json::from_str(&body) {
+        Ok(v) => v,
+        Err(_) => return (StatusCode::BAD_REQUEST, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false}).to_string()),
+    };
+    let mut cur = read_db_file().unwrap_or_else(|| json!({}));
+    if incoming.get("_patch").and_then(|v| v.as_i64()) == Some(2) {
+        apply_db_patch(&mut cur, &incoming, PROTECTED_SETTINGS);
+    } else {
+        let (patch, _) = compute_db_patch(None, &incoming, PROTECTED_SETTINGS);
+        apply_db_patch(&mut cur, &patch, PROTECTED_SETTINGS);
+    }
+    let _ = write_db_file(&cur);
+    if let Ok(st) = SHARE_STATE.lock() {
+        if let Some(ref app) = st.app {
+            let _ = app.emit("db:reload", ());
+        }
+    }
+    (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": true, "rev": current_share_rev()}).to_string())
+}
+
+async fn share_adms_status(headers: HeaderMap) -> impl IntoResponse {
+    if let Err((st, b)) = auth_client_headers(&headers) {
+        return (st, [(axum::http::header::CONTENT_TYPE, "application/json")], b);
+    }
+    (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], get_adms_status_payload().to_string())
+}
+
+async fn share_adms_action(headers: HeaderMap, body: String) -> impl IntoResponse {
+    let (cur, _cid) = match auth_client_headers(&headers) {
+        Ok(x) => x,
+        Err((st, b)) => return (st, [(axum::http::header::CONTENT_TYPE, "application/json")], b),
+    };
+    let req_v: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
+    let act = req_v.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let pl = req_v.get("payload").cloned().unwrap_or_else(|| json!({}));
+    let res = match act {
+        "pushToDevices" => {
+            let sns = resolve_target_sns(Some(&pl), Some(&cur));
+            let mut queued = 0;
+            for sn in &sns {
+                queued += queue_full_sync_to_sn(sn, &cur);
+            }
+            notify_adms_progress();
+            json!({"ok": !sns.is_empty(), "count": sns.len(), "queued": queued})
+        }
+        "pullFromDevices" => {
+            let sns = resolve_target_sns(Some(&pl), Some(&cur));
+            if let Ok(mut st) = ADMS_STATE.lock() {
+                st.pull_until = now_ms() + 5 * 60 * 1000;
+            }
+            let mut queued = 0;
+            for sn in &sns {
+                for cmd in ["DATA QUERY USERINFO", "DATA QUERY FINGERTMP", "DATA QUERY BIODATA", "DATA QUERY USERPIC", "CHECK"] {
+                    if queue_adms_cmd(sn, cmd) {
+                        queued += 1;
+                    }
+                }
+            }
+            notify_adms_progress();
+            json!({"ok": !sns.is_empty(), "count": sns.len(), "queued": queued})
+        }
+        "syncTime" => {
+            let sns = resolve_target_sns(Some(&pl), Some(&cur));
+            let tz = pl.get("timezone").and_then(|v| v.as_i64()).map(|n| n as i32).unwrap_or_else(|| get_adms_timezone(Some(&cur)));
+            let mut queued = 0;
+            for sn in &sns {
+                if queue_adms_cmd(sn, &format!("SET OPTION TimeZone={tz}")) {
+                    queued += 1;
+                }
+                if queue_adms_cmd(sn, "CHECK") {
+                    queued += 1;
+                }
+            }
+            notify_adms_progress();
+            json!({"ok": !sns.is_empty(), "count": sns.len(), "queued": queued, "timezone": tz})
+        }
+        "syncCutoff" => {
+            let sns = resolve_target_sns(Some(&pl), Some(&cur));
+            let cmds = build_cutoff_timezone_cmds(Some(&cur));
+            let mut queued = 0;
+            for sn in &sns {
+                for cmd in &cmds {
+                    if queue_adms_cmd(sn, cmd) {
+                        queued += 1;
+                    }
+                }
+            }
+            notify_adms_progress();
+            json!({"ok": !sns.is_empty(), "count": sns.len(), "queued": queued})
+        }
+        "probeDevice" => probe_adms_device_impl(&pl).await,
+        "reboot" => {
+            if let Some(sn) = pl.get("sn").and_then(|v| v.as_str()) {
+                queue_adms_cmd(sn, "REBOOT");
+                notify_adms_progress();
+                json!({"ok": true})
+            } else {
+                json!({"ok": false})
+            }
+        }
+        "pushUsers" => {
+            let manual = pl.get("manual").and_then(|v| v.as_bool()).unwrap_or(false);
+            if !manual && !is_auto_push_enabled(Some(&cur)) {
+                json!({"ok": true, "skipped": true, "okCount": 0, "failCount": 0, "queued": 0})
+            } else {
+                let sns = resolve_target_sns(Some(&pl), Some(&cur));
+                let users = pl.get("users").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let inc = pl.get("includeTemplates").and_then(|v| v.as_bool()).unwrap_or(false);
+                let queued = queue_students_to_sns(&sns, &users, Some(&cur), inc);
+                json!({"ok": !sns.is_empty(), "okCount": sns.len(), "count": sns.len(), "failCount": 0, "queued": queued})
+            }
+        }
+        "deleteUsers" => {
+            if !is_auto_push_enabled(Some(&cur)) {
+                json!({"ok": true, "skipped": true, "okCount": 0, "failCount": 0, "queued": 0})
+            } else {
+                let mut queued = 0;
+                if let Some(ids) = pl.get("userIds").and_then(|v| v.as_array()) {
+                    for id in ids {
+                        let sid = crate::logic::value_to_str(id);
+                        queued += queue_adms_all(&format!("DATA DELETE USERINFO PIN={sid}"), None);
+                    }
+                }
+                json!({"ok": queued > 0, "okCount": queued, "failCount": 0, "queued": queued})
+            }
+        }
+        _ => json!({"ok": false, "error": "Unknown ADMS action"}),
+    };
+    (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], res.to_string())
+}
+
+async fn share_vnet_direct_connect(ConnectInfo(addr): ConnectInfo<SocketAddr>, body: String) -> impl IntoResponse {
+    let req_v: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
+    let c = read_connect_cfg();
+    let vname = c.pointer("/vnet/name").and_then(|v| v.as_str()).unwrap_or("");
+    let vsec = c.pointer("/vnet/secret").and_then(|v| v.as_str()).unwrap_or("");
+    let running = VNET_STATE.lock().map(|s| s.running).unwrap_or(false);
+    if !running || vname.is_empty() || vsec.is_empty() {
+        return (StatusCode::FORBIDDEN, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false, "error": "هذا الجهاز غير متصل بأي شبكة افتراضية حالياً"}).to_string());
+    }
+    let sec = req_v.get("sec").and_then(|v| v.as_str()).unwrap_or("");
+    if sec != vnet_secret_hash(vname, vsec) {
+        return (StatusCode::FORBIDDEN, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false, "error": "بيانات الشبكة غير متطابقة"}).to_string());
+    }
+    let cid = req_v.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
+    let cname = req_v.get("clientName").and_then(|v| v.as_str()).unwrap_or("جهاز");
+    let cip = req_v.get("ip").and_then(|v| v.as_str()).unwrap_or(&addr.ip().to_string()).to_string();
+    if is_vnet_kicked(cname, &cip) {
+        return (StatusCode::FORBIDDEN, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false, "error": "تم طردك من الشبكة الافتراضية من قِبل مدير الشبكة"}).to_string());
+    }
+    if let Some(blk) = reverse_connect_block(cid) {
+        return (StatusCode::CONFLICT, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false, "error": blk}).to_string());
+    }
+    let token = random_hex(16);
+    if let Some(mut db) = read_db_file() {
+        if let Some(o) = db.as_object_mut() {
+            let s = o.entry("settings".into()).or_insert_with(|| json!({}));
+            if let Some(so) = s.as_object_mut() {
+                let sc = so.entry("sharedClients".into()).or_insert_with(|| json!([]));
+                if let Some(arr) = sc.as_array_mut() {
+                    arr.retain(|x| x.get("clientId").and_then(|v| v.as_str()) != Some(cid));
+                    arr.push(json!({"clientId": cid, "clientName": cname, "ip": cip, "token": token, "approvedAt": now_ms()}));
+                }
+            }
+        }
+        append_activity_log(&mut db, "sys", &format!("اتصال مباشر عبر الشبكة: {cname} ({cip})"));
+        let _ = write_db_file(&db);
+        if let Ok(st) = SHARE_STATE.lock() {
+            if let Some(ref app) = st.app {
+                let _ = app.emit("db:reload", ());
+            }
+        }
+    }
+    let hver = SHARE_STATE.lock().map(|s| s.app_version.clone()).unwrap_or_else(|_| "2.0.0".into());
+    notify_share_update();
+    (
+        StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        json!({
+            "ok": true,
+            "token": token,
+            "hostName": host_name(),
+            "hostClientId": c.get("clientId").and_then(|v| v.as_str()).unwrap_or(""),
+            "hostVersion": hver
+        })
+        .to_string(),
+    )
+}

@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.57"
+  #define MyAppVersion "2.0.0"
 #endif
 
 [Setup]
@@ -29,10 +29,26 @@ RestartApplications=no
 [Messages]
 SetupWindowTitle=HawazinTime Update
 
+[InstallDelete]
+; Clean up legacy Electron runtime files when upgrading from v1.x to Rust v2.x
+Type: filesandordirs; Name: "{app}\resources"
+Type: filesandordirs; Name: "{app}\locales"
+Type: files; Name: "{app}\*.pak"
+Type: files; Name: "{app}\*.bin"
+Type: files; Name: "{app}\icudtl.dat"
+Type: files; Name: "{app}\ffmpeg.dll"
+Type: files; Name: "{app}\d3dcompiler_47.dll"
+Type: files; Name: "{app}\libEGL.dll"
+Type: files; Name: "{app}\libGLESv2.dll"
+Type: files; Name: "{app}\vk_swiftshader.dll"
+Type: files; Name: "{app}\vk_swiftshader_icd.json"
+Type: files; Name: "{app}\vulkan-1.dll"
+Type: files; Name: "{app}\LICENSE.electron.txt"
+Type: files; Name: "{app}\LICENSES.chromium.html"
+
 [Files]
 Source: "..\assets\updater-icon.bmp"; Flags: dontcopy
-; shortcut: packages app.asar only (~3-5MB); switch back to ..\dist\win-unpacked\* if electronVersion in package.json changes
-Source: "..\dist\win-unpacked\resources\app.asar*"; DestDir: "{app}\resources"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\src-tauri\target\release\hawazintime.exe"; DestDir: "{app}"; DestName: "HawazinTime.exe"; Flags: ignoreversion
 
 [Run]
 Filename: "{app}\HawazinTime.exe"; Flags: nowait runasoriginaluser
@@ -59,7 +75,6 @@ begin
   WizardForm.ClientHeight := H;
   WizardForm.Position := poScreenCenter;
 
-  // Hide all built-in notebooks/buttons so nothing clips or overlaps our compact layout
   WizardForm.OuterNotebook.Visible := False;
   WizardForm.Bevel.Visible := False;
   WizardForm.BackButton.Visible := False;

@@ -60,7 +60,7 @@ pub fn cleanup_old_update_files(cur_ver: &str) {
     if let Ok(rd) = fs::read_dir(&dir) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if name == "hawazintime-updater.bat" {
+            if name == "hawazintime-updater.bat" || name == "hawazintime-mac-updater.sh" {
                 let _ = fs::remove_file(e.path());
                 continue;
             }
@@ -68,7 +68,13 @@ pub fn cleanup_old_update_files(cur_ver: &str) {
                 .strip_prefix("HawazinTime-Update-")
                 .or_else(|| name.strip_prefix("HawazinTime-Setup-"))
                 .or_else(|| name.strip_prefix("HawazinTime-update-"))
-                .and_then(|s| s.strip_suffix(".exe"));
+                .or_else(|| name.strip_prefix("HawazinTime-macOS-Update-"))
+                .or_else(|| name.strip_prefix("HawazinTime-macOS-Setup-"))
+                .and_then(|s| {
+                    s.strip_suffix(".exe")
+                        .or_else(|| s.strip_suffix(".tar.gz"))
+                        .or_else(|| s.strip_suffix(".dmg"))
+                });
             if let Some(tag) = tag {
                 let is_semver = tag.split('.').count() >= 3
                     && tag.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false);
@@ -93,7 +99,17 @@ pub fn get_auto_launch() -> bool {
     false
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn mac_launch_agent_path() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| h.join("Library").join("LaunchAgents").join("com.hawazintime.app.plist"))
+}
+
+#[cfg(target_os = "macos")]
+pub fn get_auto_launch() -> bool {
+    mac_launch_agent_path().map(|p| p.exists()).unwrap_or(false)
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn get_auto_launch() -> bool {
     false
 }
@@ -116,11 +132,42 @@ pub fn set_auto_launch(enabled: bool) -> bool {
     get_auto_launch()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn set_auto_launch(enabled: bool) -> bool {
+    if let Some(plist) = mac_launch_agent_path() {
+        if enabled {
+            if let Some(parent) = plist.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Ok(exe) = std::env::current_exe() {
+                let exe_s = exe.to_string_lossy();
+                let xml = format!(
+                    r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.hawazintime.app</string>
+  <key>ProgramArguments</key><array><string>{exe_s}</string></array>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+"#
+                );
+                let _ = fs::write(&plist, xml);
+            }
+        } else {
+            let _ = fs::remove_file(&plist);
+        }
+    }
+    get_auto_launch()
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn set_auto_launch(_enabled: bool) -> bool {
     false
 }
 
+#[cfg(windows)]
 pub fn net_get_info() -> Value {
     let ps = r#"$cfg = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq 'Up' } | Select-Object -First 1;
 if (-not $cfg) { '{}' ; exit }
@@ -157,6 +204,33 @@ $dns = @($cfg.DNSServer.ServerAddresses | Where-Object { $_ -match '^\d+\.\d+\.\
     }
 }
 
+#[cfg(not(windows))]
+pub fn net_get_info() -> Value {
+    let ip = get_local_ips().into_iter().next().unwrap_or_else(|| "127.0.0.1".to_string());
+    let mut gw = String::new();
+    let mut iface = "Wi-Fi".to_string();
+    if let Ok(o) = Command::new("route").args(["-n", "get", "default"]).output() {
+        let txt = String::from_utf8_lossy(&o.stdout);
+        for line in txt.lines() {
+            let l = line.trim();
+            if let Some(rest) = l.strip_prefix("gateway:") {
+                gw = rest.trim().to_string();
+            } else if let Some(rest) = l.strip_prefix("interface:") {
+                iface = rest.trim().to_string();
+            }
+        }
+    }
+    json!({
+        "ok": true,
+        "adapter": iface,
+        "ip": ip,
+        "prefix": 24,
+        "gateway": gw,
+        "dhcp": "Enabled",
+        "dns": []
+    })
+}
+
 fn prefix_to_mask(prefix: u32) -> String {
     let p = prefix.min(32);
     let mask: u32 = if p == 0 { 0 } else { !0u32 << (32 - p) };
@@ -169,6 +243,7 @@ fn prefix_to_mask(prefix: u32) -> String {
     )
 }
 
+#[cfg(windows)]
 pub fn net_set_static_ip(opts: &Value) -> Value {
     let adapter = opts.get("adapter").and_then(|v| v.as_str()).unwrap_or("");
     let ip = opts.get("ip").and_then(|v| v.as_str()).unwrap_or("");
@@ -192,6 +267,25 @@ pub fn net_set_static_ip(opts: &Value) -> Value {
     }
 }
 
+#[cfg(not(windows))]
+pub fn net_set_static_ip(opts: &Value) -> Value {
+    let ip = opts.get("ip").and_then(|v| v.as_str()).unwrap_or("");
+    let gw = opts.get("gateway").and_then(|v| v.as_str()).unwrap_or("");
+    let prefix = opts.get("prefix").and_then(|v| v.as_u64()).unwrap_or(24) as u32;
+    if ip.is_empty() || gw.is_empty() {
+        return json!({"ok": false, "error": "بيانات الشبكة غير مكتملة"});
+    }
+    let mask = prefix_to_mask(prefix);
+    let script = format!(
+        "do shell script \"networksetup -setmanual 'Wi-Fi' {ip} {mask} {gw}\" with administrator privileges"
+    );
+    match Command::new("osascript").args(["-e", &script]).status() {
+        Ok(st) if st.success() => json!({"ok": true}),
+        _ => json!({"ok": false, "error": "يمكنك تثبيت IP الثابت من إعدادات النظام (System Settings → Network)"}),
+    }
+}
+
+#[cfg(windows)]
 pub fn net_set_dhcp(adapter: &str) -> Value {
     if adapter.is_empty() {
         return json!({"ok": false, "error": "اسم المحول غير موجود"});
@@ -207,6 +301,15 @@ pub fn net_set_dhcp(adapter: &str) -> Value {
         Ok(st) if st.success() => json!({"ok": true}),
         Ok(st) => json!({"ok": false, "error": format!("فشل التغيير إلى DHCP (رمز {})", st.code().unwrap_or(-1))}),
         Err(e) => json!({"ok": false, "error": e.to_string()}),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn net_set_dhcp(_adapter: &str) -> Value {
+    let script = "do shell script \"networksetup -setdhcp 'Wi-Fi'\" with administrator privileges";
+    match Command::new("osascript").args(["-e", script]).status() {
+        Ok(st) if st.success() => json!({"ok": true}),
+        _ => json!({"ok": false, "error": "يمكنك تفعيل DHCP من إعدادات النظام (System Settings → Network)"}),
     }
 }
 
@@ -250,6 +353,12 @@ pub async fn check_update(current: &str) -> Value {
             pred(n)
         })
     };
+    #[cfg(target_os = "macos")]
+    let exe_asset = find_asset(&|n| n.to_lowercase().ends_with("macos-update.tar.gz"))
+        .or_else(|| find_asset(&|n| n.to_lowercase().contains("macos") && n.to_lowercase().ends_with(".dmg")))
+        .or_else(|| find_asset(&|n| n.to_lowercase().ends_with(".dmg")));
+
+    #[cfg(not(target_os = "macos"))]
     let exe_asset = find_asset(&|n| n.to_lowercase().ends_with("update.exe"))
         .or_else(|| find_asset(&|n| n.to_lowercase().contains("setup") && n.to_lowercase().ends_with(".exe")))
         .or_else(|| find_asset(&|n| n.to_lowercase().ends_with(".exe")));
@@ -301,6 +410,7 @@ async fn download_to_file(app: &AppHandle, download_url: &str, dest: &PathBuf) -
     Ok(())
 }
 
+#[cfg(windows)]
 pub fn launch_installer_exe(exe_path: &str, silent_update: bool) -> Result<(), String> {
     if silent_update {
         Command::new("cmd.exe")
@@ -316,21 +426,95 @@ pub fn launch_installer_exe(exe_path: &str, silent_update: bool) -> Result<(), S
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+pub fn launch_installer_exe(pkg_path: &str, _silent_update: bool) -> Result<(), String> {
+    if pkg_path.to_lowercase().ends_with(".tar.gz") {
+        // Detect running .app bundle path or default to /Applications/HawazinTime.app
+        let mut dest_app = PathBuf::from("/Applications/HawazinTime.app");
+        if let Ok(exe) = std::env::current_exe() {
+            for anc in exe.ancestors() {
+                if anc.extension().and_then(|s| s.to_str()) == Some("app") {
+                    dest_app = anc.to_path_buf();
+                    break;
+                }
+            }
+        }
+        let dest_str = dest_app.to_string_lossy().to_string();
+        let sh_path = std::env::temp_dir().join("hawazintime-mac-updater.sh");
+        let sh = format!(
+            r#"#!/bin/sh
+sleep 1.5
+TMPDIR_EX="$(mktemp -d)"
+tar -xzf "{pkg_path}" -C "$TMPDIR_EX"
+NEW_APP="$(find "$TMPDIR_EX" -maxdepth 2 -name "*.app" -print -quit)"
+if [ -n "$NEW_APP" ]; then
+  rm -rf "{dest_str}"
+  mv "$NEW_APP" "{dest_str}"
+  xattr -dr com.apple.quarantine "{dest_str}" 2>/dev/null || true
+  open "{dest_str}"
+fi
+rm -rf "$TMPDIR_EX" "{pkg_path}"
+"#
+        );
+        fs::write(&sh_path, sh).map_err(|e| e.to_string())?;
+        Command::new("/bin/sh")
+            .arg(&sh_path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    Command::new("open")
+        .arg(pkg_path)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub fn launch_installer_exe(pkg_path: &str, _silent_update: bool) -> Result<(), String> {
+    Command::new("xdg-open")
+        .arg(pkg_path)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn update_ext(url: &str) -> &'static str {
+    let l = url.to_lowercase();
+    if l.ends_with(".tar.gz") {
+        ".tar.gz"
+    } else if l.ends_with(".dmg") {
+        ".dmg"
+    } else {
+        ".exe"
+    }
+}
+
+fn update_prefix(url: &str) -> &'static str {
+    let l = url.to_lowercase();
+    if l.ends_with("macos-update.tar.gz") {
+        "HawazinTime-macOS-Update-"
+    } else if l.ends_with(".dmg") {
+        "HawazinTime-macOS-Setup-"
+    } else if l.ends_with("update.exe") {
+        "HawazinTime-Update-"
+    } else {
+        "HawazinTime-Setup-"
+    }
+}
+
 pub async fn download_update_only(app: &AppHandle, download_url: &str, version: &str) -> Value {
     if download_url.is_empty() {
         return json!({"ok": false, "error": "رابط التحميل غير متوفر"});
     }
-    let prefix = if download_url.to_lowercase().ends_with("update.exe") {
-        "HawazinTime-Update-"
-    } else {
-        "HawazinTime-Setup-"
-    };
+    let prefix = update_prefix(download_url);
+    let ext = update_ext(download_url);
     let clean_ver: String = version
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
         .collect();
     let tag = if clean_ver.is_empty() { "latest" } else { &clean_ver };
-    let tmp_exe = std::env::temp_dir().join(format!("{prefix}{tag}.exe"));
+    let tmp_exe = std::env::temp_dir().join(format!("{prefix}{tag}{ext}"));
     if tmp_exe.exists() && fs::metadata(&tmp_exe).map(|m| m.len() > 200_000).unwrap_or(false) {
         return json!({"ok": true, "filePath": tmp_exe.to_string_lossy(), "version": version});
     }
@@ -344,13 +528,11 @@ pub async fn install_update(app: &AppHandle, download_url: &str) -> Value {
     if download_url.is_empty() {
         return json!({"ok": false, "error": "رابط التحميل غير متوفر"});
     }
-    let is_update = download_url.to_lowercase().ends_with("update.exe");
-    let prefix = if is_update {
-        "HawazinTime-Update-"
-    } else {
-        "HawazinTime-Setup-"
-    };
-    let tmp_exe = std::env::temp_dir().join(format!("{prefix}{}.exe", crate::logic::now_ms()));
+    let is_update = download_url.to_lowercase().ends_with("update.exe")
+        || download_url.to_lowercase().ends_with("macos-update.tar.gz");
+    let prefix = update_prefix(download_url);
+    let ext = update_ext(download_url);
+    let tmp_exe = std::env::temp_dir().join(format!("{prefix}{}{ext}", crate::logic::now_ms()));
     if let Err(e) = download_to_file(app, download_url, &tmp_exe).await {
         return json!({"ok": false, "error": e});
     }

@@ -824,7 +824,12 @@ fn app_data_dir() -> String {
 #[tauri::command]
 fn app_open_backups_dir() {
     let dir = db::backups_dir().to_string_lossy().to_string();
+    #[cfg(windows)]
     let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(dir).spawn();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
 }
 
 #[tauri::command]

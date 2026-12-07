@@ -1,0 +1,423 @@
+use crate::db::{append_activity_log, read_db_cached, read_db_file, write_db_file};
+use crate::excel::{build_tg_daily_xlsx, build_tg_monthly_xlsx};
+use crate::logic::{build_report, day_key, fmt_min, hm, is_off_day, match_query, now_ms, summarize, value_to_str};
+use chrono::{Local, Timelike};
+use once_cell::sync::Lazy;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter};
+
+pub struct TgState {
+    pub running: bool,
+    pub token: String,
+    pub offset: i64,
+    pub bot_username: String,
+    pub error: String,
+    pub awaiting_pass: HashSet<String>,
+    pub gen: u64,
+    pub app: Option<AppHandle>,
+}
+
+pub static TG_STATE: Lazy<Mutex<TgState>> = Lazy::new(|| {
+    Mutex::new(TgState {
+        running: false,
+        token: String::new(),
+        offset: 0,
+        bot_username: String::new(),
+        error: String::new(),
+        awaiting_pass: HashSet::new(),
+        gen: 0,
+        app: None,
+    })
+});
+
+pub fn set_app_handle(app: AppHandle) {
+    if let Ok(mut st) = TG_STATE.lock() {
+        st.app = Some(app);
+    }
+}
+
+pub struct TgConfig {
+    pub enabled: bool,
+    pub token: String,
+    pub password: String,
+    pub whitelist: Vec<Value>,
+    pub auto_report_enabled: bool,
+    pub auto_report_time: String,
+    pub auto_report_kind: String,
+    pub last_auto_report_date: String,
+}
+
+pub fn get_tg_config(db: &Value) -> TgConfig {
+    let cur = db.get("settings").and_then(|v| v.get("telegram"));
+    TgConfig {
+        enabled: cur.and_then(|v| v.get("enabled")).and_then(|v| v.as_bool()).unwrap_or(false),
+        token: cur.and_then(|v| v.get("token")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+        password: cur.and_then(|v| v.get("password")).and_then(|v| v.as_str()).unwrap_or("HA20ZN30").to_string(),
+        whitelist: cur.and_then(|v| v.get("whitelist")).and_then(|v| v.as_array()).cloned().unwrap_or_default(),
+        auto_report_enabled: cur.and_then(|v| v.get("autoReportEnabled")).and_then(|v| v.as_bool()).unwrap_or(false),
+        auto_report_time: cur.and_then(|v| v.get("autoReportTime")).and_then(|v| v.as_str()).unwrap_or("09:05").to_string(),
+        auto_report_kind: cur.and_then(|v| v.get("autoReportKind")).and_then(|v| v.as_str()).unwrap_or("all").to_string(),
+        last_auto_report_date: cur.and_then(|v| v.get("lastAutoReportDate")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+    }
+}
+
+async fn tg_call(token: &str, method: &str, body: Value) -> Result<Value, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(35))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let res = client
+        .post(format!("https://api.telegram.org/bot{token}/{method}"))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    res.json::<Value>().await.map_err(|e| e.to_string())
+}
+
+async fn tg_send_doc(token: &str, chat_id: &str, filename: &str, buffer: Vec<u8>, caption: &str) -> Result<Value, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(35))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let part = reqwest::multipart::Part::bytes(buffer)
+        .file_name(filename.to_string())
+        .mime_str("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        .map_err(|e| e.to_string())?;
+    let form = reqwest::multipart::Form::new()
+        .text("chat_id", chat_id.to_string())
+        .text("caption", caption.to_string())
+        .part("document", part);
+    let res = client
+        .post(format!("https://api.telegram.org/bot{token}/sendDocument"))
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    res.json::<Value>().await.map_err(|e| e.to_string())
+}
+
+pub async fn send_alert_all(text: &str) {
+    let Some(db) = read_db_cached() else {
+        return;
+    };
+    let tg = get_tg_config(&db);
+    if !tg.enabled || tg.token.is_empty() || tg.whitelist.is_empty() {
+        return;
+    }
+    for u in &tg.whitelist {
+        let cid = value_to_str(u.get("id").unwrap_or(&Value::Null));
+        if !cid.is_empty() {
+            let _ = tg_call(&tg.token, "sendMessage", json!({"chat_id": cid, "text": text})).await;
+        }
+    }
+}
+
+pub fn build_today_summary_text(db: &Value) -> String {
+    let today = day_key(now_ms());
+    let ab = db.get("settings").and_then(|v| v.get("absenceEnabled")).and_then(|v| v.as_bool()).unwrap_or(true);
+    let rows = build_report(db, &today, &today, now_ms(), true);
+    let sm = summarize(&rows);
+    let tot = db.get("students").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+    let att = sm.present + sm.late;
+    let pct = if tot > 0 { ((att as f64 / tot as f64) * 1000.0).round() / 10.0 } else { 0.0 };
+    let mut lines = vec![
+        format!("📊 ملخص الحضور ليوم {today}"),
+        "━━━━━━━━━━━━━━".to_string(),
+        format!("👥 إجمالي الطلاب: {tot}"),
+        format!("🟢 إجمالي الحضور: {att}"),
+        format!("✅ حضور في الوقت: {}", sm.present),
+        format!("⏰ متأخرون: {}", sm.late),
+    ];
+    if ab {
+        lines.push(format!("❌ غائبون: {}", sm.absent));
+    }
+    lines.push(format!("📈 نسبة الحضور: {pct}%"));
+    lines.join("\n")
+}
+
+fn build_student_search_text(db: &Value, query: &str) -> String {
+    let today = day_key(now_ms());
+    let students = db.get("students").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let matches: Vec<&Value> = students
+        .iter()
+        .filter(|s| {
+            let nm = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let id = value_to_str(s.get("id").unwrap_or(&Value::Null));
+            match_query(&format!("{nm} {id}"), query)
+        })
+        .take(6)
+        .collect();
+    if matches.is_empty() {
+        return format!("🔍 لم يتم العثور على طالب مطابق لـ «{query}».");
+    }
+    let rows = build_report(db, &today, &today, now_ms(), true);
+    let by_id: HashMap<String, _> = rows.into_iter().map(|r| (r.id.clone(), r)).collect();
+    let mut depts = HashMap::new();
+    if let Some(arr) = db.get("departments").and_then(|v| v.as_array()) {
+        for d in arr {
+            if let (Some(id), Some(nm)) = (d.get("id").and_then(|v| v.as_str()), d.get("name").and_then(|v| v.as_str())) {
+                depts.insert(id.to_string(), nm.to_string());
+            }
+        }
+    }
+    let mut lines = vec![format!("🔍 نتائج البحث ({}) — {today}:", matches.len())];
+    for s in matches {
+        let id = value_to_str(s.get("id").unwrap_or(&Value::Null));
+        let nm = s.get("name").and_then(|v| v.as_str()).unwrap_or(&id);
+        let d_id = s.get("dept").and_then(|v| v.as_str()).unwrap_or("");
+        let d_nm = depts.get(d_id).map(|x| x.as_str()).unwrap_or("-");
+        let r = by_id.get(&id);
+        let st_txt = match r.map(|x| x.status.as_str()) {
+            Some("present") => "✅ حاضر في الوقت",
+            Some("late") => "⏰ متأخر",
+            Some("absent") => "❌ غائب",
+            Some("pending") => "⏳ لم يبدأ الدوام",
+            _ => "—",
+        };
+        let extra = r.filter(|x| x.late_min > 0).map(|x| format!(" ({})", fmt_min(x.late_min))).unwrap_or_default();
+        let ent = r.and_then(|x| x.first).map(|f| format!(" | الدخول: {}", hm(f))).unwrap_or_default();
+        lines.push(format!("\n👤 {nm}\n🆔 {id} — {d_nm}\n{st_txt}{extra}{ent}"));
+    }
+    lines.join("\n")
+}
+
+fn menu_keyboard(ab: bool) -> Value {
+    let mut rows = vec![
+        json!([{"text": "📊 ملخص اليوم", "callback_data": "rep:summary"}, {"text": "📄 ملف التحضير", "callback_data": "rep:all"}]),
+        json!([{"text": "✅ ملف الحضور", "callback_data": "rep:present"}, {"text": "⏰ ملف التأخير", "callback_data": "rep:late"}]),
+    ];
+    if ab {
+        rows.push(json!([{"text": "❌ ملف الغياب", "callback_data": "rep:absent"}, {"text": "📅 التقرير الشهري", "callback_data": "rep:monthly"}]));
+    } else {
+        rows.push(json!([{"text": "📅 التقرير الشهري", "callback_data": "rep:monthly"}]));
+    }
+    json!({"inline_keyboard": rows})
+}
+
+async fn handle_tg_update(token: &str, upd: &Value) {
+    let Some(mut db) = read_db_file() else {
+        return;
+    };
+    let tg = get_tg_config(&db);
+    if !tg.enabled {
+        return;
+    }
+    let ab = db.get("settings").and_then(|v| v.get("absenceEnabled")).and_then(|v| v.as_bool()).unwrap_or(true);
+    let is_whitelisted = |cid: &str| tg.whitelist.iter().any(|u| value_to_str(u.get("id").unwrap_or(&Value::Null)) == cid);
+
+    if let Some(cq) = upd.get("callback_query") {
+        let cid = value_to_str(cq.pointer("/message/chat/id").unwrap_or(&Value::Null));
+        let data = cq.get("data").and_then(|v| v.as_str()).unwrap_or("");
+        let cqid = cq.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        if cid.is_empty() {
+            return;
+        }
+        if !is_whitelisted(&cid) {
+            let _ = tg_call(token, "answerCallbackQuery", json!({"callback_query_id": cqid, "text": "غير مصرح لك، أرسل كلمة المرور أولاً.", "show_alert": true})).await;
+            return;
+        }
+        let who = cq.pointer("/from/first_name").and_then(|v| v.as_str()).unwrap_or(&cid).to_string();
+        if data == "rep:summary" {
+            let _ = tg_call(token, "answerCallbackQuery", json!({"callback_query_id": cqid})).await;
+            let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": build_today_summary_text(&db)})).await;
+            append_activity_log(&mut db, "tg", &format!("تيليجرام: طلب {who} ملخص اليوم"));
+            let _ = write_db_file(&db);
+        } else if data == "rep:monthly" {
+            let _ = tg_call(token, "answerCallbackQuery", json!({"callback_query_id": cqid, "text": "جاري تجهيز التقرير الشهري..."})).await;
+            if let Ok((empty, buf, cnt, month, file)) = build_tg_monthly_xlsx(&db) {
+                if empty {
+                    let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": format!("ℹ️ لا توجد بيانات للشهر ({month}).")})).await;
+                } else {
+                    let _ = tg_send_doc(token, &cid, &file, buf, &format!("📅 التقرير الشهري — {month} ({cnt} طالب)")).await;
+                }
+            }
+            append_activity_log(&mut db, "tg", &format!("تيليجرام: طلب {who} التقرير الشهري"));
+            let _ = write_db_file(&db);
+        } else if let Some(kind) = data.strip_prefix("rep:") {
+            let _ = tg_call(token, "answerCallbackQuery", json!({"callback_query_id": cqid, "text": "جاري تجهيز ملف Excel..."})).await;
+            if let Ok(res) = build_tg_daily_xlsx(kind, &db) {
+                if res.empty {
+                    let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": format!("ℹ️ لا توجد بيانات في «{}» لليوم ({}).", res.title, res.today)})).await;
+                } else {
+                    let _ = tg_send_doc(token, &cid, &res.file, res.buffer, &format!("📄 {} — {} ({} طالب)", res.title, res.today, res.count)).await;
+                }
+                append_activity_log(&mut db, "tg", &format!("تيليجرام: طلب {who} {}", res.title));
+                let _ = write_db_file(&db);
+            }
+        }
+        return;
+    }
+
+    if let Some(msg) = upd.get("message") {
+        let cid = value_to_str(msg.pointer("/chat/id").unwrap_or(&Value::Null));
+        let text = msg.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if cid.is_empty() || text.is_empty() {
+            return;
+        }
+        if !is_whitelisted(&cid) {
+            if text == tg.password {
+                let first = msg.pointer("/from/first_name").and_then(|v| v.as_str()).unwrap_or(&cid).to_string();
+                let uname = msg.pointer("/from/username").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if let Some(wl) = db.pointer_mut("/settings/telegram/whitelist").and_then(|v| v.as_array_mut()) {
+                    wl.push(json!({"id": cid, "name": first, "username": uname, "addedAt": now_ms()}));
+                }
+                append_activity_log(&mut db, "tg", &format!("تيليجرام: تسجيل دخول مصرح لـ {first}"));
+                let _ = write_db_file(&db);
+                let _ = tg_call(token, "sendMessage", json!({
+                    "chat_id": cid,
+                    "text": "✅ تم تفعيل صلاحيتك بنجاح!\nاختر التقرير المطلوب من الأزرار أدناه أو اكتب اسم/رقم طالب للبحث:",
+                    "reply_markup": menu_keyboard(ab)
+                })).await;
+            } else {
+                let _ = tg_call(token, "sendMessage", json!({
+                    "chat_id": cid,
+                    "text": "🔒 مرحباً بك في بوت HawazinTime.\nأرسل كلمة المرور للدخول:"
+                })).await;
+            }
+            return;
+        }
+        if text == "/start" || text == "/menu" || text == "القائمة" {
+            let _ = tg_call(token, "sendMessage", json!({
+                "chat_id": cid,
+                "text": "اختر التقرير المطلوب أو اكتب اسم/رقم أي طالب للبحث عن حالته اليوم:",
+                "reply_markup": menu_keyboard(ab)
+            })).await;
+        } else {
+            let reply = build_student_search_text(&db, text);
+            let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": reply})).await;
+        }
+    }
+}
+
+pub fn stop_telegram_bot() {
+    if let Ok(mut st) = TG_STATE.lock() {
+        st.running = false;
+        st.gen += 1;
+    }
+}
+
+pub async fn start_telegram_bot() {
+    stop_telegram_bot();
+    let Some(db) = read_db_cached() else {
+        return;
+    };
+    let tg = get_tg_config(&db);
+    if !tg.enabled || tg.token.is_empty() {
+        return;
+    }
+    let token = tg.token.clone();
+    let me = tg_call(&token, "getMe", json!({})).await;
+    let uname = match me {
+        Ok(v) if v.get("ok").and_then(|x| x.as_bool()) == Some(true) => {
+            v.pointer("/result/username").and_then(|x| x.as_str()).unwrap_or("").to_string()
+        }
+        _ => {
+            if let Ok(mut st) = TG_STATE.lock() {
+                st.error = "تعذر الاتصال ببوت التيليجرام — تحقق من التوكن".into();
+            }
+            return;
+        }
+    };
+    let my_gen = {
+        let Ok(mut st) = TG_STATE.lock() else {
+            return;
+        };
+        st.running = true;
+        st.token = token.clone();
+        st.bot_username = uname;
+        st.error.clear();
+        st.gen += 1;
+        st.gen
+    };
+
+    tokio::spawn(async move {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(35))
+            .build()
+            .unwrap_or_default();
+        loop {
+            let (running, offset) = TG_STATE
+                .lock()
+                .map(|st| (st.running && st.gen == my_gen, st.offset))
+                .unwrap_or((false, 0));
+            if !running {
+                break;
+            }
+            let url = format!("https://api.telegram.org/bot{token}/getUpdates?timeout=25&offset={offset}");
+            match client.get(&url).send().await {
+                Ok(r) => {
+                    if let Ok(data) = r.json::<Value>().await {
+                        if data.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                            if let Some(arr) = data.get("result").and_then(|v| v.as_array()) {
+                                for upd in arr {
+                                    if let Some(uid) = upd.get("update_id").and_then(|v| v.as_i64()) {
+                                        if let Ok(mut st) = TG_STATE.lock() {
+                                            st.offset = st.offset.max(uid + 1);
+                                        }
+                                    }
+                                    handle_tg_update(&token, upd).await;
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                }
+                Err(_) => {
+                    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                }
+            }
+        }
+    });
+}
+
+pub fn get_tg_status() -> Value {
+    TG_STATE
+        .lock()
+        .map(|st| json!({"running": st.running, "botUsername": st.bot_username, "error": st.error}))
+        .unwrap_or_else(|_| json!({"running": false, "botUsername": "", "error": ""}))
+}
+
+pub async fn check_daily_auto_report() {
+    let Some(cached) = read_db_cached() else {
+        return;
+    };
+    let tg = get_tg_config(&cached);
+    if !tg.enabled || tg.token.is_empty() || !tg.auto_report_enabled || tg.whitelist.is_empty() {
+        return;
+    }
+    let now = Local::now();
+    let today = day_key(now.timestamp_millis());
+    let settings = cached.get("settings").cloned().unwrap_or_else(|| json!({}));
+    if tg.last_auto_report_date == today || is_off_day(&today, &settings) {
+        return;
+    }
+    let cur_hm = format!("{:02}:{:02}", now.hour(), now.minute());
+    if cur_hm < tg.auto_report_time {
+        return;
+    }
+    let Some(mut db) = read_db_file() else {
+        return;
+    };
+    if let Some(o) = db.pointer_mut("/settings/telegram").and_then(|v| v.as_object_mut()) {
+        o.insert("lastAutoReportDate".into(), json!(today));
+    }
+    let _ = write_db_file(&db);
+    let sum = build_today_summary_text(&db);
+    let doc = build_tg_daily_xlsx(&tg.auto_report_kind, &db).ok();
+    for u in &tg.whitelist {
+        let cid = value_to_str(u.get("id").unwrap_or(&Value::Null));
+        if cid.is_empty() {
+            continue;
+        }
+        let _ = tg_call(&tg.token, "sendMessage", json!({"chat_id": cid, "text": format!("🔔 التقرير اليومي التلقائي:\n\n{sum}")})).await;
+        if let Some(ref res) = doc {
+            if !res.empty {
+                let _ = tg_send_doc(&tg.token, &cid, &res.file, res.buffer.clone(), &format!("📄 {} — {} ({} طالب)", res.title, res.today, res.count)).await;
+            }
+        }
+    }
+}

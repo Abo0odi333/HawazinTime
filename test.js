@@ -224,4 +224,29 @@ test('Off-day marks nobody absent and nobody present (even alwaysPresent), schoo
   assert.strictEqual(satDashSm.absent, 0, 'nobody absent on off-day');
 });
 
+test('Manual attendance override (manualAtt) overrides punches and absence cleanly', () => {
+  const day = '2026-12-06';
+  const at = (h, m) => new Date(2026, 11, 6, h, m, 0).getTime();
+  const db = {
+    settings: { weekend: [5, 6], holidays: [], defaultShift: 's1', minGap: 20, absenceEnabled: true },
+    shifts: [{ id: 's1', name: 'الصيفي', prep: '06:15', lateFrom: '07:00', lateTo: '08:30', start: '07:00', end: '13:15', grace: 0, earlyLeave: 0 }],
+    departments: [{ id: 'd1', name: '101' }],
+    students: [
+      { id: '1', name: 'مبصم وتم تغييبه يدوياً', dept: 'd1', shift: '', phone: '0501234567' },
+      { id: '2', name: 'غائب وتم تحضيره يدوياً', dept: 'd1', shift: '' }
+    ],
+    punches: [['1', at(6, 45), 'dev1']],
+    manualAtt: {
+      '1|2026-12-06': { status: 'absent', at: at(9, 0) },
+      '2|2026-12-06': { status: 'present', at: at(9, 0) }
+    }
+  };
+  const rows = Logic.buildReport(db, day, day, { now: at(10, 0) });
+  const byId = Object.fromEntries(rows.map(r => [r.id, r]));
+  assert.strictEqual(byId['1'].status, 'absent', 'manual absent must override device punch');
+  assert.strictEqual(byId['1'].manual, true);
+  assert.strictEqual(byId['2'].status, 'present', 'manual present must override absence');
+  assert.strictEqual(byId['2'].manual, true);
+});
+
 console.log(`\nAll ${passed} tests passed.`);

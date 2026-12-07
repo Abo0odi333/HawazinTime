@@ -2931,6 +2931,7 @@ async function publishSelfPresence(cfg) {
     clientId: c.clientId,
     hostname: os.hostname(),
     ip: vnetVirtualIp(c.clientId),
+    lanIps: getLocalIps(),
     url: vnetState.tunnelUrl || '',
     role: cfg.mode === 'host' ? 'host' : 'join',
     kicked: cfg.mode === 'host' ? (cfg.kicked || []) : undefined,
@@ -2956,11 +2957,16 @@ async function fetchVnetMesh(cfg) {
   const topic = vnetTopic(cfg.name);
   const res = await fetchT(`https://ntfy.sh/${topic}/json?poll=1&since=10m`, { headers: { 'User-Agent': 'HawazinTime-VNet' } }, 7000);
   if (!res.ok) return { ok: false, error: `تعذر الوصول لخادم الربط (${res.status})` };
+  const hdrDate = Date.parse(res.headers.get('date') || '');
+  const serverNow = isFinite(hdrDate) ? hdrDate : Date.now();
   const text = await res.text();
   const lines = text.split(/\r?\n/).filter(Boolean);
   const msgs = [];
   for (const ln of lines) {
-    try { const j = JSON.parse(ln); if (j.event === 'message' && j.message) msgs.push(j.message); } catch {}
+    try {
+      const j = JSON.parse(ln);
+      if (j.event === 'message' && j.message) msgs.push({ raw: j.message, srvTs: (Number(j.time) || 0) * 1000 });
+    } catch {}
   }
   if (!msgs.length) return { ok: false, empty: true, error: 'اسم الشبكة غير موجود أو لا يوجد أجهزة متصلة بها حالياً' };
   const byId = new Map();
@@ -2969,25 +2975,26 @@ async function fetchVnetMesh(cfg) {
   let decOk = 0, decFail = 0;
   for (const m of msgs) {
     try {
-      const dec = vnetDecrypt(m, cfg.name, cfg.secret);
+      const dec = vnetDecrypt(m.raw, cfg.name, cfg.secret);
       decOk++;
       if (!dec) continue;
+      // نعتمد توقيت سيرفر ntfy.sh الرسمي (srvTs) حتى ما يأثر اختلاف ساعة الويندوز بين الأجهزة
+      const ts = m.srvTs || Number(dec.ts || 0);
       if (dec.type === 'leave') {
         const cid = dec.clientId || dec.hostId || dec.hostname;
-        const ts = Number(dec.ts || 0);
         const prev = byId.get(cid);
         if (!prev || ts >= prev.ts) {
           byId.set(cid, { clientId: cid, hostname: dec.hostname || 'جهاز', left: true, ts });
         }
       } else if (dec.type === 'node' || dec.url) {
         const cid = dec.clientId || dec.hostId || dec.hostname;
-        const ts = Number(dec.ts || 0);
         const prev = byId.get(cid);
         if (!prev || ts >= prev.ts) {
           byId.set(cid, {
             clientId: cid,
             hostname: dec.hostname || dec.hostName || 'جهاز',
             ipv4: dec.ip || '-',
+            lanIps: Array.isArray(dec.lanIps) ? dec.lanIps : [],
             url: dec.url || '',
             isHost: dec.role === 'host' || (!dec.type && !!dec.url),
             left: false,
@@ -3002,15 +3009,13 @@ async function fetchVnetMesh(cfg) {
     } catch { decFail++; }
   }
   if (!decOk && decFail) return { ok: false, badSecret: true, error: 'كلمة سر الشبكة غير صحيحة' };
-  const now = Date.now();
   const c = readConnectCfg();
   const myCid = c.clientId;
-  const myHost = os.hostname().toLowerCase();
   const peers = [];
   for (const n of byId.values()) {
     if (n.left) continue;
-    if (now - n.ts > 150 * 1000) continue; // stale > 2.5 min
-    const isSelf = n.clientId === myCid || n.hostname.toLowerCase() === myHost;
+    if (serverNow - n.ts > 120 * 1000) continue; // stale > 2 min (heartbeat is every 25s)
+    const isSelf = n.clientId === myCid;
     const isKicked = kickedList.some(k =>
       (k.hostname && String(k.hostname).toLowerCase() === n.hostname.toLowerCase()) ||
       (k.ip && normIp(k.ip) === normIp(n.ipv4))
@@ -3020,14 +3025,16 @@ async function fetchVnetMesh(cfg) {
       clientId: n.clientId,
       hostname: n.hostname,
       ipv4: n.ipv4,
+      lanIps: n.lanIps || [],
       url: n.url,
+      serverTs: n.ts,
       isSelf,
       isHost: n.isHost,
       cost: isSelf ? 'local' : (n.url ? 'p2p' : 'relay'),
       latMs: n.url ? 'متاح للاتصال' : 'جاري التجهيز...'
     });
   }
-  return { ok: true, peers, kickedList };
+  return { ok: true, peers, kickedList, serverNow };
 }
 
 const vnetFailCounts = new Map();
@@ -3073,24 +3080,53 @@ async function pollVnetHealth() {
           return;
         }
       }
-      // Measure real live ping (ms) for every peer with a tunnel URL; evict peers unreachable for 2 consecutive checks
+      // فحص اتصال حي لكل جهاز (يجرّب الشبكة المحلية LAN أولاً لسرعة 1ms، ثم نفق Cloudflare)
+      const srvNow = mesh.serverNow || Date.now();
       const alivePeers = [];
       await Promise.all(mesh.peers.map(async p => {
         if (p.isSelf) { p.latMs = '0 ms'; alivePeers.push(p); return; }
-        if (!p.url) { p.latMs = '...'; alivePeers.push(p); return; }
+        // 1. محاولة الاتصال المباشر عبر الشبكة المحلية (LAN) مع التحقق من clientId
+        for (const lip of (p.lanIps || []).slice(0, 2)) {
+          if (!lip || lip === '127.0.0.1') continue;
+          const t0 = Date.now();
+          try {
+            const lanUrl = `http://${lip}:${SHARE_HTTP_PORT}`;
+            const r = await fetchT(`${lanUrl}/share/info`, {}, 1200);
+            if (r.ok) {
+              const info = await r.json().catch(() => null);
+              if (info && info.hostClientId === p.clientId) {
+                vnetFailCounts.delete(`${p.clientId}|${p.url || ''}`);
+                p.url = lanUrl;
+                p.cost = 'lan';
+                p.latMs = `${Date.now() - t0} ms`;
+                alivePeers.push(p);
+                return;
+              }
+            }
+          } catch {}
+        }
+        // 2. إذا لم يكن على نفس الشبكة المحلية، نفحص نفق Cloudflare
+        if (!p.url) { p.latMs = 'جاري التجهيز...'; alivePeers.push(p); return; }
+        const failKey = `${p.clientId}|${p.url}`;
         const t0 = Date.now();
         try {
-          const r = await fetchT(`${p.url}/share/info`, {}, 2500);
+          const r = await fetchT(`${p.url}/share/info`, {}, 4500);
           if (r.ok) {
-            vnetFailCounts.delete(p.clientId);
+            vnetFailCounts.delete(failKey);
             p.latMs = `${Date.now() - t0} ms`;
             alivePeers.push(p);
             return;
           }
         } catch {}
-        const fails = (vnetFailCounts.get(p.clientId) || 0) + 1;
-        vnetFailCounts.set(p.clientId, fails);
-        if (fails < 2) { p.latMs = '-'; alivePeers.push(p); }
+        // أثناء أول 35 ثانية من انضمام الجهاز (انتشار DNS لنفق Cloudflare) لا نستبعده
+        if (p.serverTs && (srvNow - p.serverTs) < 35000) {
+          p.latMs = 'جاري التجهيز...';
+          alivePeers.push(p);
+          return;
+        }
+        const fails = (vnetFailCounts.get(failKey) || 0) + 1;
+        vnetFailCounts.set(failKey, fails);
+        if (fails < 4) { p.latMs = '-'; alivePeers.push(p); }
       }));
       // الأجهزة المتصلة بلوحتي الآن (لمنع الاتصال المتبادل وعرضها في الواجهة)
       const busyIds = activeShareClientIds();
@@ -3169,7 +3205,10 @@ async function startVnet(overrideCfg, isAutoStart = false) {
     await publishSelfPresence(cfg);
     // Start Cloudflare tunnel in background for BOTH creator and joined members so anyone can connect to anyone without blocking!
     spawnCloudflaredTunnel().then(u => {
-      if (u && vnetState.running) publishSelfPresence(readConnectCfg().vnet || cfg).catch(() => {});
+      if (u && vnetState.running) {
+        publishSelfPresence(readConnectCfg().vnet || cfg).catch(() => {});
+        setTimeout(() => { if (vnetState.running) publishSelfPresence(readConnectCfg().vnet || cfg).catch(() => {}); }, 6000);
+      }
       notifyShareUpdate();
     }).catch(e => { if (vnetState.running) { vnetState.error = errText(e); notifyShareUpdate(); } });
     vnetState.pubT = setInterval(() => {
@@ -3183,8 +3222,8 @@ async function startVnet(overrideCfg, isAutoStart = false) {
         return;
       }
       publishSelfPresence(readConnectCfg().vnet || cfg).catch(() => {});
-    }, 60000);
-    vnetState.pollT = setInterval(pollVnetHealth, 10000);
+    }, 25000);
+    vnetState.pollT = setInterval(pollVnetHealth, 8000);
     setTimeout(pollVnetHealth, 1200);
     notifyShareUpdate();
     return { ok: true };
@@ -3218,7 +3257,9 @@ ipcMain.handle('vnet:directConnect', async (_e, { url, hostname, clientId }) => 
   const c = readConnectCfg();
   if (!c.vnet || !c.vnet.name || !c.vnet.secret || !vnetState.running) return { ok: false, error: 'انضم لشبكة أولاً' };
   const target = String(url || '').trim().replace(/\/+$/, '');
-  if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(target)) return { ok: false, error: 'رابط الجهاز غير جاهز بعد، انتظر لحظة' };
+  const isCf = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(target);
+  const isLan = /^http:\/\/\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}$/i.test(target);
+  if (!isCf && !isLan) return { ok: false, error: 'رابط الجهاز غير جاهز بعد، انتظر لحظة' };
   if (vnetState.tunnelUrl && target === vnetState.tunnelUrl) return { ok: false, error: 'لا يمكن الاتصال بنفس الجهاز' };
   const tcid = String(clientId || '').trim();
   // منع الاتصال المتبادل: الجهاز اللي متصل بلوحتي الآن ما أقدر أتصل بلوحته

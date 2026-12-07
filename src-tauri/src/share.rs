@@ -330,7 +330,8 @@ pub fn start_share_server() {
             .route("/share/db", get(share_db_get).post(share_db_post))
             .route("/share/adms/status", get(share_adms_status))
             .route("/share/adms/action", post(share_adms_action))
-            .route("/share/vnet/direct-connect", post(share_vnet_direct_connect));
+            .route("/share/vnet/direct-connect", post(share_vnet_direct_connect))
+            .route("/share/vnet/announce", post(share_vnet_announce));
 
         let addr = SocketAddr::from(([0, 0, 0, 0], SHARE_HTTP_PORT));
         if let Ok(listener) = tokio::net::TcpListener::bind(addr).await {
@@ -610,4 +611,26 @@ async fn share_vnet_direct_connect(ConnectInfo(addr): ConnectInfo<SocketAddr>, b
         })
         .to_string(),
     )
+}
+
+async fn share_vnet_announce(body: String) -> impl IntoResponse {
+    let req_v: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
+    let c = read_connect_cfg();
+    let vname = c.pointer("/vnet/name").and_then(|v| v.as_str()).unwrap_or("");
+    let vsec = c.pointer("/vnet/secret").and_then(|v| v.as_str()).unwrap_or("");
+    let running = VNET_STATE.lock().map(|s| s.running).unwrap_or(false);
+    if !running || vname.is_empty() || vsec.is_empty() {
+        return (StatusCode::FORBIDDEN, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false}).to_string());
+    }
+    let sec = req_v.get("sec").and_then(|v| v.as_str()).unwrap_or("");
+    if sec != vnet_secret_hash(vname, vsec) {
+        return (StatusCode::FORBIDDEN, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false}).to_string());
+    }
+    let cname = req_v.get("hostname").and_then(|v| v.as_str()).unwrap_or("");
+    let cip = req_v.get("ip").and_then(|v| v.as_str()).unwrap_or("");
+    if is_vnet_kicked(cname, cip) {
+        return (StatusCode::FORBIDDEN, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false}).to_string());
+    }
+    crate::vnet::record_p2p_peer(req_v);
+    (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": true}).to_string())
 }

@@ -765,7 +765,7 @@ PAGES.students = () => {
     if (dp && s.dept !== dp) return false;
     if (gr && gradeOfDeptName(deptMap.get(s.dept) || '') !== gr) return false;
     if (fp && (fp === 'yes' ? !isReg(s) : isReg(s))) return false;
-    if (q && !L.matchQuery(s.name + ' ' + s.id, q)) return false;
+    if (q && !L.matchQuery(s.name + ' ' + s.id + ' ' + (s.phone || ''), q)) return false;
     return true;
   });
   list = applySortList(list, sort, s => deptMap.get(s.dept) || '');
@@ -775,8 +775,8 @@ PAGES.students = () => {
   const shown = list.slice(0, ui.limit);
   return head('الطلاب', `إجمالي الطلاب: ${db.students.length} (المطابق: ${total})`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="importStudentsModal">استيراد Excel</button><button class="btn ghost" data-act="admsPushToDevices">رفع الطلاب للأجهزة</button><button class="btn ghost" data-act="admsPullFromDevices">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
     admsTransferBanner() +
-    `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"><select data-f="sgr">${gradeOptions(gr)}</select><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select><select data-f="ssort">${sortOptions(sort, true, true)}</select><div id="bulkBar" style="display:contents">${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkPush">مزامنة للأجهزة</button><button class="btn sm ghost" data-act="bulkExport">تصدير Excel</button><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div></div>
-    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'وقت التحضير' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], shown.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td><div style="display:flex;align-items:center;gap:10px">${avHtml(s, s.name, true)}<span>${esc(s.name)}</span>${s.isAdmin ? '<span class="tag">سوبر إدارة</span>' : ''}</div></td><td>${esc(deptMap.get(s.dept) || '-')}</td><td>${esc(shiftMap.get(s.shift) || defShiftName)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act-chg="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
+    `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم أو الجوال" value="${esc(q)}"><select data-f="sgr">${gradeOptions(gr)}</select><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select><select data-f="ssort">${sortOptions(sort, true, true)}</select><div id="bulkBar" style="display:contents">${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkMarkPresent">تحضير يدوي</button><button class="btn sm danger" data-act="bulkMarkAbsent">تغييب يدوي</button><button class="btn sm" data-act="bulkPush">مزامنة للأجهزة</button><button class="btn sm ghost" data-act="bulkExport">تصدير Excel</button><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div></div>
+    <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'رقم الجوال' }, { h: 'القسم' }, { h: 'وقت التحضير' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], shown.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td><div style="display:flex;align-items:center;gap:10px">${avHtml(s, s.name, true)}<span>${esc(s.name)}</span>${s.isAdmin ? '<span class="tag">سوبر إدارة</span>' : ''}</div></td><td dir="ltr" style="text-align:right">${s.phone ? esc(s.phone) : '<span class="note">لا يوجد</span>'}</td><td>${esc(deptMap.get(s.dept) || '-')}</td><td>${esc(shiftMap.get(s.shift) || defShiftName)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act-chg="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
 };
 
 PAGES.departments = () => {
@@ -832,14 +832,14 @@ function reportPage(kind) {
   const dailyNotice = isDailyOff
     ? `<div class="card pad" style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-color:var(--g);background:var(--ghost)"><div><b>يوم إجازة (${DAYS[L.parseDay(from).getDay()]} ${from})</b><div class="note" style="margin:2px 0 0">لا يُحتسب الغياب في أيام الإجازة الأسبوعية أو الرسمية — تظهر هنا البصمات الفعلية فقط.</div></div><button class="btn sm ghost" data-go="shifts">تعديل أيام الإجازة</button></div>`
     : (kind === 'daily' && sm.pending > 0 ? `<div class="card pad" style="margin-bottom:14px;border-color:var(--line)"><b>وقت التحضير لا يزال مفتوحاً</b><div class="note" style="margin:2px 0 0">يوجد <b>${sm.pending}</b> طالب بانتظار البصمة — يُحتسب الغياب تلقائياً بعد انتهاء وقت التأخير.</div></div>` : '');
-  return head(titles[kind], kind === 'daily' ? from : `من ${from} إلى ${to}`, `<button class="btn ghost" data-act="expReport">تصدير Excel</button><button class="btn ghost" data-act="print">طباعة</button>`) +
+  return head(titles[kind], kind === 'daily' ? from : `من ${from} إلى ${to}`, `${(kind === 'absent' || kind === 'late') ? '<button class="btn" data-act="expSms">إصدار SMS</button>' : ''}<button class="btn ghost" data-act="expReport">تصدير Excel</button><button class="btn ghost" data-act="print">طباعة</button>`) +
     dailyNotice +
     `<div class="bar">${kind === 'daily' ? `<input type="date" data-f="rfrom" value="${from}">` : `<label>من</label><input type="date" data-f="rfrom" value="${from}"><label>إلى</label><input type="date" data-f="rto" value="${to}">`}
       ${kind === 'daily' ? `<select data-f="rst"><option value="">كل الحالات</option>${['present', 'late', ...(ab ? ['absent'] : []), 'pending'].map(k => `<option value="${k}" ${st === k ? 'selected' : ''}>${STATUS[k]}</option>`).join('')}</select>` : ''}
       <select data-f="rgr">${gradeOptions(gr)}</select><select data-f="rd">${deptOptions(dp, true)}</select><select data-f="rsort">${sortOptions(sort, true, true)}</select><input data-f="rq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"></div>
     <div class="grid g4" style="margin-bottom:14px;grid-template-columns:repeat(${ab ? 3 : 2},1fr)"><div class="card stat green"><div><b>${sm.present}</b><span>حضور في الوقت</span></div></div><div class="card stat amb"><div><b>${sm.late}</b><span>تأخير</span></div></div>${ab ? `<div class="card stat red"><div><b>${sm.absent}</b><span>غياب</span></div></div>` : ''}</div>
     <div class="card">${table([{ h: 'التاريخ' }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'الدخول', n: 1 }, { h: 'التأخير', n: 1 }, { h: 'الحالة' }],
-      shown.map(r => `<tr><td>${r.date} <small style="color:#6b7280">${DAYS[L.parseDay(r.date).getDay()]}</small></td><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td class="num" dir="ltr">${r.first ? fmtTime(r.first) : '-'}</td><td class="num">${r.lateMin ? L.fmtMin(r.lateMin) : '-'}</td><td>${statusBadge(r.status)}</td></tr>`), 'لا توجد نتائج')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
+      shown.map(r => `<tr><td>${r.date} <small style="color:#6b7280">${DAYS[L.parseDay(r.date).getDay()]}</small></td><td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.dept)}</td><td class="num" dir="ltr">${r.first ? fmtTime(r.first) : '-'}</td><td class="num">${r.lateMin ? L.fmtMin(r.lateMin) : '-'}</td><td>${statusBadge(r.status)}${r.manual ? ' <small style="color:var(--mut)">(يدوي)</small>' : ''}</td></tr>`), 'لا توجد نتائج')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
 }
 PAGES.daily = () => reportPage('daily'); PAGES.absent = () => reportPage('absent'); PAGES.late = () => reportPage('late');
 
@@ -2006,6 +2006,8 @@ const A = {
   },
   toggleAbsence: () => { db.settings.absenceEnabled = db.settings.absenceEnabled === false; save(); render(); toast(db.settings.absenceEnabled ? 'تم تفعيل احتساب الغياب' : 'تم تعطيل الغياب بالكامل', 'ok'); },
   clearSel: () => { ui.sel.clear(); updateBulkBar(); },
+  bulkMarkPresent: () => bulkManualAttModal('present'),
+  bulkMarkAbsent: () => bulkManualAttModal('absent'),
   bulkExport: () => {
     const list = db.students.filter(s => ui.sel.has(String(s.id)));
     if (!list.length) return toast('حدد طالباً واحداً على الأقل', 'err');
@@ -2039,7 +2041,7 @@ const A = {
     <div><b>الصيغ المدعومة تلقائياً:</b></div>
     <div class="card pad" style="background:var(--ghost);font-size:13px;display:grid;gap:6px">
       <div>• <b>تقرير نظام نور (توزيع الطلاب في الفصول):</b> ملف Excel أو CSV مباشرة بدون تعديل — يتعرف تلقائياً على الصف والفصل واسم الطالب ورقم الطالب.</div>
-      <div>• <b>الملف البسيط (3 أعمدة):</b> العمود الأول (A) رقم الطالب، العمود الثاني (B) اسم الطالب، العمود الثالث (C) اسم القسم (اختياري).</div>
+      <div>• <b>الملف البسيط (3 أو 4 أعمدة):</b> العمود الأول (A) رقم الطالب، العمود الثاني (B) اسم الطالب، العمود الثالث (C) اسم القسم (اختياري)، العمود الرابع (D) رقم الجوال (اختياري).</div>
     </div>
     <div class="card pad" style="background:var(--ghost);display:grid;gap:10px">
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700">
@@ -2086,7 +2088,7 @@ const A = {
     if (mode) mode.addEventListener('change', () => { updatePrev(); if (mode.value === 'custom' && inp) inp.focus(); });
     if (inp) inp.addEventListener('input', updatePrev);
   },
-  dlStudentsTemplate: () => xlsx('نموذج-استيراد-الطلاب.xlsx', [{ name: 'الطلاب', headers: ['رقم الطالب', 'الاسم', 'القسم'], widths: [20, 34, 20], rows: [['1150000001', 'صالح أحمد الزهراني', (db.departments[0] && db.departments[0].name) || 'الصف الأول'], ['1150000002', 'محمد عبدالله العتيبي', (db.departments[0] && db.departments[0].name) || 'الصف الأول']] }]),
+  dlStudentsTemplate: () => xlsx('نموذج-استيراد-الطلاب.xlsx', [{ name: 'الطلاب', headers: ['رقم الطالب', 'الاسم', 'القسم', 'رقم الجوال'], widths: [20, 34, 20, 18], rows: [['1150000001', 'صالح أحمد الزهراني', (db.departments[0] && db.departments[0].name) || 'الصف الأول', '0500000001'], ['1150000002', 'محمد عبدالله العتيبي', (db.departments[0] && db.departments[0].name) || 'الصف الأول', '0500000002']] }]),
   doImportStudents: async () => {
     const prefOn = $('#impPrefOn');
     const prefModeEl = $('#impPrefMode');
@@ -2099,7 +2101,7 @@ const A = {
     let added = 0, updated = 0;
     const defDept = db.departments[0] ? db.departments[0].id : '';
     const byId = new Map(db.students.map(s => [normDigits(s.id), s]));
-    let colId = 0, colName = 1, colDept = 2, autoGradePref = '';
+    let colId = 0, colName = 1, colDept = 2, colPhone = 3, autoGradePref = '';
     const normHdr = s => String(s || '').replace(/\s+/g, ' ').trim();
     const detectGrade = txt => {
       const t = normHdr(txt);
@@ -2115,7 +2117,7 @@ const A = {
         const gp = detectGrade(cell);
         if (gp) { autoGradePref = gp; break; }
       }
-      // 2) اكتشاف صف العناوين ديناميكياً (يدعم نور والملف البسيط)
+      // 2) اكتشاف صف العناوين ديناميكياً (يدعم نور والملف البسيط ورقم الجوال)
       const normCells = r.map(normHdr);
       const foundId = normCells.findIndex(c => c === 'رقم الطالب' || c === 'الهوية' || c === 'رقم الهوية' || c === 'السجل المدني' || /^student\s*id$/i.test(c));
       const foundName = normCells.findIndex(c => c === 'اسم الطالب' || c === 'الاسم' || /^name$/i.test(c));
@@ -2124,11 +2126,15 @@ const A = {
         colName = foundName;
         const foundDept = normCells.findIndex(c => c === 'الفصل' || c === 'القسم' || c === 'الشعبة' || c === 'الصف' || /^(class|dept|department)$/i.test(c));
         colDept = foundDept;
+        const foundPhone = normCells.findIndex(c => /جوال|هاتف|موبايل|تلفون|phone|mobile|tel/i.test(c));
+        colPhone = foundPhone;
         continue;
       }
       const rawId = normDigits(r[colId]);
       const name = String(r[colName] || '').trim();
       let deptStr = colDept >= 0 ? String(r[colDept] || '').trim() : '';
+      let phoneStr = colPhone >= 0 ? normDigits(r[colPhone] || '').replace(/[^\d+]/g, '') : '';
+      if (phoneStr && phoneStr.length < 7) phoneStr = '';
       if (!rawId || !/^\d+$/.test(rawId) || !name) continue;
       if (deptStr && usePrefix) {
         const activePref = prefMode === 'auto' ? autoGradePref : (prefMode === 'custom' ? customPrefix : prefMode);
@@ -2148,10 +2154,11 @@ const A = {
       if (ex) {
         ex.id = rawId; ex.name = name;
         if (deptStr) ex.dept = deptId;
+        if (phoneStr) ex.phone = phoneStr;
         ex.fromDevice = false;
         updated++;
       } else {
-        const ns = { id: rawId, name, dept: deptId, shift: '', fromDevice: false, onDevice: false };
+        const ns = { id: rawId, name, dept: deptId, shift: '', phone: phoneStr || '', fromDevice: false, onDevice: false };
         db.students.push(ns); byId.set(rawId, ns); added++;
       }
     }
@@ -2207,7 +2214,22 @@ const A = {
     render();
   },
   expPunches: () => { const names = new Map(db.students.map(s => [String(s.id), s.name])); const dv = new Map(db.devices.map(d => [d.id, d.name])); xlsx('البصمات.xlsx', [{ name: 'البصمات', headers: ['رقم الطالب', 'الاسم', 'التاريخ', 'الوقت', 'الجهاز'], widths: [18, 34, 14, 12, 12], rows: db.punches.slice().sort((a, b) => b[1] - a[1]).map(p => [p[0], names.get(p[0]) || '', L.dayKey(p[1]), L.hm(p[1]), dv.get(p[2]) || '']) }]); },
-  expStudents: () => xlsx('الطلاب.xlsx', [{ name: 'الطلاب', headers: ['الهوية', 'الاسم', 'القسم', 'وقت التحضير'], widths: [18, 34, 16, 20], rows: db.students.map(s => [s.id, s.name, deptName(s.dept), shiftOf(s).name]) }]),
+  expStudents: () => xlsx('الطلاب.xlsx', [{ name: 'الطلاب', headers: ['الهوية', 'الاسم', 'رقم الجوال', 'القسم', 'وقت التحضير'], widths: [18, 34, 18, 16, 20], rows: db.students.map(s => [s.id, s.name, s.phone || 'لا يوجد', deptName(s.dept), shiftOf(s).name]) }]),
+  expSms: () => {
+    const r = ui.rep;
+    if (!r || (r.kind !== 'absent' && r.kind !== 'late')) return;
+    if (!r.rows || !r.rows.length) return toast('لا توجد بيانات للتصدير', 'err');
+    const phoneById = new Map(db.students.map(s => [String(s.id), s.phone || '']));
+    const isLate = r.kind === 'late';
+    const headers = isLate ? ['رقم الجوال', 'الاسم', 'مدة التأخير'] : ['رقم الجوال', 'الاسم', 'اليوم'];
+    const rows = r.rows.map(x => [
+      phoneById.get(String(x.id)) || 'لا يوجد',
+      x.name,
+      isLate ? (x.lateMin ? L.fmtMin(x.lateMin) : '-') : ('يوم ' + DAYS[L.parseDay(x.date).getDay()])
+    ]);
+    const fileBase = (isLate ? 'SMS-التأخير-' : 'SMS-الغياب-') + (ui.f.rfrom || todayStr()) + '.xlsx';
+    xlsx(fileBase, [{ name: isLate ? 'SMS التأخير' : 'SMS الغياب', headers, widths: [20, 34, 20], rows }]);
+  },
   expReport: () => {
     const r = ui.rep; if (!r) return; const ab = db.settings.absenceEnabled !== false;
     if (r.kind === 'monthly') return xlsx('التقرير-الشهري.xlsx', [{ name: 'الشهري', headers: ['الهوية', 'الاسم', 'أيام الحضور', 'أيام التأخير', 'مجموع التأخير', ...(ab ? ['أيام الغياب'] : [])], widths: [18, 34, 14, 14, 16, 14], rows: r.rows.map(x => [x.id, x.name, x.present, x.late, x.lateMin ? L.fmtMin(x.lateMin) : '', ...(ab ? [x.absent] : [])]) }]);
@@ -2537,14 +2559,15 @@ function studentForm(s) {
       <button type="button" class="btn sm danger" id="clearPhotoBtn" ${draftPhoto ? '' : 'hidden'}>إزالة الصورة</button>
     </div>
   </div></div>`;
-  modal(s ? 'تعديل الطالب' : 'إضافة طالب', photoBlock + fld('رقم الطالب (نفس رقمه في الجهاز)', 'id', s && s.id, s ? 'readonly' : '') + fld('الاسم', 'name', s && s.name) + `<div class="fld"><label>القسم</label><select name="dept">${deptOptions(s && s.dept)}</select></div><div class="fld"><label>وقت التحضير</label><select name="shift"><option value="">الافتراضي</option>${shifts}</select></div><div class="fld" style="margin-top:4px"><label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:600"><input type="checkbox" name="isAdmin" ${s && s.isAdmin ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--g)"><span>صلاحية سوبر إدارة على أجهزة البصمة (قفل إعدادات الجهاز ببصمته)</span></label></div>`, v => {
+  modal(s ? 'تعديل الطالب' : 'إضافة طالب', photoBlock + fld('رقم الطالب (نفس رقمه في الجهاز)', 'id', s && s.id, s ? 'readonly' : '') + fld('الاسم', 'name', s && s.name) + fld('رقم الجوال', 'phone', s && s.phone, 'dir="ltr" placeholder="05xxxxxxxx"') + `<div class="fld"><label>القسم</label><select name="dept">${deptOptions(s && s.dept)}</select></div><div class="fld"><label>وقت التحضير</label><select name="shift"><option value="">الافتراضي</option>${shifts}</select></div><div class="fld" style="margin-top:4px"><label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:600"><input type="checkbox" name="isAdmin" ${s && s.isAdmin ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--g)"><span>صلاحية سوبر إدارة على أجهزة البصمة (قفل إعدادات الجهاز ببصمته)</span></label></div>`, v => {
     const id = normDigits(v.id);
     if (!id || !v.name.trim()) { toast('أدخل الرقم والاسم', 'err'); return false; }
     if (!s && db.students.some(x => normDigits(x.id) === id)) { toast('رقم الطالب موجود مسبقاً', 'err'); return false; }
     const photoChanged = draftPhoto !== ((s && s.photo) || '');
     // نعدّل نسخة الطالب الموجودة حالياً في البيانات (لو انعادت البيانات أثناء فتح النافذة)
     const live = s ? db.students.find(x => String(x.id) === String(s.id)) : null;
-    const o = live || s || { id, onDevice: false }; Object.assign(o, { id, name: v.name.trim(), dept: v.dept, shift: v.shift, isAdmin: !!v.isAdmin, fromDevice: false, photo: draftPhoto || '' });
+    const phone = normDigits(v.phone || '').replace(/[^\d+]/g, '');
+    const o = live || s || { id, onDevice: false }; Object.assign(o, { id, name: v.name.trim(), phone, dept: v.dept, shift: v.shift, isAdmin: !!v.isAdmin, fromDevice: false, photo: draftPhoto || '' });
     if (!live) db.students.push(o); save(); render();
     pushUsersBg([o], true);
     if (photoChanged && db.devices.length && window.api.pushUserPhoto) {
@@ -2585,10 +2608,40 @@ function demoData() {
     for (const id of ids) { const r = Math.random(); if (r < 0.1) continue; const mins = r < 0.35 ? Math.floor(Math.random() * 40) + 5 : -Math.floor(Math.random() * 25) - 1; const t = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m + mins, Math.floor(Math.random() * 60)).getTime(); if (t > Date.now()) continue; const k = id + '|' + t; if (!keys.has(k)) { keys.add(k); db.punches.push([id, t, dev]); } } }
 }
 
+function bulkManualAttModal(mode) {
+  const list = db.students.filter(s => ui.sel.has(String(s.id)));
+  if (!list.length) return toast('حدد طالباً واحداً على الأقل', 'err');
+  const isAbs = mode === 'absent';
+  const t = todayStr();
+  modal(
+    isAbs ? `تغييب يدوي لـ ${list.length} طالب` : `تحضير يدوي لـ ${list.length} طالب`,
+    `<p class="note" style="margin:0 0 12px">${isAbs ? 'سيتم تسجيل الطلاب المحددين كغائبين يدوياً في التاريخ المختار (حتى لو كان لهم بصمة على الجهاز).' : 'سيتم تسجيل الطلاب المحددين كحاضرين يدوياً في التاريخ المختار.'}</p>` +
+    fld('التاريخ', 'day', t, 'type="date"') +
+    `<div class="fld" style="margin-top:6px"><label>الإجراء</label><select name="act">
+      <option value="${mode}" selected>${isAbs ? 'تسجيل غياب يدوي' : 'تسجيل حضور يدوي'}</option>
+      <option value="clear">إلغاء التعديل اليدوي (العودة للبصمة)</option>
+    </select></div>`,
+    v => {
+      const day = v.day || t;
+      if (!db.manualAtt || typeof db.manualAtt !== 'object') db.manualAtt = {};
+      for (const s of list) {
+        const k = String(s.id) + '|' + day;
+        if (v.act === 'clear') delete db.manualAtt[k];
+        else db.manualAtt[k] = { status: v.act === 'absent' ? 'absent' : 'present', at: Date.now() };
+      }
+      addLog('edit', v.act === 'clear' ? `إلغاء التعديل اليدوي لـ ${list.length} طالب (${day})` : `${v.act === 'absent' ? 'تغييب' : 'تحضير'} يدوي لـ ${list.length} طالب (${day})`);
+      ui.sel.clear();
+      save(); flushSave(); render();
+      toast(v.act === 'clear' ? 'تم إلغاء التعديل اليدوي' : (v.act === 'absent' ? `تم تغييب ${list.length} طالب يدوياً ليوم ${day}` : `تم تحضير ${list.length} طالب يدوياً ليوم ${day}`), 'ok');
+    },
+    isAbs ? 'تأكيد التغييب' : 'تأكيد التحضير'
+  );
+}
+
 function updateBulkBar() {
   const bar = $('#bulkBar');
   if (bar) {
-    bar.innerHTML = ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkPush">مزامنة للأجهزة</button><button class="btn sm ghost" data-act="bulkExport">تصدير Excel</button><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : '';
+    bar.innerHTML = ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkMarkPresent">تحضير يدوي</button><button class="btn sm danger" data-act="bulkMarkAbsent">تغييب يدوي</button><button class="btn sm" data-act="bulkPush">مزامنة للأجهزة</button><button class="btn sm ghost" data-act="bulkExport">تصدير Excel</button><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : '';
   }
   const sa = $('[data-selall]');
   if (sa) sa.checked = ui.filt.length > 0 && ui.filt.every(i => ui.sel.has(i));

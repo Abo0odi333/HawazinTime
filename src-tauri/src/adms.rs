@@ -1056,6 +1056,7 @@ async fn adms_getrequest(
             return (StatusCode::OK, "OK".to_string());
         };
         let mut out = Vec::new();
+        let mut sent_updates: Vec<(u64, i64)> = Vec::new();
         if let Some(queue) = st.queues.get_mut(&sn) {
             while !queue.is_empty() && out.len() < 15 {
                 let mut item = queue.remove(0);
@@ -1063,11 +1064,14 @@ async fn adms_getrequest(
                     item.status = "sent".to_string();
                     item.sent_at = now_ms();
                     out.push(item.cmd.clone());
-                    if let Some(log_it) = st.cmd_log.iter_mut().find(|x| x.id == item.id) {
-                        log_it.status = "sent".to_string();
-                        log_it.sent_at = item.sent_at;
-                    }
+                    sent_updates.push((item.id, item.sent_at));
                 }
+            }
+        }
+        for (id, sent_at) in sent_updates {
+            if let Some(log_it) = st.cmd_log.iter_mut().find(|x| x.id == id) {
+                log_it.status = "sent".to_string();
+                log_it.sent_at = sent_at;
             }
         }
         out

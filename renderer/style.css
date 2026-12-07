@@ -493,3 +493,6 @@ html[data-perf="on"] .qs-drop{
 html[data-perf="on"] .card.stat.clickable:hover{transform:none!important;box-shadow:none!important}
 html[data-perf="on"] .st-gif{display:none!important}
 html[data-perf="on"] .dev-st::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor;display:inline-block;flex:none}
+
+/* Smooth animated growth for Dashboard department attendance bars */
+.bars .bar-i{transition:height .65s cubic-bezier(.22,1,.36,1),background-color .25s ease}

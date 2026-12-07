@@ -479,6 +479,8 @@ const EXACT = {
   'تأكيد التحضير': 'Confirm Present',
   'تأكيد التغييب': 'Confirm Absent',
   'إلغاء التعديل اليدوي (العودة للبصمة)': 'Clear Manual Override (Use Punch)',
+  'فحص': 'Check',
+  'البصمات المسجلة': 'Registered FPs',
   'اتصال مباشر': 'Direct Connect',
   'طلب اتصال': 'Request Connect',
   'فصل والعودة للوضع المستقل': 'Disconnect & Return to Standalone',

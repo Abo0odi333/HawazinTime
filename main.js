@@ -3080,32 +3080,11 @@ async function pollVnetHealth() {
           return;
         }
       }
-      // فحص اتصال حي لكل جهاز (يجرّب الشبكة المحلية LAN أولاً لسرعة 1ms، ثم نفق Cloudflare)
+      // فحص اتصال حي لكل جهاز عبر نفق Cloudflare الموحّد دائماً (حتى لو كانوا على نفس الشبكة)
       const srvNow = mesh.serverNow || Date.now();
       const alivePeers = [];
       await Promise.all(mesh.peers.map(async p => {
         if (p.isSelf) { p.latMs = '0 ms'; alivePeers.push(p); return; }
-        // 1. محاولة الاتصال المباشر عبر الشبكة المحلية (LAN) مع التحقق من clientId
-        for (const lip of (p.lanIps || []).slice(0, 2)) {
-          if (!lip || lip === '127.0.0.1') continue;
-          const t0 = Date.now();
-          try {
-            const lanUrl = `http://${lip}:${SHARE_HTTP_PORT}`;
-            const r = await fetchT(`${lanUrl}/share/info`, {}, 1200);
-            if (r.ok) {
-              const info = await r.json().catch(() => null);
-              if (info && info.hostClientId === p.clientId) {
-                vnetFailCounts.delete(`${p.clientId}|${p.url || ''}`);
-                p.url = lanUrl;
-                p.cost = 'lan';
-                p.latMs = `${Date.now() - t0} ms`;
-                alivePeers.push(p);
-                return;
-              }
-            }
-          } catch {}
-        }
-        // 2. إذا لم يكن على نفس الشبكة المحلية، نفحص نفق Cloudflare
         if (!p.url) { p.latMs = 'جاري التجهيز...'; alivePeers.push(p); return; }
         const failKey = `${p.clientId}|${p.url}`;
         const t0 = Date.now();
@@ -3257,9 +3236,7 @@ ipcMain.handle('vnet:directConnect', async (_e, { url, hostname, clientId }) => 
   const c = readConnectCfg();
   if (!c.vnet || !c.vnet.name || !c.vnet.secret || !vnetState.running) return { ok: false, error: 'انضم لشبكة أولاً' };
   const target = String(url || '').trim().replace(/\/+$/, '');
-  const isCf = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(target);
-  const isLan = /^http:\/\/\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}$/i.test(target);
-  if (!isCf && !isLan) return { ok: false, error: 'رابط الجهاز غير جاهز بعد، انتظر لحظة' };
+  if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(target)) return { ok: false, error: 'رابط الجهاز غير جاهز بعد، انتظر لحظة' };
   if (vnetState.tunnelUrl && target === vnetState.tunnelUrl) return { ok: false, error: 'لا يمكن الاتصال بنفس الجهاز' };
   const tcid = String(clientId || '').trim();
   // منع الاتصال المتبادل: الجهاز اللي متصل بلوحتي الآن ما أقدر أتصل بلوحته

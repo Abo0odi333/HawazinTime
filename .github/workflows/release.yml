@@ -9,72 +9,66 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    runs-on: windows-latest
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      exists: ${{ steps.chk.outputs.exists }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
       - name: Read version from package.json
         id: ver
-        shell: pwsh
         run: |
-          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
-          $tag = "v$($pkg.version)"
-          Write-Output "version=$($pkg.version)" >> $env:GITHUB_OUTPUT
-          Write-Output "tag=$tag" >> $env:GITHUB_OUTPUT
+          VER=$(node -p "require('./package.json').version")
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VER" >> "$GITHUB_OUTPUT"
 
       - name: Check if release already exists
-        id: check
-        shell: pwsh
+        id: chk
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $ErrorActionPreference = 'Continue'
-          $null = & gh release view "${{ steps.ver.outputs.tag }}" 2>&1
-          if ($LASTEXITCODE -eq 0) {
-            Write-Output "exists=true" >> $env:GITHUB_OUTPUT
-            Write-Host "Release ${{ steps.ver.outputs.tag }} already exists. Skipping build."
-          } else {
-            Write-Output "exists=false" >> $env:GITHUB_OUTPUT
-          }
-          exit 0
-
-      - name: Setup Node.js
-        if: steps.check.outputs.exists == 'false'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
+          if gh release view "${{ steps.ver.outputs.tag }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release ${{ steps.ver.outputs.tag }} already exists. Skipping build."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Run JS unit tests
-        if: steps.check.outputs.exists == 'false'
-        shell: pwsh
+        if: steps.chk.outputs.exists == 'false'
         run: node test.js
 
+  build-windows:
+    needs: check
+    if: needs.check.outputs.exists == 'false'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
       - name: Setup Rust toolchain
-        if: steps.check.outputs.exists == 'false'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Rust dependencies
-        if: steps.check.outputs.exists == 'false'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
 
-      - name: Run Rust unit tests
-        if: steps.check.outputs.exists == 'false'
+      - name: Run Rust unit tests (Windows)
         shell: pwsh
         working-directory: src-tauri
         run: cargo test
 
-      - name: Build HawazinTime Rust/Tauri release binary
-        if: steps.check.outputs.exists == 'false'
+      - name: Build HawazinTime Windows release binary
         shell: pwsh
         working-directory: src-tauri
         run: cargo build --release
 
-      - name: Build HawazinTime Setup & Updater (Inno Setup)
-        if: steps.check.outputs.exists == 'false'
+      - name: Build Windows Setup & Updater (Inno Setup)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
@@ -82,17 +76,134 @@ jobs:
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
           }
-          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" "build\setup.iss"
+          & $iscc "/DMyAppVersion=${{ needs.check.outputs.version }}" "build\setup.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" "build\updater.iss"
+          & $iscc "/DMyAppVersion=${{ needs.check.outputs.version }}" "build\updater.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: |
+            release-assets/HawazinTime-Setup.exe
+            release-assets/HawazinTime-Update.exe
+
+  build-macos:
+    needs: check
+    if: needs.check.outputs.exists == 'false'
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (Universal macOS)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Run Rust unit tests (macOS)
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Build HawazinTime macOS Universal binary (Apple Silicon + Intel)
+        working-directory: src-tauri
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+
+      - name: Package HawazinTime.app, DMG Setup, and tar.gz Updater
+        run: |
+          set -euo pipefail
+          VER="${{ needs.check.outputs.version }}"
+          mkdir -p release-assets mac-bundle/HawazinTime.app/Contents/MacOS mac-bundle/HawazinTime.app/Contents/Resources
+
+          # Universal binary (arm64 + x86_64)
+          lipo -create \
+            src-tauri/target/aarch64-apple-darwin/release/hawazintime \
+            src-tauri/target/x86_64-apple-darwin/release/hawazintime \
+            -output mac-bundle/HawazinTime.app/Contents/MacOS/HawazinTime
+          chmod +x mac-bundle/HawazinTime.app/Contents/MacOS/HawazinTime
+
+          # Generate macOS .icns icon from assets/icon.png
+          mkdir -p AppIcon.iconset
+          sips -z 16 16     assets/icon.png --out AppIcon.iconset/icon_16x16.png
+          sips -z 32 32     assets/icon.png --out AppIcon.iconset/icon_16x16@2x.png
+          sips -z 32 32     assets/icon.png --out AppIcon.iconset/icon_32x32.png
+          sips -z 64 64     assets/icon.png --out AppIcon.iconset/icon_32x32@2x.png
+          sips -z 128 128   assets/icon.png --out AppIcon.iconset/icon_128x128.png
+          sips -z 256 256   assets/icon.png --out AppIcon.iconset/icon_128x128@2x.png
+          sips -z 256 256   assets/icon.png --out AppIcon.iconset/icon_256x256.png
+          sips -z 512 512   assets/icon.png --out AppIcon.iconset/icon_256x256@2x.png
+          sips -z 512 512   assets/icon.png --out AppIcon.iconset/icon_512x512.png
+          sips -z 1024 1024 assets/icon.png --out AppIcon.iconset/icon_512x512@2x.png
+          iconutil -c icns AppIcon.iconset -o mac-bundle/HawazinTime.app/Contents/Resources/AppIcon.icns
+
+          # Info.plist
+          cat > mac-bundle/HawazinTime.app/Contents/Info.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>HawazinTime</string>
+            <key>CFBundleDisplayName</key><string>HawazinTime</string>
+            <key>CFBundleIdentifier</key><string>com.hawazintime.app</string>
+            <key>CFBundleVersion</key><string>${VER}</string>
+            <key>CFBundleShortVersionString</key><string>${VER}</string>
+            <key>CFBundleExecutable</key><string>HawazinTime</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+
+          # Ad-hoc sign so Apple Silicon Macs allow launching
+          codesign --force --deep --sign - mac-bundle/HawazinTime.app
+
+          # 1) macOS Updater archive (used by in-app auto-updater)
+          tar -czf release-assets/HawazinTime-macOS-Update.tar.gz -C mac-bundle HawazinTime.app
+
+          # 2) macOS Setup DMG (drag to Applications)
+          mkdir -p dmg-stage
+          cp -R mac-bundle/HawazinTime.app dmg-stage/
+          ln -s /Applications dmg-stage/Applications
+          hdiutil create -volname "HawazinTime" -srcfolder dmg-stage -ov -format UDZO release-assets/HawazinTime-macOS-Setup.dmg
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-assets
+          path: |
+            release-assets/HawazinTime-macOS-Setup.dmg
+            release-assets/HawazinTime-macOS-Update.tar.gz
+
+  publish:
+    needs: [check, build-windows, build-macos]
+    if: needs.check.outputs.exists == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-assets
+          merge-multiple: true
+
       - name: Publish GitHub Release
-        if: steps.check.outputs.exists == 'false'
-        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${{ steps.ver.outputs.tag }}" "release-assets/HawazinTime-Setup.exe" "release-assets/HawazinTime-Update.exe" `
-            --title "HawazinTime ${{ steps.ver.outputs.tag }}" `
+          gh release create "${{ needs.check.outputs.tag }}" \
+            --repo "${{ github.repository }}" \
+            all-assets/HawazinTime-Setup.exe \
+            all-assets/HawazinTime-Update.exe \
+            all-assets/HawazinTime-macOS-Setup.dmg \
+            all-assets/HawazinTime-macOS-Update.tar.gz \
+            --title "HawazinTime ${{ needs.check.outputs.tag }}" \
             --generate-notes

@@ -80,7 +80,8 @@
         if (opts.q && !matchQuery(s.name + ' ' + s.id, opts.q)) continue;
         const shift = shifts[s.shift] || defShift;
         const times = (idx.get(String(s.id)) || new Map()).get(d);
-        if (offDay && (!times || !times.length)) continue;
+        const ov = db.manualAtt && db.manualAtt[String(s.id) + '|' + d];
+        if (offDay && !ov && (!times || !times.length)) continue;
         let r = evalDay(shift, times, d, now, db.settings.minGap, offDay || db.settings.absenceEnabled === false);
         if (offDay && r.first) {
           r.status = 'present';
@@ -91,6 +92,13 @@
           const [ph, pm] = String(shift.prep || '05:00').split(':').map(Number);
           const pd = parseDay(d); pd.setHours(ph || 0, pm || 0, 0, 0);
           r = { status: 'present', first: r.first || pd.getTime(), last: null, lateMin: 0, earlyMin: 0, count: r.count || 1 };
+        }
+        if (ov && ov.status === 'absent' && db.settings.absenceEnabled !== false) {
+          r = { status: 'absent', first: null, last: null, lateMin: 0, earlyMin: 0, count: 0, manual: true };
+        } else if (ov && ov.status === 'present') {
+          const [ph, pm] = String(shift.prep || '05:00').split(':').map(Number);
+          const pd = parseDay(d); pd.setHours(ph || 0, pm || 0, 0, 0);
+          r = { status: 'present', first: r.first || pd.getTime(), last: r.last || null, lateMin: 0, earlyMin: 0, count: r.count || 1, manual: true };
         }
         if (r.status === 'none') continue;
         rows.push(Object.assign({ date: d, id: s.id, name: s.name, dept: depts[s.dept] || '-', shift: shift.name }, r));

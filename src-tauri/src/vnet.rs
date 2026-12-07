@@ -48,6 +48,7 @@ pub struct VnetState {
     pub polling: bool,
     pub connecting: bool,
     pub fail_counts: HashMap<String, u32>,
+    pub p2p_peers: HashMap<String, Value>,
     pub app: Option<AppHandle>,
 }
 
@@ -67,9 +68,27 @@ pub static VNET_STATE: Lazy<Mutex<VnetState>> = Lazy::new(|| {
         polling: false,
         connecting: false,
         fail_counts: HashMap::new(),
+        p2p_peers: HashMap::new(),
         app: None,
     })
 });
+
+pub fn record_p2p_peer(mut peer: Value) {
+    let cid = peer.get("clientId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if cid.is_empty() {
+        return;
+    }
+    let left = peer.get("left").and_then(|v| v.as_bool()).unwrap_or(false);
+    if let Ok(mut st) = VNET_STATE.lock() {
+        if left {
+            st.p2p_peers.remove(&cid);
+            st.peers.retain(|p| p.get("clientId").and_then(|v| v.as_str()) != Some(&cid));
+        } else {
+            peer["p2pAt"] = json!(now_ms());
+            st.p2p_peers.insert(cid.clone(), peer);
+        }
+    }
+}
 
 pub fn set_app_handle(app: AppHandle) {
     if let Ok(mut st) = VNET_STATE.lock() {
@@ -407,7 +426,7 @@ pub async fn fetch_vnet_mesh(vnet_cfg: &Value) -> Value {
         .build()
         .unwrap_or_default();
     let res = match client
-        .get(format!("https://ntfy.sh/{topic}/json?poll=1&since=10m"))
+        .get(format!("https://ntfy.sh/{topic}/json?poll=1&since=45m"))
         .header("User-Agent", "HawazinTime-VNet")
         .send()
         .await
@@ -499,7 +518,7 @@ pub async fn fetch_vnet_mesh(vnet_cfg: &Value) -> Value {
             continue;
         }
         let ts = n.get("ts").and_then(|v| v.as_i64()).unwrap_or(0);
-        if server_now - ts > 120_000 {
+        if server_now - ts > 1_800_000 {
             continue;
         }
         let cid = n.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
@@ -548,6 +567,7 @@ pub fn stop_vnet_sync(send_leave: bool) -> Option<Value> {
         st.host_reachable = false;
         st.host_name.clear();
         st.fail_counts.clear();
+        st.p2p_peers.clear();
     }
     leave_cfg
 }
@@ -613,7 +633,62 @@ pub async fn poll_vnet_health() {
             }
         }
         let srv_now = mesh.get("serverNow").and_then(|v| v.as_i64()).unwrap_or_else(now_ms);
-        let peers = mesh.get("peers").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let mut peers = mesh.get("peers").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        // Merge peers received directly via P2P /share/vnet/announce (works even if a peer hit ntfy.sh 429)
+        let my_cid = c.get("clientId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let my_vip = vnet_virtual_ip(&my_cid);
+        let my_mode = vnet.get("mode").and_then(|v| v.as_str()).unwrap_or("join");
+        let my_url = VNET_STATE.lock().map(|s| s.tunnel_url.clone()).unwrap_or_default();
+        let p2p_extra: Vec<Value> = VNET_STATE
+            .lock()
+            .map(|mut st| {
+                let cutoff = now_ms() - 5 * 60 * 1000;
+                st.p2p_peers.retain(|_, v| v.get("p2pAt").and_then(|x| x.as_i64()).unwrap_or(0) >= cutoff);
+                st.p2p_peers.values().cloned().collect()
+            })
+            .unwrap_or_default();
+        for ep in p2p_extra {
+            let ecid = ep.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
+            if ecid.is_empty() || ecid == my_cid {
+                continue;
+            }
+            if let Some(ex) = peers.iter_mut().find(|x| x.get("clientId").and_then(|v| v.as_str()) == Some(ecid)) {
+                let ex_url = ex.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let new_url = ep.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                if !new_url.is_empty() && (ex_url.is_empty() || ep.get("p2pAt").and_then(|v| v.as_i64()).unwrap_or(0) > ex.get("serverTs").and_then(|v| v.as_i64()).unwrap_or(0)) {
+                    ex["url"] = json!(new_url);
+                }
+            } else {
+                peers.push(json!({
+                    "clientId": ecid,
+                    "hostname": ep.get("hostname").and_then(|v| v.as_str()).unwrap_or("جهاز"),
+                    "ipv4": ep.get("ipv4").or_else(|| ep.get("ip")).and_then(|v| v.as_str()).unwrap_or("-"),
+                    "url": ep.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                    "serverTs": srv_now,
+                    "isSelf": false,
+                    "isHost": ep.get("role").and_then(|v| v.as_str()) == Some("host"),
+                    "cost": "p2p",
+                    "latMs": "متاح للاتصال"
+                }));
+            }
+        }
+        // Always ensure self is present in the peer list (never disappears when other devices join)
+        if !peers.iter().any(|p| p.get("isSelf").and_then(|v| v.as_bool()) == Some(true)) {
+            peers.insert(
+                0,
+                json!({
+                    "clientId": my_cid,
+                    "hostname": host_name(),
+                    "ipv4": my_vip,
+                    "url": my_url,
+                    "serverTs": srv_now,
+                    "isSelf": true,
+                    "isHost": my_mode == "host",
+                    "cost": "local",
+                    "latMs": "0 ms"
+                }),
+            );
+        }
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_millis(4500))
             .build()
@@ -678,6 +753,33 @@ pub async fn poll_vnet_health() {
             }
         });
         let alive: Vec<Value> = futures_util::future::join_all(futs).await.into_iter().flatten().collect();
+        // Announce our presence directly to reachable peers via P2P so everyone sees us even if ntfy.sh rate-limits POST
+        if !my_url.is_empty() {
+            let vname = vnet.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let vsec = vnet.get("secret").and_then(|v| v.as_str()).unwrap_or("");
+            let ann_body = json!({
+                "sec": vnet_secret_hash(vname, vsec),
+                "clientId": my_cid,
+                "hostname": host_name(),
+                "ip": my_vip,
+                "url": my_url,
+                "role": if my_mode == "host" { "host" } else { "join" },
+                "ts": now_ms()
+            });
+            let ann_futs = alive.iter().filter_map(|p| {
+                let is_self = p.get("isSelf").and_then(|v| v.as_bool()).unwrap_or(false);
+                let purl = p.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if is_self || purl.is_empty() {
+                    return None;
+                }
+                let cl = client.clone();
+                let body = ann_body.clone();
+                Some(async move {
+                    let _ = cl.post(format!("{purl}/share/vnet/announce")).json(&body).send().await;
+                })
+            });
+            let _ = futures_util::future::join_all(ann_futs).await;
+        }
         let host_node = alive.iter().find(|p| {
             p.get("isHost").and_then(|v| v.as_bool()) == Some(true)
                 && !p.get("url").and_then(|v| v.as_str()).unwrap_or("").is_empty()
@@ -810,7 +912,6 @@ pub async fn start_vnet(override_cfg: Value, is_auto_start: bool) -> Value {
     }
     c["vnet"] = cfg.clone();
     let _ = write_connect_cfg(&c);
-    let _ = publish_self_presence(&cfg).await;
     notify_vnet_update();
 
     let cfg_t = cfg.clone();
@@ -822,11 +923,6 @@ pub async fn start_vnet(override_cfg: Value, is_auto_start: bool) -> Value {
                 }
                 let _ = publish_self_presence(&cfg_t).await;
                 notify_vnet_update();
-                tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-                let still = VNET_STATE.lock().map(|s| s.running && s.gen == my_gen).unwrap_or(false);
-                if still {
-                    let _ = publish_self_presence(&cfg_t).await;
-                }
             }
             Err(e) => {
                 if let Ok(mut st) = VNET_STATE.lock() {
@@ -839,7 +935,7 @@ pub async fn start_vnet(override_cfg: Value, is_auto_start: bool) -> Value {
         }
     });
 
-    // Heartbeat & poll loop (with automatic cloudflared respawn if tunnel drops)
+    // Heartbeat & poll loop (publishes to ntfy.sh every 12 min to stay well below 250/day limit, plus P2P announce every poll)
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
         let mut tick = 0u64;
@@ -874,7 +970,8 @@ pub async fn start_vnet(override_cfg: Value, is_auto_start: bool) -> Value {
                 }
             }
             poll_vnet_health().await;
-            if tick % 3 == 0 {
+            // Publish to ntfy.sh every 90 ticks (~12 minutes = max 120 msgs/day vs 250/day quota)
+            if tick > 0 && tick % 90 == 0 {
                 if let Some(v) = read_connect_cfg().get("vnet").cloned() {
                     let _ = publish_self_presence(&v).await;
                 }

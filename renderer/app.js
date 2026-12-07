@@ -318,7 +318,11 @@ async function reloadDbSafely() {
     const fresh = await window.api.load();
     const m2 = $('#modal');
     if ((m2 && !m2.hidden) || saveT) { reloadQueued = true; return; }
-    if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) { db = fresh; applyLocalUiPrefsToDb(); indexKeys(); render(); }
+    if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) {
+      db = fresh; applyLocalUiPrefsToDb(); indexKeys();
+      if (ui.page === 'dashboard' && !ui.editDash && patchDashboardLive()) return;
+      render();
+    }
   } catch {} finally {
     reloadBusy = false;
     const m3 = $('#modal');
@@ -356,6 +360,14 @@ const deptName = id => (db.departments.find(d => d.id === id) || {}).name || '-'
 const shiftOf = s => db.shifts.find(x => x.id === s.shift) || db.shifts.find(x => x.id === db.settings.defaultShift) || db.shifts[0];
 const todayStr = () => L.dayKey(Date.now());
 const normDigits = s => String(s ?? '').replace(/[٠-٩]/g, d => '0123456789'['٠١٢٣٤٥٦٧٨٩'.indexOf(d)]).replace(/[۰-۹]/g, d => '0123456789'['۰۱۲۳۴۵۶۷۸۹'.indexOf(d)]).trim();
+const normPhone = raw => {
+  let d = normDigits(raw).replace(/\D/g, '');
+  if (!d || d.length < 7) return '';
+  if (d.startsWith('009665') && d.length === 14) return d.slice(2);
+  if (d.startsWith('05') && d.length === 10) return '966' + d.slice(1);
+  if (d.startsWith('5') && d.length === 9) return '966' + d;
+  return d;
+};
 const avHtml = (st, fallback, sm) => `<div class="av${sm ? ' sm' : ''}">${(!isPerfMode() && st && st.photo) ? `<img src="${st.photo}" alt="">` : esc(String(fallback || (st && st.name) || '?').trim().charAt(0))}</div>`;
 
 async function pushUsersBg(users, silent) {
@@ -514,7 +526,7 @@ PAGES.dashboard = () => {
   }).length, off = db.devices.length - on;
   const deptTotals = new Map();
   for (const s of db.students) deptTotals.set(s.dept, (deptTotals.get(s.dept) || 0) + 1);
-  const dept = db.departments.map(d => { const r = rows.filter(x => x.dept === d.name); const cnt = r.filter(x => x.status === 'present' || x.status === 'late').length; const tot = deptTotals.get(d.id) || 0; const p = tot ? Math.round((cnt / tot) * 1000) / 10 : 0; return { n: d.name, p, cnt, tot }; });
+  const dept = db.departments.map(d => { const r = rows.filter(x => x.dept === d.name); const cnt = r.filter(x => x.status === 'present' || x.status === 'late').length; const tot = deptTotals.get(d.id) || 0; const p = tot ? Math.round((cnt / tot) * 1000) / 10 : 0; return { id: d.id, n: d.name, p, cnt, tot }; });
   const mx = Math.max(1, ...dept.map(d => d.p));
   const studentById = new Map(db.students.map(s => [String(s.id), s]));
   const devById = new Map(db.devices.map(d => [d.id, d]));
@@ -539,7 +551,7 @@ PAGES.dashboard = () => {
       ];
       return `<div class="card pad"><h3>حضور اليوم</h3>${donut(parts, 150, db.students.length)}</div>`;
     },
-    dept: () => `<div class="card pad"><h3>نسبة الحضور حسب القسم</h3><div class="bars-wrap"><div class="bars">${dept.map(d => `<div class="bar-i" data-col="#16A34A" data-tip="${esc(d.n)} — نسبة الحضور: ${d.p}% (${d.cnt} من ${d.tot})" style="height:${Math.max(4, d.p / mx * 100)}%"><span>${d.p}%</span></div>`).join('')}</div><div class="bl">${dept.map(d => `<span>${esc(d.n)}</span>`).join('')}</div></div></div>`,
+    dept: () => `<div class="card pad"><h3>نسبة الحضور حسب القسم</h3><div class="bars-wrap"><div class="bars">${dept.map(d => `<div class="bar-i" data-dept-id="${esc(d.id)}" data-col="#16A34A" data-tip="${esc(d.n)} — نسبة الحضور: ${d.p}% (${d.cnt} من ${d.tot})" style="height:${Math.max(4, d.p / mx * 100)}%"><span>${d.p}%</span></div>`).join('')}</div><div class="bl">${dept.map(d => `<span>${esc(d.n)}</span>`).join('')}</div></div></div>`,
     lateList: () => lst('late', 'المتأخرون اليوم'),
     absentList: () => ab ? lst('absent', 'الغائبون اليوم') : ''
   };
@@ -580,6 +592,85 @@ PAGES.dashboard = () => {
     editHint + presetsBar + restoreBar + `<div class="dash-canvas ${ui.editDash ? 'editing' : ''}" style="min-height:${canvasH}px">${cardsHtml}</div>`;
 };
 
+// تحديث حي وسلس لعناصر لوحة المعلومات (خصوصاً أعمدة نسبة الحضور حسب القسم) بدون إعادة تحميل الصفحة كاملة
+function patchDashboardLive() {
+  const canvas = $('.dash-canvas');
+  if (!canvas || ui.editDash) return false;
+  const ab = db.settings.absenceEnabled !== false;
+  const t = todayStr();
+  const rows = L.buildReport(db, t, t, { includeOffDayPunches: true });
+  const sm = L.summarize(rows);
+  const absentCount = ab ? sm.absent : 0;
+  const setKpi = (wid, val) => { const el = canvas.querySelector(`.dw[data-wid="${wid}"] .card.stat b`); if (el && el.textContent !== String(val)) el.textContent = String(val); };
+  setKpi('kpiTotal', db.students.length);
+  setKpi('kpiPresent', sm.present + sm.late);
+  setKpi('kpiLate', sm.late);
+  setKpi('kpiAbsent', absentCount);
+
+  // تحديث أعمدة نسبة الحضور حسب القسم بانميشن سلس بدون إعادة بناء DOM
+  const deptTotals = new Map();
+  for (const s of db.students) deptTotals.set(s.dept, (deptTotals.get(s.dept) || 0) + 1);
+  const dept = db.departments.map(d => {
+    const r = rows.filter(x => x.dept === d.name);
+    const cnt = r.filter(x => x.status === 'present' || x.status === 'late').length;
+    const tot = deptTotals.get(d.id) || 0;
+    const p = tot ? Math.round((cnt / tot) * 1000) / 10 : 0;
+    return { id: d.id, n: d.name, p, cnt, tot };
+  });
+  const mx = Math.max(1, ...dept.map(d => d.p));
+  const barsBox = canvas.querySelector('.dw[data-wid="dept"] .bars');
+  if (barsBox) {
+    const existing = barsBox.querySelectorAll('.bar-i[data-dept-id]');
+    if (existing.length !== dept.length) return false;
+    for (const d of dept) {
+      const bar = barsBox.querySelector(`.bar-i[data-dept-id="${CSS.escape(String(d.id))}"]`);
+      if (!bar) return false;
+      const newH = `${Math.max(4, d.p / mx * 100)}%`;
+      if (bar.style.height !== newH) bar.style.height = newH;
+      const sp = bar.querySelector('span');
+      if (sp && sp.textContent !== `${d.p}%`) sp.textContent = `${d.p}%`;
+      bar.dataset.tip = `${d.n} — نسبة الحضور: ${d.p}% (${d.cnt} من ${d.tot})`;
+    }
+  }
+
+  // تحديث دائرة حضور اليوم + آخر البصمات + القوائم الجانبية في مكانها
+  const todayCard = canvas.querySelector('.dw[data-wid="today"] .card');
+  if (todayCard) {
+    const parts = [
+      { l: 'في الوقت', v: sm.present, c: '#16A34A', go: 'daily' },
+      { l: 'متأخر', v: sm.late, c: '#F2A516', go: 'late' },
+      ...(ab ? [{ l: 'غائب', v: absentCount, c: '#E5484D', go: 'absent' }] : [])
+    ];
+    todayCard.innerHTML = `<h3>حضور اليوم</h3>${donut(parts, 150, db.students.length)}`;
+  }
+  const studentById = new Map(db.students.map(s => [String(s.id), s]));
+  const devById = new Map(db.devices.map(d => [d.id, d]));
+  const feedEl = canvas.querySelector('.dw[data-wid="feed"] .feed');
+  if (feedEl) {
+    const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => {
+      const s = studentById.get(String(p[0]));
+      const dv = devById.get(p[2]);
+      return `<div class="fi">${avHtml(s, s ? s.name : p[0])}<div>${esc(s ? s.name : p[0])}<small>${p[0]} — جهاز ${esc(dv ? dv.name : '-')}</small></div><div class="t">${L.hm(p[1])}<small>${L.dayKey(p[1])}</small></div></div>`;
+    }).join('');
+    feedEl.innerHTML = feed || '<div class="empty">لا توجد بصمات بعد. اضغط «مزامنة الأجهزة».</div>';
+  }
+  const patchList = (wid, st) => {
+    const card = canvas.querySelector(`.dw[data-wid="${wid}"] .card`);
+    if (!card) return;
+    const matched = rows.filter(x => x.status === st);
+    const tag = card.querySelector('h3 .tag'); if (tag) tag.textContent = String(matched.length);
+    const body = card.querySelector('.lst-body');
+    if (body) {
+      const r = matched.slice(0, 8);
+      body.innerHTML = r.length ? r.map(x => { const stObj = studentById.get(String(x.id)); return `<div class="fi">${avHtml(stObj, x.name)}<div>${esc(x.name)}<small>${x.id}</small></div><div class="t">${st === 'late' ? L.fmtMin(x.lateMin) : ''}</div></div>`; }).join('') : '<div class="empty">لا يوجد</div>';
+    }
+  };
+  patchList('lateList', 'late');
+  if (ab) patchList('absentList', 'absent');
+  if (db.settings.lang === 'en' && window.I18N) window.I18N.translateDOM(canvas);
+  return true;
+}
+
 function devStatusHtml(state) {
   if (state === 'transferring') return `<span class="dev-st st-transfer"><img src="icons/transfer.gif" class="st-gif" alt=""><span>جاري النقل</span></span>`;
   if (state === 'online') return `<span class="dev-st st-online"><img src="icons/online.gif" class="st-gif" alt=""><span>متصل</span></span>`;
@@ -592,15 +683,17 @@ PAGES.devices = () => {
   const areas = getAreas();
   const af = ui.f.darea || '';
   const list = af ? db.devices.filter(d => (d.area || '') === af) : db.devices;
+  const totalSavedFps = Object.keys(db.fpTemplates || {}).length + Object.keys(db.bioTemplates || {}).length;
   return head('الأجهزة', 'جميع عمليات المزامنة والتواصل مع أجهزة البصمة تتم عبر سيرفر ADMS المدمج', `<button class="btn" data-act="addDevice">+ إضافة جهاز</button><button class="btn" data-act="admsPushToDevices">مزامنة للأجهزة</button><button class="btn ghost" data-act="admsPullFromDevices">مزامنة من الأجهزة</button>`) +
   admsTransferBanner() +
   `<div class="bar"><select data-f="darea"><option value="">كل المناطق</option>${areas.map(a => `<option value="${esc(a.name)}" ${af === a.name ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div>` +
-  `<div class="card">${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'المنطقة' }, { h: 'عنوان IP' }, { h: 'الحالة' }, { h: 'آخر اتصال' }, { h: 'الطلاب', n: 1 }, { h: 'البصمات', n: 1 }, { h: '' }],
+  `<div class="card">${table([{ h: 'اسم الجهاز' }, { h: 'الرقم التسلسلي' }, { h: 'المنطقة' }, { h: 'عنوان IP' }, { h: 'الحالة' }, { h: 'آخر اتصال' }, { h: 'الطلاب', n: 1 }, { h: 'البصمات المسجلة', n: 1 }, { h: '' }],
     list.map(d => {
       const ad = d.sn ? admsBySn.get(d.sn) : null;
       const st = ad ? ad.state : 'offline';
       const lastTs = (ad && ad.lastSeen) || 0;
-      return `<tr><td><b>${esc(d.name)}</b></td><td dir="ltr" style="text-align:right">${esc(d.sn || '-')}</td><td>${esc(d.area || '-')}</td><td dir="ltr" style="text-align:right">${esc(d.ip || '-')}</td><td>${devStatusHtml(st)}</td><td>${lastTs ? L.dayKey(lastTs) + ' ' + fmtTime(lastTs) : '-'}</td><td class="num">${d.userCount || db.students.length}</td><td class="num">${d.logCount || 0}</td><td><button class="btn sm ghost" data-act="restartDevice" data-id="${d.id}">إعادة تشغيل</button> <button class="btn sm ghost" data-act="editDevice" data-id="${d.id}">تعديل</button> <button class="btn sm danger" data-act="delDevice" data-id="${d.id}">حذف</button></td></tr>`;
+      const fpDisp = (d.fpCount !== undefined && d.fpCount !== null) ? d.fpCount : totalSavedFps;
+      return `<tr><td><b>${esc(d.name)}</b></td><td dir="ltr" style="text-align:right">${esc(d.sn || '-')}</td><td>${esc(d.area || '-')}</td><td dir="ltr" style="text-align:right">${esc(d.ip || '-')}</td><td>${devStatusHtml(st)}</td><td>${lastTs ? L.dayKey(lastTs) + ' ' + fmtTime(lastTs) : '-'}</td><td class="num">${d.userCount || db.students.length}</td><td class="num">${fpDisp}</td><td><button class="btn sm ghost" data-act="probeDevice" data-id="${d.id}">فحص</button> <button class="btn sm ghost" data-act="restartDevice" data-id="${d.id}">إعادة تشغيل</button> <button class="btn sm ghost" data-act="editDevice" data-id="${d.id}">تعديل</button> <button class="btn sm danger" data-act="delDevice" data-id="${d.id}">حذف</button></td></tr>`;
     }), 'لا توجد أجهزة — اربط جهاز البصمة بالسيرفر وسيظهر هنا تلقائياً')}</div>
   <p class="note">المزامنة التلقائية للطلاب والأسماء والصور تعمل باتجاه واحد (من التطبيق ← الأجهزة)، بينما بصمات الأصابع وسجلات الحضور تتزامن تلقائياً بالكامل.</p>`;
 };
@@ -1639,6 +1732,14 @@ const A = {
   addDevice: () => deviceForm(null),
   editDevice: el => deviceForm(db.devices.find(d => d.id === el.dataset.id)),
   delDevice: el => modal('حذف الجهاز', 'هل تريد حذف هذا الجهاز من البرنامج؟ (لن تُحذف البصمات المحفوظة)', () => { db.devices = db.devices.filter(d => d.id !== el.dataset.id); save(); render(); }, 'حذف'),
+  probeDevice: async el => {
+    const d = db.devices.find(x => x.id === el.dataset.id); if (!d) return;
+    toast(`جاري فحص الجهاز ${d.name}...`, 'ok');
+    const r = await window.api.admsProbeDevice({ sn: d.sn || '', ip: d.ip || '', port: d.port || 4370 });
+    ui.admsSt = await window.api.admsStatus();
+    toast((r && r.message) || 'تم فحص الجهاز', r && r.ok ? 'ok' : 'err');
+    render();
+  },
   restartDevice: el => {
     const d = db.devices.find(x => x.id === el.dataset.id); if (!d) return;
     if (!d.sn) return toast('الجهاز لا يملك رقم تسلسلي (SN)', 'err');
@@ -2133,8 +2234,7 @@ const A = {
       const rawId = normDigits(r[colId]);
       const name = String(r[colName] || '').trim();
       let deptStr = colDept >= 0 ? String(r[colDept] || '').trim() : '';
-      let phoneStr = colPhone >= 0 ? normDigits(r[colPhone] || '').replace(/[^\d+]/g, '') : '';
-      if (phoneStr && phoneStr.length < 7) phoneStr = '';
+      let phoneStr = colPhone >= 0 ? normPhone(r[colPhone] || '') : '';
       if (!rawId || !/^\d+$/.test(rawId) || !name) continue;
       if (deptStr && usePrefix) {
         const activePref = prefMode === 'auto' ? autoGradePref : (prefMode === 'custom' ? customPrefix : prefMode);
@@ -2566,7 +2666,7 @@ function studentForm(s) {
     const photoChanged = draftPhoto !== ((s && s.photo) || '');
     // نعدّل نسخة الطالب الموجودة حالياً في البيانات (لو انعادت البيانات أثناء فتح النافذة)
     const live = s ? db.students.find(x => String(x.id) === String(s.id)) : null;
-    const phone = normDigits(v.phone || '').replace(/[^\d+]/g, '');
+    const phone = normPhone(v.phone || '');
     const o = live || s || { id, onDevice: false }; Object.assign(o, { id, name: v.name.trim(), phone, dept: v.dept, shift: v.shift, isAdmin: !!v.isAdmin, fromDevice: false, photo: draftPhoto || '' });
     if (!live) db.students.push(o); save(); render();
     pushUsersBg([o], true);
@@ -3099,7 +3199,8 @@ document.addEventListener('dragend', () => {
     db.punches.push([userId, timeMs, deviceId]);
     const st = db.students.find(s => String(s.id) === String(userId));
     const nm = st ? st.name : userId;
-    save(); render();
+    save();
+    if (!(ui.page === 'dashboard' && !ui.editDash && patchDashboardLive())) render();
     toast(`بصمة فورية: ${nm}`, 'ok');
     if (window.api.notify) window.api.notify('بصمة فورية — HawazinTime', `${nm} — ${fmtTime(timeMs, true)}`, 'punches');
   });

@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('api', {
   admsCancelCmd: id => ipcRenderer.invoke('adms:cancelCmd', { id }),
   admsCancelAll: opts => ipcRenderer.invoke('adms:cancelAll', opts),
   admsReboot: sn => ipcRenderer.invoke('adms:reboot', { sn }),
+  admsProbeDevice: opts => ipcRenderer.invoke('adms:probeDevice', opts),
   onAdmsProgress: cb => { ipcRenderer.removeAllListeners('adms:progress'); ipcRenderer.on('adms:progress', (_e, d) => cb(d)); },
   netGetInfo: () => ipcRenderer.invoke('net:getInfo'),
   netSetStaticIp: opts => ipcRenderer.invoke('net:setStaticIp', opts),

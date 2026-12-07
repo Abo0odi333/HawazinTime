@@ -17,8 +17,21 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter};
 
+#[cfg(windows)]
 pub const CLOUDFLARED_URL: &str =
     "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe";
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub const CLOUDFLARED_URL: &str =
+    "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz";
+
+#[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+pub const CLOUDFLARED_URL: &str =
+    "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-amd64.tgz";
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub const CLOUDFLARED_URL: &str =
+    "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64";
 
 pub struct VnetState {
     pub running: bool,
@@ -65,7 +78,14 @@ pub fn set_app_handle(app: AppHandle) {
 }
 
 pub fn cf_exe_path() -> PathBuf {
-    data_dir().join("cloudflared.exe")
+    #[cfg(windows)]
+    {
+        data_dir().join("cloudflared.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        data_dir().join("cloudflared")
+    }
 }
 
 pub fn norm_ip(ip: &str) -> String {
@@ -230,7 +250,21 @@ async fn ensure_cloudflared() -> bool {
     }
     let _ = out.flush();
     drop(out);
-    let _ = fs::rename(&tmp, &path);
+    #[cfg(target_os = "macos")]
+    {
+        let dir = data_dir();
+        let _ = Command::new("/usr/bin/tar")
+            .args(["-xzf", &tmp.to_string_lossy(), "-C", &dir.to_string_lossy()])
+            .status();
+        let _ = fs::remove_file(&tmp);
+        let _ = Command::new("/bin/chmod")
+            .args(["+x", &path.to_string_lossy()])
+            .status();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = fs::rename(&tmp, &path);
+    }
     if let Ok(mut st) = VNET_STATE.lock() {
         st.downloading = false;
         st.dl_pct = 100;

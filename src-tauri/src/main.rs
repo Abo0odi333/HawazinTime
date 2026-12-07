@@ -20,11 +20,17 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 
 static IS_QUITTING: AtomicBool = AtomicBool::new(false);
+static WAS_MINIMIZED: AtomicBool = AtomicBool::new(false);
 
 fn show_main_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
+        let was_hidden = !w.is_visible().unwrap_or(true);
+        let was_min = w.is_minimized().unwrap_or(false) || WAS_MINIMIZED.swap(false, Ordering::SeqCst);
+        if was_hidden || was_min {
+            let _ = app.emit("app:replaySplash", ());
+        }
         let _ = w.unminimize();
+        let _ = w.show();
         let _ = w.set_focus();
     }
 }
@@ -956,12 +962,12 @@ fn main() {
                 })
                 .build(app)?;
 
-            // Minimize to tray on close
+            // Minimize to tray on close + replay loading splash after minimizing
             if let Some(win) = app.get_webview_window("main") {
                 let win_c = win.clone();
                 let h_c = handle.clone();
-                win.on_window_event(move |ev| {
-                    if let WindowEvent::CloseRequested { api, .. } = ev {
+                win.on_window_event(move |ev| match ev {
+                    WindowEvent::CloseRequested { api, .. } => {
                         if !IS_QUITTING.load(Ordering::SeqCst) {
                             let to_tray = db::read_db_cached()
                                 .and_then(|d| d.pointer("/settings/minimizeToTray").and_then(|v| v.as_bool()))
@@ -973,6 +979,19 @@ fn main() {
                             }
                         }
                     }
+                    WindowEvent::Resized(_) => {
+                        if win_c.is_minimized().unwrap_or(false) {
+                            WAS_MINIMIZED.store(true, Ordering::SeqCst);
+                        } else if WAS_MINIMIZED.swap(false, Ordering::SeqCst) {
+                            let _ = h_c.emit("app:replaySplash", ());
+                        }
+                    }
+                    WindowEvent::Focused(true) => {
+                        if !win_c.is_minimized().unwrap_or(false) && WAS_MINIMIZED.swap(false, Ordering::SeqCst) {
+                            let _ = h_c.emit("app:replaySplash", ());
+                        }
+                    }
+                    _ => {}
                 });
             }
 

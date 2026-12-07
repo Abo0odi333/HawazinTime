@@ -101,21 +101,20 @@ pub fn vnet_virtual_ip(client_id: &str) -> String {
 
 pub fn vnet_topic(name: &str) -> String {
     let mut h = Sha256::new();
-    h.update(format!("hawazintime-vnet:{}", name.trim().to_lowercase()).as_bytes());
+    h.update(format!("ht-topic:{}", name.trim().to_lowercase()).as_bytes());
     let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    format!("ht-v1-{}", &hex[..24])
+    format!("htv2-{}", &hex[..24])
 }
 
 pub fn vnet_secret_hash(name: &str, secret: &str) -> String {
     let mut h = Sha256::new();
-    h.update(format!("ht-sec:{}:{}", name.trim().to_lowercase(), secret).as_bytes());
-    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    hex[..32].to_string()
+    h.update(format!("{}:{}", name.trim().to_lowercase(), secret.trim()).as_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn vnet_key(name: &str, secret: &str) -> [u8; 32] {
     let mut h = Sha256::new();
-    h.update(format!("ht-key:{}:{}", name.trim().to_lowercase(), secret).as_bytes());
+    h.update(format!("ht-key:{}:{}", name.trim().to_lowercase(), secret.trim()).as_bytes());
     let d = h.finalize();
     let mut out = [0u8; 32];
     out.copy_from_slice(&d);
@@ -260,6 +259,9 @@ async fn ensure_cloudflared() -> bool {
         let _ = Command::new("/bin/chmod")
             .args(["+x", &path.to_string_lossy()])
             .status();
+        let _ = Command::new("/usr/bin/xattr")
+            .args(["-d", "com.apple.quarantine", &path.to_string_lossy()])
+            .status();
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -287,7 +289,7 @@ async fn spawn_cloudflared_tunnel() -> Result<String, String> {
     let mut cmd = Command::new(cf_exe_path());
     cmd.args(["tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:47821"])
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(Stdio::null())
         .stderr(Stdio::piped());
     #[cfg(windows)]
     {
@@ -304,7 +306,10 @@ async fn spawn_cloudflared_tunnel() -> Result<String, String> {
             for line in reader.lines().flatten() {
                 if let Some(start) = line.find("https://") {
                     let rest = &line[start..];
-                    let url: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
+                    let url: String = rest
+                        .chars()
+                        .take_while(|c| !c.is_whitespace() && *c != '|')
+                        .collect();
                     if url.contains(".trycloudflare.com") {
                         if let Some(tx) = tx_opt.take() {
                             let _ = tx.send(url);
@@ -573,6 +578,40 @@ pub async fn poll_vnet_health() {
     }
     let mesh = fetch_vnet_mesh(&vnet).await;
     if mesh.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        let mode = vnet.get("mode").and_then(|v| v.as_str()).unwrap_or("join");
+        if mode != "host" {
+            let my_host = host_name().to_lowercase();
+            let cid_me = c.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
+            let my_vip = vnet_virtual_ip(cid_me);
+            let am_kicked = mesh
+                .get("kickedList")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter().any(|k| {
+                        let kh = k.get("hostname").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+                        let ki = k.get("ip").and_then(|v| v.as_str()).unwrap_or("");
+                        (!kh.is_empty() && kh == my_host) || (!ki.is_empty() && norm_ip(ki) == norm_ip(&my_vip))
+                    })
+                })
+                .unwrap_or(false);
+            if am_kicked {
+                let app_opt = VNET_STATE.lock().ok().and_then(|s| s.app.clone());
+                stop_vnet(true).await;
+                let mut c2 = read_connect_cfg();
+                if let Some(vo) = c2.get_mut("vnet").and_then(|v| v.as_object_mut()) {
+                    vo.insert("enabled".to_string(), json!(false));
+                }
+                let _ = write_connect_cfg(&c2);
+                if let Some(ref app) = app_opt {
+                    let _ = app.emit("vnet:kicked", ());
+                }
+                crate::share::notify_share_update();
+                if let Ok(mut st) = VNET_STATE.lock() {
+                    st.polling = false;
+                }
+                return;
+            }
+        }
         let srv_now = mesh.get("serverNow").and_then(|v| v.as_i64()).unwrap_or_else(now_ms);
         let peers = mesh.get("peers").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         let client = reqwest::Client::builder()
@@ -580,56 +619,65 @@ pub async fn poll_vnet_health() {
             .build()
             .unwrap_or_default();
         let busy_ids = crate::share::active_share_client_ids();
-        let mut alive = Vec::new();
-        for mut p in peers {
-            let is_self = p.get("isSelf").and_then(|v| v.as_bool()).unwrap_or(false);
-            let cid = p.get("clientId").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let url = p.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            if is_self {
-                p["latMs"] = json!("0 ms");
-                p["connectedToMe"] = json!(false);
-                alive.push(p);
-                continue;
-            }
-            if url.is_empty() {
-                p["latMs"] = json!("جاري التجهيز...");
-                p["connectedToMe"] = json!(busy_ids.contains(&cid));
-                alive.push(p);
-                continue;
-            }
-            let fail_key = format!("{cid}|{url}");
-            let t0 = now_ms();
-            let ok = client.get(format!("{url}/share/info")).send().await.map(|r| r.status().is_success()).unwrap_or(false);
-            if ok {
-                if let Ok(mut st) = VNET_STATE.lock() {
-                    st.fail_counts.remove(&fail_key);
+        let futs = peers.into_iter().map(|mut p| {
+            let client = client.clone();
+            let busy_ids = busy_ids.clone();
+            async move {
+                let is_self = p.get("isSelf").and_then(|v| v.as_bool()).unwrap_or(false);
+                let cid = p.get("clientId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let url = p.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if is_self {
+                    p["latMs"] = json!("0 ms");
+                    p["connectedToMe"] = json!(false);
+                    return Some(p);
                 }
-                p["latMs"] = json!(format!("{} ms", now_ms() - t0));
-                p["connectedToMe"] = json!(busy_ids.contains(&cid));
-                alive.push(p);
-            } else {
-                let p_ts = p.get("serverTs").and_then(|v| v.as_i64()).unwrap_or(0);
-                if p_ts > 0 && (srv_now - p_ts) < 35_000 {
+                if url.is_empty() {
                     p["latMs"] = json!("جاري التجهيز...");
                     p["connectedToMe"] = json!(busy_ids.contains(&cid));
-                    alive.push(p);
+                    return Some(p);
+                }
+                let fail_key = format!("{cid}|{url}");
+                let t0 = now_ms();
+                let ok = client
+                    .get(format!("{url}/share/info"))
+                    .send()
+                    .await
+                    .map(|r| r.status().is_success())
+                    .unwrap_or(false);
+                if ok {
+                    if let Ok(mut st) = VNET_STATE.lock() {
+                        st.fail_counts.remove(&fail_key);
+                    }
+                    p["latMs"] = json!(format!("{} ms", now_ms() - t0));
+                    p["connectedToMe"] = json!(busy_ids.contains(&cid));
+                    Some(p)
                 } else {
-                    let fails = VNET_STATE
-                        .lock()
-                        .map(|mut st| {
-                            let e = st.fail_counts.entry(fail_key).or_insert(0);
-                            *e += 1;
-                            *e
-                        })
-                        .unwrap_or(4);
-                    if fails < 4 {
-                        p["latMs"] = json!("-");
+                    let p_ts = p.get("serverTs").and_then(|v| v.as_i64()).unwrap_or(0);
+                    if p_ts > 0 && (srv_now - p_ts) < 35_000 {
+                        p["latMs"] = json!("جاري التجهيز...");
                         p["connectedToMe"] = json!(busy_ids.contains(&cid));
-                        alive.push(p);
+                        Some(p)
+                    } else {
+                        let fails = VNET_STATE
+                            .lock()
+                            .map(|mut st| {
+                                let e = st.fail_counts.entry(fail_key).or_insert(0);
+                                *e += 1;
+                                *e
+                            })
+                            .unwrap_or(4);
+                        if fails < 4 {
+                            p["latMs"] = json!("-");
+                            p["connectedToMe"] = json!(busy_ids.contains(&cid));
+                            Some(p)
+                        } else {
+                            None
+                        }
                     }
                 }
             }
-        }
+        });
+        let alive: Vec<Value> = futures_util::future::join_all(futs).await.into_iter().flatten().collect();
         let host_node = alive.iter().find(|p| {
             p.get("isHost").and_then(|v| v.as_bool()) == Some(true)
                 && !p.get("url").and_then(|v| v.as_str()).unwrap_or("").is_empty()
@@ -671,6 +719,8 @@ pub fn get_vnet_status_payload() -> Value {
         "running": st.running,
         "error": st.error,
         "myIp": if st.my_ip.is_empty() { vnet_virtual_ip(cid) } else { st.my_ip.clone() },
+        "myHost": host_name(),
+        "tunnelReady": !st.tunnel_url.is_empty(),
         "tunnelUrl": st.tunnel_url,
         "peers": st.peers,
         "hostReachable": st.host_reachable,
@@ -715,13 +765,26 @@ pub async fn start_vnet(override_cfg: Value, is_auto_start: bool) -> Value {
     }
 
     let cid = c.get("clientId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let my_vip = vnet_virtual_ip(&cid);
     let my_gen = {
         let Ok(mut st) = VNET_STATE.lock() else {
             return json!({"ok": false});
         };
         st.running = true;
-        st.my_ip = vnet_virtual_ip(&cid);
+        st.my_ip = my_vip.clone();
         st.error.clear();
+        st.peers = vec![json!({
+            "clientId": cid,
+            "hostname": host_name(),
+            "ipv4": my_vip,
+            "url": "",
+            "serverTs": now_ms(),
+            "isSelf": true,
+            "isHost": mode == "host",
+            "cost": "local",
+            "latMs": "0 ms",
+            "connectedToMe": false
+        })];
         st.gen += 1;
         st.gen
     };
@@ -752,25 +815,63 @@ pub async fn start_vnet(override_cfg: Value, is_auto_start: bool) -> Value {
 
     let cfg_t = cfg.clone();
     tokio::spawn(async move {
-        if let Ok(_url) = spawn_cloudflared_tunnel().await {
-            let _ = publish_self_presence(&cfg_t).await;
-            notify_vnet_update();
-            tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-            let still = VNET_STATE.lock().map(|s| s.running && s.gen == my_gen).unwrap_or(false);
-            if still {
+        match spawn_cloudflared_tunnel().await {
+            Ok(_url) => {
+                if let Ok(mut st) = VNET_STATE.lock() {
+                    st.error.clear();
+                }
                 let _ = publish_self_presence(&cfg_t).await;
+                notify_vnet_update();
+                tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                let still = VNET_STATE.lock().map(|s| s.running && s.gen == my_gen).unwrap_or(false);
+                if still {
+                    let _ = publish_self_presence(&cfg_t).await;
+                }
+            }
+            Err(e) => {
+                if let Ok(mut st) = VNET_STATE.lock() {
+                    if st.gen == my_gen {
+                        st.error = e;
+                    }
+                }
+                notify_vnet_update();
             }
         }
     });
 
-    // Heartbeat & poll loop
+    // Heartbeat & poll loop (with automatic cloudflared respawn if tunnel drops)
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
         let mut tick = 0u64;
         loop {
-            let still = VNET_STATE.lock().map(|s| s.running && s.gen == my_gen).unwrap_or(false);
+            let (still, need_tunnel) = VNET_STATE
+                .lock()
+                .map(|mut s| {
+                    let alive = s.running && s.gen == my_gen;
+                    if let Some(ref mut p) = s.proc {
+                        if let Ok(Some(_)) = p.try_wait() {
+                            s.proc = None;
+                            s.tunnel_url.clear();
+                        }
+                    }
+                    let need = alive && s.proc.is_none() && !s.downloading && tick >= 2 && tick % 4 == 0;
+                    (alive, need)
+                })
+                .unwrap_or((false, false));
             if !still {
                 break;
+            }
+            if need_tunnel {
+                let cfg_r = read_connect_cfg().get("vnet").cloned();
+                if let Some(v) = cfg_r {
+                    if spawn_cloudflared_tunnel().await.is_ok() {
+                        if let Ok(mut st) = VNET_STATE.lock() {
+                            st.error.clear();
+                        }
+                        let _ = publish_self_presence(&v).await;
+                        notify_vnet_update();
+                    }
+                }
             }
             poll_vnet_health().await;
             if tick % 3 == 0 {

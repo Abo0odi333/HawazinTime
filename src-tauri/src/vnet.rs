@@ -1,49 +1,38 @@
-use crate::db::{data_dir, read_connect_cfg, write_connect_cfg};
+use crate::db::{read_connect_cfg, write_connect_cfg};
 use crate::logic::now_ms;
 use crate::system::{get_local_ips, host_name};
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine;
-use futures_util::StreamExt;
+use iroh::endpoint::{presets, Connection};
+use iroh::{Endpoint, EndpointId, SecretKey};
 use once_cell::sync::Lazy;
 use rand::RngCore;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::str::FromStr;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 
-#[cfg(windows)]
-pub const CLOUDFLARED_URL: &str =
-    "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe";
-
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub const CLOUDFLARED_URL: &str =
-    "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz";
-
-#[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
-pub const CLOUDFLARED_URL: &str =
-    "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-amd64.tgz";
-
-#[cfg(all(not(windows), not(target_os = "macos")))]
-pub const CLOUDFLARED_URL: &str =
-    "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64";
+pub const IROH_ALPN: &[u8] = b"hawazintime-http/1";
+pub const IROH_PROXY_PORT: u16 = 47828;
 
 pub struct VnetState {
     pub running: bool,
     pub downloading: bool,
     pub dl_pct: i64,
     pub error: String,
-    pub tunnel_url: String,
+    pub tunnel_url: String, // "iroh://<endpoint_id>"
+    pub my_node_id: String,
     pub my_ip: String,
     pub peers: Vec<Value>,
     pub host_reachable: bool,
     pub host_name: String,
-    pub proc: Option<Child>,
+    pub endpoint: Option<Endpoint>,
+    pub conn_cache: HashMap<String, Connection>,
     pub gen: u64,
     pub polling: bool,
     pub connecting: bool,
@@ -56,14 +45,16 @@ pub static VNET_STATE: Lazy<Mutex<VnetState>> = Lazy::new(|| {
     Mutex::new(VnetState {
         running: false,
         downloading: false,
-        dl_pct: 0,
+        dl_pct: 100,
         error: String::new(),
         tunnel_url: String::new(),
+        my_node_id: String::new(),
         my_ip: String::new(),
         peers: Vec::new(),
         host_reachable: false,
         host_name: String::new(),
-        proc: None,
+        endpoint: None,
+        conn_cache: HashMap::new(),
         gen: 0,
         polling: false,
         connecting: false,
@@ -73,37 +64,9 @@ pub static VNET_STATE: Lazy<Mutex<VnetState>> = Lazy::new(|| {
     })
 });
 
-pub fn record_p2p_peer(mut peer: Value) {
-    let cid = peer.get("clientId").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    if cid.is_empty() {
-        return;
-    }
-    let left = peer.get("left").and_then(|v| v.as_bool()).unwrap_or(false);
-    if let Ok(mut st) = VNET_STATE.lock() {
-        if left {
-            st.p2p_peers.remove(&cid);
-            st.peers.retain(|p| p.get("clientId").and_then(|v| v.as_str()) != Some(&cid));
-        } else {
-            peer["p2pAt"] = json!(now_ms());
-            st.p2p_peers.insert(cid.clone(), peer);
-        }
-    }
-}
-
 pub fn set_app_handle(app: AppHandle) {
     if let Ok(mut st) = VNET_STATE.lock() {
         st.app = Some(app);
-    }
-}
-
-pub fn cf_exe_path() -> PathBuf {
-    #[cfg(windows)]
-    {
-        data_dir().join("cloudflared.exe")
-    }
-    #[cfg(not(windows))]
-    {
-        data_dir().join("cloudflared")
     }
 }
 
@@ -140,6 +103,25 @@ fn vnet_key(name: &str, secret: &str) -> [u8; 32] {
     out
 }
 
+fn iroh_secret_key_for_cid(cid: &str) -> SecretKey {
+    let mut h = Sha256::new();
+    h.update(format!("ht-iroh-v1:{cid}").as_bytes());
+    let d = h.finalize();
+    let mut bytes = [0u8; 32];
+    bytes.copy_from_slice(&d);
+    SecretKey::from_bytes(&bytes)
+}
+
+pub fn iroh_proxy_url(raw_url: &str) -> String {
+    if let Some(id) = raw_url.strip_prefix("iroh://") {
+        let clean = id.trim().trim_matches('/');
+        if !clean.is_empty() {
+            return format!("http://127.0.0.1:{IROH_PROXY_PORT}/p/{clean}");
+        }
+    }
+    raw_url.to_string()
+}
+
 pub fn vnet_encrypt(obj: &Value, name: &str, secret: &str) -> Result<String, String> {
     let key = vnet_key(name, secret);
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
@@ -147,7 +129,6 @@ pub fn vnet_encrypt(obj: &Value, name: &str, secret: &str) -> Result<String, Str
     rand::thread_rng().fill_bytes(&mut iv);
     let nonce = Nonce::from_slice(&iv);
     let plain = serde_json::to_vec(obj).map_err(|e| e.to_string())?;
-    // aes_gcm appends 16-byte tag at the end; our JS wire format is [12B IV][16B TAG][CIPHERTEXT]
     let ct_and_tag = cipher.encrypt(nonce, plain.as_slice()).map_err(|e| e.to_string())?;
     let split = ct_and_tag.len() - 16;
     let (ct, tag) = ct_and_tag.split_at(split);
@@ -175,7 +156,7 @@ pub fn vnet_decrypt(b64: &str, name: &str, secret: &str) -> Result<Value, String
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
     let plain = cipher
         .decrypt(Nonce::from_slice(iv), ct_and_tag.as_slice())
-        .map_err(|_| "decrypt failed".to_string())?;
+        .map_err(|_| "bad secret".to_string())?;
     serde_json::from_slice(&plain).map_err(|e| e.to_string())
 }
 
@@ -188,168 +169,316 @@ pub fn is_vnet_kicked(hostname: &str, ip: &str) -> bool {
     let h = hostname.trim().to_lowercase();
     let nip = norm_ip(ip);
     list.iter().any(|k| {
-        let kh = k.get("hostname").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+        let kh = k.get("hostname").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
         let ki = k.get("ip").and_then(|v| v.as_str()).unwrap_or("");
         (!h.is_empty() && !kh.is_empty() && kh == h) || (!nip.is_empty() && !ki.is_empty() && norm_ip(ki) == nip)
     })
 }
 
-async fn ensure_cloudflared() -> bool {
-    let path = cf_exe_path();
-    if path.exists() && fs::metadata(&path).map(|m| m.len() > 1_000_000).unwrap_or(false) {
-        return true;
+pub fn record_p2p_peer(mut peer: Value) {
+    let cid = peer.get("clientId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if cid.is_empty() {
+        return;
     }
-    let app_opt = {
-        let Ok(mut st) = VNET_STATE.lock() else {
-            return false;
-        };
-        if st.downloading {
-            return false;
-        }
-        st.downloading = true;
-        st.dl_pct = 0;
-        st.app.clone()
-    };
-    let tmp = path.with_extension("exe.tmp");
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()
-        .unwrap_or_default();
-    let res = match client.get(CLOUDFLARED_URL).header("User-Agent", "HawazinTime").send().await {
-        Ok(r) if r.status().is_success() => r,
-        _ => {
-            if let Ok(mut st) = VNET_STATE.lock() {
-                st.downloading = false;
-                st.error = "تعذر تحميل مكون النفق السحابي".into();
-            }
-            return false;
-        }
-    };
-    let total = res.content_length().unwrap_or(0);
-    let mut out = match fs::File::create(&tmp) {
-        Ok(f) => f,
-        Err(e) => {
-            if let Ok(mut st) = VNET_STATE.lock() {
-                st.downloading = false;
-                st.error = e.to_string();
-            }
-            return false;
-        }
-    };
-    let mut stream = res.bytes_stream();
-    let mut got: u64 = 0;
-    let mut last_pct: i64 = -1;
-    while let Some(chunk) = stream.next().await {
-        let Ok(data) = chunk else {
-            let _ = fs::remove_file(&tmp);
-            if let Ok(mut st) = VNET_STATE.lock() {
-                st.downloading = false;
-            }
-            return false;
-        };
-        if out.write_all(&data).is_err() {
-            let _ = fs::remove_file(&tmp);
-            if let Ok(mut st) = VNET_STATE.lock() {
-                st.downloading = false;
-            }
-            return false;
-        }
-        got += data.len() as u64;
-        let pct = if total > 0 { ((got * 99) / total).min(99) as i64 } else { 50 };
-        if pct != last_pct {
-            last_pct = pct;
-            if let Ok(mut st) = VNET_STATE.lock() {
-                st.dl_pct = pct;
-            }
-            if let Some(ref app) = app_opt {
-                let _ = app.emit("vnet:progress", json!({"pct": pct, "downloading": true}));
-            }
-        }
-    }
-    let _ = out.flush();
-    drop(out);
-    #[cfg(target_os = "macos")]
-    {
-        let dir = data_dir();
-        let _ = Command::new("/usr/bin/tar")
-            .args(["-xzf", &tmp.to_string_lossy(), "-C", &dir.to_string_lossy()])
-            .status();
-        let _ = fs::remove_file(&tmp);
-        let _ = Command::new("/bin/chmod")
-            .args(["+x", &path.to_string_lossy()])
-            .status();
-        let _ = Command::new("/usr/bin/xattr")
-            .args(["-d", "com.apple.quarantine", &path.to_string_lossy()])
-            .status();
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = fs::rename(&tmp, &path);
-    }
+    let left = peer.get("left").and_then(|v| v.as_bool()).unwrap_or(false);
     if let Ok(mut st) = VNET_STATE.lock() {
-        st.downloading = false;
-        st.dl_pct = 100;
+        if left {
+            st.p2p_peers.remove(&cid);
+            st.peers.retain(|p| p.get("clientId").and_then(|v| v.as_str()) != Some(&cid));
+        } else {
+            peer["p2pAt"] = json!(now_ms());
+            st.p2p_peers.insert(cid.clone(), peer.clone());
+        }
     }
-    if let Some(ref app) = app_opt {
-        let _ = app.emit("vnet:progress", json!({"pct": 100, "downloading": false}));
+    if !left {
+        remember_known_peer(&peer);
     }
-    true
 }
 
-async fn spawn_cloudflared_tunnel() -> Result<String, String> {
-    if !ensure_cloudflared().await {
-        return Err("تعذر تجهيز مكون النفق السحابي".into());
+fn remember_known_peer(peer: &Value) {
+    let cid = peer.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
+    let raw_url = peer
+        .get("rawUrl")
+        .or_else(|| peer.get("url"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let node_id = raw_url
+        .strip_prefix("iroh://")
+        .or_else(|| raw_url.strip_prefix(&format!("http://127.0.0.1:{IROH_PROXY_PORT}/p/")))
+        .unwrap_or("")
+        .trim_matches('/');
+    if cid.is_empty() || node_id.is_empty() {
+        return;
     }
-    if let Ok(mut st) = VNET_STATE.lock() {
-        if let Some(mut p) = st.proc.take() {
-            let _ = p.kill();
-        }
+    let mut c = read_connect_cfg();
+    let net_name = c.pointer("/vnet/name").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+    if net_name.is_empty() {
+        return;
     }
-    let mut cmd = Command::new(cf_exe_path());
-    cmd.args(["tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:47821"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    let stderr = child.stderr.take();
-    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
-    if let Some(err_pipe) = stderr {
-        std::thread::spawn(move || {
-            let mut tx_opt = Some(tx);
-            let reader = BufReader::new(err_pipe);
-            for line in reader.lines().flatten() {
-                if let Some(start) = line.find("https://") {
-                    let rest = &line[start..];
-                    let url: String = rest
-                        .chars()
-                        .take_while(|c| !c.is_whitespace() && *c != '|')
-                        .collect();
-                    if url.contains(".trycloudflare.com") {
-                        if let Some(tx) = tx_opt.take() {
-                            let _ = tx.send(url);
-                        }
-                    }
-                }
-            }
+    let Some(vo) = c.get_mut("vnet").and_then(|v| v.as_object_mut()) else {
+        return;
+    };
+    let kp = vo.entry("knownPeers".to_string()).or_insert_with(|| json!([]));
+    if let Some(arr) = kp.as_array_mut() {
+        let hn = peer.get("hostname").and_then(|v| v.as_str()).unwrap_or("جهاز");
+        let ip = peer.get("ipv4").or_else(|| peer.get("ip")).and_then(|v| v.as_str()).unwrap_or("-");
+        let is_host = peer.get("isHost").and_then(|v| v.as_bool()) == Some(true)
+            || peer.get("role").and_then(|v| v.as_str()) == Some("host");
+        let existing = arr.iter().position(|x| {
+            x.get("clientId").and_then(|v| v.as_str()) == Some(cid)
+                && x.get("net").and_then(|v| v.as_str()) == Some(net_name.as_str())
         });
-    }
-    if let Ok(mut st) = VNET_STATE.lock() {
-        st.proc = Some(child);
-    }
-    match tokio::time::timeout(std::time::Duration::from_secs(30), rx).await {
-        Ok(Ok(url)) => {
-            if let Ok(mut st) = VNET_STATE.lock() {
-                st.tunnel_url = url.clone();
+        let entry = json!({
+            "net": net_name,
+            "clientId": cid,
+            "hostname": hn,
+            "ipv4": ip,
+            "nodeId": node_id,
+            "isHost": is_host,
+            "seenAt": now_ms()
+        });
+        let changed = match existing {
+            Some(i) => {
+                let same = arr[i].get("nodeId").and_then(|v| v.as_str()) == Some(node_id)
+                    && arr[i].get("hostname").and_then(|v| v.as_str()) == Some(hn);
+                arr[i] = entry;
+                !same
             }
-            Ok(url)
+            None => {
+                arr.push(entry);
+                if arr.len() > 60 {
+                    arr.remove(0);
+                }
+                true
+            }
+        };
+        if changed {
+            let _ = write_connect_cfg(&c);
         }
-        _ => Err("انتهت مهلة إنشاء النفق السحابي".into()),
     }
+}
+
+/// Start the local HTTP-to-Iroh reverse proxy on 127.0.0.1:47828 (once at app startup).
+/// Any request to http://127.0.0.1:47828/p/<endpoint_id>/<path> is tunneled over Iroh QUIC
+/// directly to the remote peer's local Share HTTP server (127.0.0.1:47821).
+pub fn start_iroh_proxy_server() {
+    tokio::spawn(async move {
+        let Ok(listener) = TcpListener::bind(("127.0.0.1", IROH_PROXY_PORT)).await else {
+            return;
+        };
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                continue;
+            };
+            tokio::spawn(async move {
+                let _ = handle_iroh_proxy_conn(socket).await;
+            });
+        }
+    });
+}
+
+async fn get_or_dial_iroh_conn(node_id_str: &str) -> Result<Connection, String> {
+    let ep = {
+        let st = VNET_STATE.lock().map_err(|_| "lock".to_string())?;
+        if let Some(c) = st.conn_cache.get(node_id_str) {
+            if c.close_reason().is_none() {
+                return Ok(c.clone());
+            }
+        }
+        st.endpoint.clone().ok_or_else(|| "Iroh endpoint not running".to_string())?
+    };
+    let eid = EndpointId::from_str(node_id_str).map_err(|e| e.to_string())?;
+    let conn = tokio::time::timeout(std::time::Duration::from_secs(12), ep.connect(eid, IROH_ALPN))
+        .await
+        .map_err(|_| "timeout".to_string())?
+        .map_err(|e| e.to_string())?;
+    if let Ok(mut st) = VNET_STATE.lock() {
+        st.conn_cache.insert(node_id_str.to_string(), conn.clone());
+    }
+    Ok(conn)
+}
+
+async fn handle_iroh_proxy_conn(mut client: TcpStream) -> Result<(), String> {
+    // Read HTTP request headers up to \r\n\r\n
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        if buf.len() > 65536 {
+            return Err("headers too large".into());
+        }
+        let n = client.read(&mut tmp).await.map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("eof".into());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+
+    let hdr_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let mut lines = hdr_str.split("\r\n");
+    let first_line = lines.next().unwrap_or("");
+    let parts: Vec<&str> = first_line.split_whitespace().collect();
+    if parts.len() < 3 {
+        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        return Ok(());
+    }
+    let method = parts[0];
+    let raw_target = parts[1];
+    let http_ver = parts[2];
+
+    // Expected: /p/<node_id>/<rest...>
+    let Some(after_p) = raw_target.strip_prefix("/p/") else {
+        let _ = client.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        return Ok(());
+    };
+    let (node_id, rest_path) = match after_p.find('/') {
+        Some(idx) => (&after_p[..idx], &after_p[idx..]),
+        None => (after_p, "/"),
+    };
+
+    let mut content_length: usize = 0;
+    let mut rewritten = format!("{method} {rest_path} {http_ver}\r\n");
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_lowercase();
+        if lower.starts_with("connection:") {
+            continue;
+        }
+        if lower.starts_with("content-length:") {
+            if let Some(v) = line.split_once(':').map(|(_, v)| v.trim()) {
+                content_length = v.parse::<usize>().unwrap_or(0);
+            }
+        }
+        rewritten.push_str(line);
+        rewritten.push_str("\r\n");
+    }
+    rewritten.push_str("Connection: close\r\n\r\n");
+
+    let conn = match get_or_dial_iroh_conn(node_id).await {
+        Ok(c) => c,
+        Err(_) => {
+            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            return Ok(());
+        }
+    };
+
+    let (mut send, mut recv) = match conn.open_bi().await {
+        Ok(pair) => pair,
+        Err(_) => {
+            // Connection may have gone stale; evict and retry once
+            if let Ok(mut st) = VNET_STATE.lock() {
+                st.conn_cache.remove(node_id);
+            }
+            let conn2 = match get_or_dial_iroh_conn(node_id).await {
+                Ok(c) => c,
+                Err(_) => {
+                    let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                    return Ok(());
+                }
+            };
+            conn2.open_bi().await.map_err(|e| e.to_string())?
+        }
+    };
+
+    send.write_all(rewritten.as_bytes()).await.map_err(|e| e.to_string())?;
+    let already_body = &buf[header_end..];
+    if !already_body.is_empty() {
+        send.write_all(already_body).await.map_err(|e| e.to_string())?;
+    }
+    if content_length > already_body.len() {
+        let mut remaining = content_length - already_body.len();
+        let mut chunk = [0u8; 8192];
+        while remaining > 0 {
+            let to_read = remaining.min(chunk.len());
+            let n = client.read(&mut chunk[..to_read]).await.map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            send.write_all(&chunk[..n]).await.map_err(|e| e.to_string())?;
+            remaining -= n;
+        }
+    }
+    let _ = send.finish();
+
+    let _ = tokio::io::copy(&mut recv, &mut client).await;
+    let _ = client.shutdown().await;
+    Ok(())
+}
+
+async fn start_iroh_endpoint(cid: &str, my_gen: u64) -> Result<String, String> {
+    let sk = iroh_secret_key_for_cid(cid);
+    let ep = Endpoint::builder(presets::N0)
+        .secret_key(sk)
+        .alpns(vec![IROH_ALPN.to_vec()])
+        .bind()
+        .await
+        .map_err(|e| format!("تعذر تشغيل Iroh: {e}"))?;
+
+    // Wait briefly for relay/address registration (max 10s)
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), ep.online()).await;
+
+    let node_id = ep.id().to_string();
+    let iroh_url = format!("iroh://{node_id}");
+
+    // Store endpoint & spawn accept loop
+    let still_active = {
+        let Ok(mut st) = VNET_STATE.lock() else {
+            ep.close().await;
+            return Err("lock".into());
+        };
+        if !st.running || st.gen != my_gen {
+            false
+        } else {
+            if let Some(old) = st.endpoint.replace(ep.clone()) {
+                tokio::spawn(async move {
+                    old.close().await;
+                });
+            }
+            st.conn_cache.clear();
+            st.my_node_id = node_id.clone();
+            st.tunnel_url = iroh_url.clone();
+            true
+        }
+    };
+    if !still_active {
+        ep.close().await;
+        return Err("cancelled".into());
+    }
+
+    // Accept incoming Iroh P2P QUIC connections and bridge each bi-stream to 127.0.0.1:47821
+    let ep_acc = ep.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = ep_acc.accept().await {
+            tokio::spawn(async move {
+                let Ok(conn) = incoming.await else {
+                    return;
+                };
+                while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                    tokio::spawn(async move {
+                        let Ok(mut local) = TcpStream::connect(("127.0.0.1", crate::share::SHARE_HTTP_PORT)).await else {
+                            return;
+                        };
+                        let (mut lr, mut lw) = local.split();
+                        let c2l = async {
+                            let _ = tokio::io::copy(&mut recv, &mut lw).await;
+                            let _ = lw.shutdown().await;
+                        };
+                        let l2c = async {
+                            let _ = tokio::io::copy(&mut lr, &mut send).await;
+                            let _ = send.finish();
+                        };
+                        let _ = tokio::join!(c2l, l2c);
+                    });
+                }
+            });
+        }
+    });
+
+    Ok(iroh_url)
 }
 
 async fn publish_vnet_msg(name: &str, secret: &str, obj: &Value) -> Result<(), String> {
@@ -455,7 +584,7 @@ pub async fn fetch_vnet_mesh(vnet_cfg: &Value) -> Value {
         }
     }
     if msgs.is_empty() {
-        return json!({"ok": false, "empty": true, "error": "اسم الشبكة غير موجود أو لا يوجد أجهزة متصلة بها حالياً"});
+        return json!({"ok": true, "empty": true, "peers": [], "kickedList": [], "serverNow": server_now});
     }
     let mut by_id: HashMap<String, Value> = HashMap::new();
     let mut kicked_list: Vec<Value> = Vec::new();
@@ -483,13 +612,15 @@ pub async fn fetch_vnet_mesh(vnet_cfg: &Value) -> Value {
                         by_id.insert(cid.clone(), json!({"clientId": cid, "left": true, "ts": ts}));
                     } else {
                         let role = dec.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                        let raw_url = dec.get("url").and_then(|v| v.as_str()).unwrap_or("");
                         by_id.insert(
                             cid.clone(),
                             json!({
                                 "clientId": cid,
                                 "hostname": dec.get("hostname").and_then(|v| v.as_str()).unwrap_or("جهاز"),
                                 "ipv4": dec.get("ip").and_then(|v| v.as_str()).unwrap_or("-"),
-                                "url": dec.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                                "rawUrl": raw_url,
+                                "url": iroh_proxy_url(raw_url),
                                 "isHost": role == "host",
                                 "left": false,
                                 "ts": ts
@@ -524,6 +655,7 @@ pub async fn fetch_vnet_mesh(vnet_cfg: &Value) -> Value {
         let cid = n.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
         let hn = n.get("hostname").and_then(|v| v.as_str()).unwrap_or("جهاز");
         let ip = n.get("ipv4").and_then(|v| v.as_str()).unwrap_or("-");
+        let raw_url = n.get("rawUrl").and_then(|v| v.as_str()).unwrap_or("");
         let url = n.get("url").and_then(|v| v.as_str()).unwrap_or("");
         let is_host = n.get("isHost").and_then(|v| v.as_bool()).unwrap_or(false);
         let is_self = cid == my_cid;
@@ -535,39 +667,50 @@ pub async fn fetch_vnet_mesh(vnet_cfg: &Value) -> Value {
         if is_kicked && !is_host {
             continue;
         }
-        peers.push(json!({
+        let rec = json!({
             "clientId": cid,
             "hostname": hn,
             "ipv4": ip,
+            "rawUrl": raw_url,
             "url": url,
             "serverTs": ts,
             "isSelf": is_self,
             "isHost": is_host,
             "cost": if is_self { "local" } else if !url.is_empty() { "p2p" } else { "relay" },
             "latMs": if !url.is_empty() { "متاح للاتصال" } else { "جاري التجهيز..." }
-        }));
+        });
+        if !is_self && raw_url.starts_with("iroh://") {
+            remember_known_peer(&rec);
+        }
+        peers.push(rec);
     }
     json!({"ok": true, "peers": peers, "kickedList": kicked_list, "serverNow": server_now})
 }
 
 pub fn stop_vnet_sync(send_leave: bool) -> Option<Value> {
     let mut leave_cfg = None;
+    let mut old_ep = None;
     if let Ok(mut st) = VNET_STATE.lock() {
         if send_leave && st.running {
             leave_cfg = read_connect_cfg().get("vnet").cloned();
         }
         st.gen += 1;
-        if let Some(mut p) = st.proc.take() {
-            let _ = p.kill();
-        }
+        old_ep = st.endpoint.take();
+        st.conn_cache.clear();
         st.running = false;
         st.tunnel_url.clear();
+        st.my_node_id.clear();
         st.peers.clear();
         st.my_ip.clear();
         st.host_reachable = false;
         st.host_name.clear();
         st.fail_counts.clear();
         st.p2p_peers.clear();
+    }
+    if let Some(ep) = old_ep {
+        tokio::spawn(async move {
+            ep.close().await;
+        });
     }
     leave_cfg
 }
@@ -590,14 +733,23 @@ pub async fn poll_vnet_health() {
     }
     let c = read_connect_cfg();
     let vnet = c.get("vnet").cloned().unwrap_or(Value::Null);
-    if vnet.get("name").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+    let net_name = vnet.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+    if net_name.is_empty() {
         if let Ok(mut st) = VNET_STATE.lock() {
             st.polling = false;
         }
         return;
     }
     let mesh = fetch_vnet_mesh(&vnet).await;
-    if mesh.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+    let mesh_ok = mesh.get("ok").and_then(|v| v.as_bool()) == Some(true);
+    let srv_now = mesh.get("serverNow").and_then(|v| v.as_i64()).unwrap_or_else(now_ms);
+    let mut peers = if mesh_ok {
+        mesh.get("peers").and_then(|v| v.as_array()).cloned().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    if mesh_ok {
         let mode = vnet.get("mode").and_then(|v| v.as_str()).unwrap_or("join");
         if mode != "host" {
             let my_host = host_name().to_lowercase();
@@ -632,172 +784,215 @@ pub async fn poll_vnet_health() {
                 return;
             }
         }
-        let srv_now = mesh.get("serverNow").and_then(|v| v.as_i64()).unwrap_or_else(now_ms);
-        let mut peers = mesh.get("peers").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-        // Merge peers received directly via P2P /share/vnet/announce (works even if a peer hit ntfy.sh 429)
-        let my_cid = c.get("clientId").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let my_vip = vnet_virtual_ip(&my_cid);
-        let my_mode = vnet.get("mode").and_then(|v| v.as_str()).unwrap_or("join");
-        let my_url = VNET_STATE.lock().map(|s| s.tunnel_url.clone()).unwrap_or_default();
-        let p2p_extra: Vec<Value> = VNET_STATE
-            .lock()
-            .map(|mut st| {
-                let cutoff = now_ms() - 5 * 60 * 1000;
-                st.p2p_peers.retain(|_, v| v.get("p2pAt").and_then(|x| x.as_i64()).unwrap_or(0) >= cutoff);
-                st.p2p_peers.values().cloned().collect()
-            })
-            .unwrap_or_default();
-        for ep in p2p_extra {
-            let ecid = ep.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
-            if ecid.is_empty() || ecid == my_cid {
+    }
+
+    let my_cid = c.get("clientId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let my_vip = vnet_virtual_ip(&my_cid);
+    let my_mode = vnet.get("mode").and_then(|v| v.as_str()).unwrap_or("join");
+    let my_raw_url = VNET_STATE.lock().map(|s| s.tunnel_url.clone()).unwrap_or_default();
+    let my_proxy_url = iroh_proxy_url(&my_raw_url);
+
+    // 1) Merge peers received directly via Iroh P2P /share/vnet/announce
+    let p2p_extra: Vec<Value> = VNET_STATE
+        .lock()
+        .map(|mut st| {
+            let cutoff = now_ms() - 5 * 60 * 1000;
+            st.p2p_peers.retain(|_, v| v.get("p2pAt").and_then(|x| x.as_i64()).unwrap_or(0) >= cutoff);
+            st.p2p_peers.values().cloned().collect()
+        })
+        .unwrap_or_default();
+    for ep in p2p_extra {
+        let ecid = ep.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
+        if ecid.is_empty() || ecid == my_cid {
+            continue;
+        }
+        let raw_u = ep.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        let proxy_u = iroh_proxy_url(raw_u);
+        if let Some(ex) = peers.iter_mut().find(|x| x.get("clientId").and_then(|v| v.as_str()) == Some(ecid)) {
+            if !proxy_u.is_empty() {
+                ex["rawUrl"] = json!(raw_u);
+                ex["url"] = json!(proxy_u);
+            }
+        } else {
+            peers.push(json!({
+                "clientId": ecid,
+                "hostname": ep.get("hostname").and_then(|v| v.as_str()).unwrap_or("جهاز"),
+                "ipv4": ep.get("ipv4").or_else(|| ep.get("ip")).and_then(|v| v.as_str()).unwrap_or("-"),
+                "rawUrl": raw_u,
+                "url": proxy_u,
+                "serverTs": srv_now,
+                "isSelf": false,
+                "isHost": ep.get("role").and_then(|v| v.as_str()) == Some("host"),
+                "cost": "p2p",
+                "latMs": "متاح للاتصال"
+            }));
+        }
+    }
+
+    // 2) Also probe previously known permanent Iroh peers for this network (works even if ntfy.sh is down!)
+    if let Some(karr) = vnet.get("knownPeers").and_then(|v| v.as_array()) {
+        for kp in karr {
+            if kp.get("net").and_then(|v| v.as_str()) != Some(net_name.as_str()) {
                 continue;
             }
-            if let Some(ex) = peers.iter_mut().find(|x| x.get("clientId").and_then(|v| v.as_str()) == Some(ecid)) {
-                let ex_url = ex.get("url").and_then(|v| v.as_str()).unwrap_or("");
-                let new_url = ep.get("url").and_then(|v| v.as_str()).unwrap_or("");
-                if !new_url.is_empty() && (ex_url.is_empty() || ep.get("p2pAt").and_then(|v| v.as_i64()).unwrap_or(0) > ex.get("serverTs").and_then(|v| v.as_i64()).unwrap_or(0)) {
-                    ex["url"] = json!(new_url);
-                }
-            } else {
+            let kcid = kp.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
+            let knid = kp.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
+            if kcid.is_empty() || knid.is_empty() || kcid == my_cid {
+                continue;
+            }
+            if !peers.iter().any(|x| x.get("clientId").and_then(|v| v.as_str()) == Some(kcid)) {
+                let raw_u = format!("iroh://{knid}");
                 peers.push(json!({
-                    "clientId": ecid,
-                    "hostname": ep.get("hostname").and_then(|v| v.as_str()).unwrap_or("جهاز"),
-                    "ipv4": ep.get("ipv4").or_else(|| ep.get("ip")).and_then(|v| v.as_str()).unwrap_or("-"),
-                    "url": ep.get("url").and_then(|v| v.as_str()).unwrap_or(""),
-                    "serverTs": srv_now,
+                    "clientId": kcid,
+                    "hostname": kp.get("hostname").and_then(|v| v.as_str()).unwrap_or("جهاز"),
+                    "ipv4": kp.get("ipv4").and_then(|v| v.as_str()).unwrap_or("-"),
+                    "rawUrl": raw_u,
+                    "url": iroh_proxy_url(&raw_u),
+                    "serverTs": 0, // probe only; show only if live
                     "isSelf": false,
-                    "isHost": ep.get("role").and_then(|v| v.as_str()) == Some("host"),
+                    "isHost": kp.get("isHost").and_then(|v| v.as_bool()).unwrap_or(false),
                     "cost": "p2p",
-                    "latMs": "متاح للاتصال"
+                    "latMs": "-",
+                    "fromCache": true
                 }));
             }
         }
-        // Always ensure self is present in the peer list (never disappears when other devices join)
-        if !peers.iter().any(|p| p.get("isSelf").and_then(|v| v.as_bool()) == Some(true)) {
-            peers.insert(
-                0,
-                json!({
-                    "clientId": my_cid,
-                    "hostname": host_name(),
-                    "ipv4": my_vip,
-                    "url": my_url,
-                    "serverTs": srv_now,
-                    "isSelf": true,
-                    "isHost": my_mode == "host",
-                    "cost": "local",
-                    "latMs": "0 ms"
-                }),
-            );
-        }
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(4500))
-            .build()
-            .unwrap_or_default();
-        let busy_ids = crate::share::active_share_client_ids();
-        let futs = peers.into_iter().map(|mut p| {
-            let client = client.clone();
-            let busy_ids = busy_ids.clone();
-            async move {
-                let is_self = p.get("isSelf").and_then(|v| v.as_bool()).unwrap_or(false);
-                let cid = p.get("clientId").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let url = p.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                if is_self {
-                    p["latMs"] = json!("0 ms");
-                    p["connectedToMe"] = json!(false);
-                    return Some(p);
+    }
+
+    // 3) Always keep self visible in the peer list
+    if !peers.iter().any(|p| p.get("isSelf").and_then(|v| v.as_bool()) == Some(true)) {
+        peers.insert(
+            0,
+            json!({
+                "clientId": my_cid,
+                "hostname": host_name(),
+                "ipv4": my_vip,
+                "rawUrl": my_raw_url,
+                "url": my_proxy_url,
+                "serverTs": srv_now,
+                "isSelf": true,
+                "isHost": my_mode == "host",
+                "cost": "local",
+                "latMs": "0 ms"
+            }),
+        );
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(6500))
+        .build()
+        .unwrap_or_default();
+    let busy_ids = crate::share::active_share_client_ids();
+
+    let futs = peers.into_iter().map(|mut p| {
+        let client = client.clone();
+        let busy_ids = busy_ids.clone();
+        async move {
+            let is_self = p.get("isSelf").and_then(|v| v.as_bool()).unwrap_or(false);
+            let cid = p.get("clientId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let url = p.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let from_cache = p.get("fromCache").and_then(|v| v.as_bool()).unwrap_or(false);
+            if is_self {
+                p["latMs"] = json!("0 ms");
+                p["connectedToMe"] = json!(false);
+                return Some(p);
+            }
+            if url.is_empty() {
+                if from_cache {
+                    return None;
                 }
-                if url.is_empty() {
+                p["latMs"] = json!("جاري التجهيز...");
+                p["connectedToMe"] = json!(busy_ids.contains(&cid));
+                return Some(p);
+            }
+            let fail_key = format!("{cid}|{url}");
+            let t0 = now_ms();
+            let ok = client
+                .get(format!("{url}/share/info"))
+                .send()
+                .await
+                .map(|r| r.status().is_success())
+                .unwrap_or(false);
+            if ok {
+                if let Ok(mut st) = VNET_STATE.lock() {
+                    st.fail_counts.remove(&fail_key);
+                }
+                p["latMs"] = json!(format!("{} ms", now_ms() - t0));
+                p["connectedToMe"] = json!(busy_ids.contains(&cid));
+                Some(p)
+            } else if from_cache {
+                None
+            } else {
+                let p_ts = p.get("serverTs").and_then(|v| v.as_i64()).unwrap_or(0);
+                if p_ts > 0 && (srv_now - p_ts) < 35_000 {
                     p["latMs"] = json!("جاري التجهيز...");
-                    p["connectedToMe"] = json!(busy_ids.contains(&cid));
-                    return Some(p);
-                }
-                let fail_key = format!("{cid}|{url}");
-                let t0 = now_ms();
-                let ok = client
-                    .get(format!("{url}/share/info"))
-                    .send()
-                    .await
-                    .map(|r| r.status().is_success())
-                    .unwrap_or(false);
-                if ok {
-                    if let Ok(mut st) = VNET_STATE.lock() {
-                        st.fail_counts.remove(&fail_key);
-                    }
-                    p["latMs"] = json!(format!("{} ms", now_ms() - t0));
                     p["connectedToMe"] = json!(busy_ids.contains(&cid));
                     Some(p)
                 } else {
-                    let p_ts = p.get("serverTs").and_then(|v| v.as_i64()).unwrap_or(0);
-                    if p_ts > 0 && (srv_now - p_ts) < 35_000 {
-                        p["latMs"] = json!("جاري التجهيز...");
+                    let fails = VNET_STATE
+                        .lock()
+                        .map(|mut st| {
+                            let e = st.fail_counts.entry(fail_key).or_insert(0);
+                            *e += 1;
+                            *e
+                        })
+                        .unwrap_or(4);
+                    if fails < 4 {
+                        p["latMs"] = json!("-");
                         p["connectedToMe"] = json!(busy_ids.contains(&cid));
                         Some(p)
                     } else {
-                        let fails = VNET_STATE
-                            .lock()
-                            .map(|mut st| {
-                                let e = st.fail_counts.entry(fail_key).or_insert(0);
-                                *e += 1;
-                                *e
-                            })
-                            .unwrap_or(4);
-                        if fails < 4 {
-                            p["latMs"] = json!("-");
-                            p["connectedToMe"] = json!(busy_ids.contains(&cid));
-                            Some(p)
-                        } else {
-                            None
-                        }
+                        None
                     }
                 }
             }
-        });
-        let alive: Vec<Value> = futures_util::future::join_all(futs).await.into_iter().flatten().collect();
-        // Announce our presence directly to reachable peers via P2P so everyone sees us even if ntfy.sh rate-limits POST
-        if !my_url.is_empty() {
-            let vname = vnet.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let vsec = vnet.get("secret").and_then(|v| v.as_str()).unwrap_or("");
-            let ann_body = json!({
-                "sec": vnet_secret_hash(vname, vsec),
-                "clientId": my_cid,
-                "hostname": host_name(),
-                "ip": my_vip,
-                "url": my_url,
-                "role": if my_mode == "host" { "host" } else { "join" },
-                "ts": now_ms()
-            });
-            let ann_futs = alive.iter().filter_map(|p| {
-                let is_self = p.get("isSelf").and_then(|v| v.as_bool()).unwrap_or(false);
-                let purl = p.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                if is_self || purl.is_empty() {
-                    return None;
-                }
-                let cl = client.clone();
-                let body = ann_body.clone();
-                Some(async move {
-                    let _ = cl.post(format!("{purl}/share/vnet/announce")).json(&body).send().await;
-                })
-            });
-            let _ = futures_util::future::join_all(ann_futs).await;
         }
-        let host_node = alive.iter().find(|p| {
-            p.get("isHost").and_then(|v| v.as_bool()) == Some(true)
-                && !p.get("url").and_then(|v| v.as_str()).unwrap_or("").is_empty()
+    });
+    let alive: Vec<Value> = futures_util::future::join_all(futs).await.into_iter().flatten().collect();
+
+    // Announce our permanent iroh:// URL directly to all live peers via Iroh P2P
+    if !my_raw_url.is_empty() {
+        let vname = vnet.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let vsec = vnet.get("secret").and_then(|v| v.as_str()).unwrap_or("");
+        let ann_body = json!({
+            "sec": vnet_secret_hash(vname, vsec),
+            "clientId": my_cid,
+            "hostname": host_name(),
+            "ip": my_vip,
+            "url": my_raw_url,
+            "role": if my_mode == "host" { "host" } else { "join" },
+            "ts": now_ms()
         });
-        if let Ok(mut st) = VNET_STATE.lock() {
-            st.host_reachable = host_node.is_some();
-            st.host_name = host_node
-                .and_then(|h| h.get("hostname"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            st.peers = alive;
-        }
-        notify_vnet_update();
+        let ann_futs = alive.iter().filter_map(|p| {
+            let is_self = p.get("isSelf").and_then(|v| v.as_bool()).unwrap_or(false);
+            let purl = p.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if is_self || purl.is_empty() {
+                return None;
+            }
+            let cl = client.clone();
+            let body = ann_body.clone();
+            Some(async move {
+                let _ = cl.post(format!("{purl}/share/vnet/announce")).json(&body).send().await;
+            })
+        });
+        let _ = futures_util::future::join_all(ann_futs).await;
     }
+
+    let host_node = alive.iter().find(|p| {
+        p.get("isHost").and_then(|v| v.as_bool()) == Some(true)
+            && !p.get("url").and_then(|v| v.as_str()).unwrap_or("").is_empty()
+    });
     if let Ok(mut st) = VNET_STATE.lock() {
+        st.host_reachable = host_node.is_some();
+        st.host_name = host_node
+            .and_then(|h| h.get("hostname"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        st.peers = alive;
         st.polling = false;
     }
+    notify_vnet_update();
 }
 
 pub fn notify_vnet_update() {
@@ -815,9 +1010,9 @@ pub fn get_vnet_status_payload() -> Value {
     let cid = c.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
     let st = VNET_STATE.lock().unwrap();
     json!({
-        "installed": cf_exe_path().exists(),
-        "downloading": st.downloading,
-        "dlPct": st.dl_pct,
+        "installed": true,
+        "downloading": false,
+        "dlPct": 100,
         "running": st.running,
         "error": st.error,
         "myIp": if st.my_ip.is_empty() { vnet_virtual_ip(cid) } else { st.my_ip.clone() },
@@ -915,14 +1110,16 @@ pub async fn start_vnet(override_cfg: Value, is_auto_start: bool) -> Value {
     notify_vnet_update();
 
     let cfg_t = cfg.clone();
+    let cid_t = cid.clone();
     tokio::spawn(async move {
-        match spawn_cloudflared_tunnel().await {
+        match start_iroh_endpoint(&cid_t, my_gen).await {
             Ok(_url) => {
                 if let Ok(mut st) = VNET_STATE.lock() {
                     st.error.clear();
                 }
                 let _ = publish_self_presence(&cfg_t).await;
                 notify_vnet_update();
+                poll_vnet_health().await;
             }
             Err(e) => {
                 if let Ok(mut st) = VNET_STATE.lock() {
@@ -935,42 +1132,16 @@ pub async fn start_vnet(override_cfg: Value, is_auto_start: bool) -> Value {
         }
     });
 
-    // Heartbeat & poll loop (publishes to ntfy.sh every 12 min to stay well below 250/day limit, plus P2P announce every poll)
+    // Heartbeat & poll loop (publishes to ntfy.sh every 12 min + P2P Iroh announce every poll)
     tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         let mut tick = 0u64;
         loop {
-            let (still, need_tunnel) = VNET_STATE
-                .lock()
-                .map(|mut s| {
-                    let alive = s.running && s.gen == my_gen;
-                    if let Some(ref mut p) = s.proc {
-                        if let Ok(Some(_)) = p.try_wait() {
-                            s.proc = None;
-                            s.tunnel_url.clear();
-                        }
-                    }
-                    let need = alive && s.proc.is_none() && !s.downloading && tick >= 2 && tick % 4 == 0;
-                    (alive, need)
-                })
-                .unwrap_or((false, false));
+            let still = VNET_STATE.lock().map(|s| s.running && s.gen == my_gen).unwrap_or(false);
             if !still {
                 break;
             }
-            if need_tunnel {
-                let cfg_r = read_connect_cfg().get("vnet").cloned();
-                if let Some(v) = cfg_r {
-                    if spawn_cloudflared_tunnel().await.is_ok() {
-                        if let Ok(mut st) = VNET_STATE.lock() {
-                            st.error.clear();
-                        }
-                        let _ = publish_self_presence(&v).await;
-                        notify_vnet_update();
-                    }
-                }
-            }
             poll_vnet_health().await;
-            // Publish to ntfy.sh every 90 ticks (~12 minutes = max 120 msgs/day vs 250/day quota)
             if tick > 0 && tick % 90 == 0 {
                 if let Some(v) = read_connect_cfg().get("vnet").cloned() {
                     let _ = publish_self_presence(&v).await;
@@ -995,5 +1166,14 @@ mod tests {
         let dec = vnet_decrypt(&enc, "hawazintime", "secret123").unwrap();
         assert_eq!(dec["clientId"], "abc123");
         assert!(vnet_decrypt(&enc, "hawazintime", "wrongpass").is_err());
+    }
+
+    #[test]
+    fn test_iroh_proxy_url_translation() {
+        assert_eq!(
+            iroh_proxy_url("iroh://abcdef123456"),
+            format!("http://127.0.0.1:{IROH_PROXY_PORT}/p/abcdef123456")
+        );
+        assert_eq!(iroh_proxy_url("https://example.com"), "https://example.com");
     }
 }

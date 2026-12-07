@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:">
 <title>HawazinTime</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -42,6 +42,7 @@
 </div>
 <div id="modal" class="modal-wrap" hidden></div>
 <div id="toasts" class="toasts"></div>
+<script src="tauri-bridge.js"></script>
 <script src="logic.js"></script>
 <script src="i18n.js"></script>
 <script src="app.js"></script>

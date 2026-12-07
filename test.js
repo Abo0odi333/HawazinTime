@@ -187,6 +187,7 @@ test('Share/VNet regressions: no undefined references, reverse-connect guard pre
   assert.ok(src.includes('const changed = !prev || prev.tmp !== tmp;'), 'ADMS fingerprint broadcast must deduplicate to prevent multi-device echo storms');
   assert.ok(src.includes("type: 'leave'") && src.includes("dec.type === 'leave'"), 'VNet must broadcast and honor explicit leave messages on disconnect');
   assert.ok(src.includes('vnetFailCounts') && src.includes('let vnetPolling = false'), 'VNet must evict unreachable peers and guard against overlapping polls');
+  assert.ok(src.includes('m.srvTs || Number(dec.ts || 0)') && src.includes('const isSelf = n.clientId === myCid;'), 'VNet must use server timestamps and clientId-only self detection');
   assert.ok(src.includes('function cleanupOldUpdateFiles()'), 'startup must clean up old update installers from temp folder');
   assert.ok(src.includes('function resolveTargetSns(') && src.includes('function queueStudentsToSns('), 'ADMS must support targeted multi-device sns and selected-student template sync');
   assert.ok(src.includes('function scheduleAdmsFlush()') && src.includes('DATA QUERY BIODATA') && src.includes('buildCutoffTimezoneCmd'), 'ADMS must batch writes, support BIODATA, TimeZone, and Cutoff');

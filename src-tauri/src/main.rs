@@ -1005,6 +1005,7 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 adms::start_adms_server();
                 share::start_share_server();
+                vnet::start_iroh_proxy_server();
                 share::start_client_sync_stream();
                 telegram::start_telegram_bot().await;
                 let init_cfg = db::read_connect_cfg();

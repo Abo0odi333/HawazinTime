@@ -816,7 +816,7 @@ PAGES.shifts = () => {
 function reportPage(kind) {
   const f = ui.f; const t = todayStr(); const ab = db.settings.absenceEnabled !== false;
   const titles = { daily: 'التقرير اليومي', absent: 'تقرير الغياب', late: 'تقرير التأخير' };
-  const from = f.rfrom || (kind === 'daily' ? t : L.addDays(t, -6)), to = kind === 'daily' ? from : (f.rto || t);
+  const from = f.rfrom || t, to = kind === 'daily' ? from : (f.rto || t);
   const st = f.rst || '', dp = f.rd || '', q = f.rq || '', gr = f.rgr || '', sort = f.rsort || '';
   const isDailyOff = kind === 'daily' && L.isOffDay(from, db.settings);
   let rows = L.buildReport(db, from, to, { dept: dp, q, includeOffDayPunches: kind === 'daily' });
@@ -2088,7 +2088,7 @@ const A = {
     if (mode) mode.addEventListener('change', () => { updatePrev(); if (mode.value === 'custom' && inp) inp.focus(); });
     if (inp) inp.addEventListener('input', updatePrev);
   },
-  dlStudentsTemplate: () => xlsx('نموذج-استيراد-الطلاب.xlsx', [{ name: 'الطلاب', headers: ['رقم الطالب', 'الاسم', 'القسم', 'رقم الجوال'], widths: [20, 34, 20, 18], rows: [['1150000001', 'صالح أحمد الزهراني', (db.departments[0] && db.departments[0].name) || 'الصف الأول', '0500000001'], ['1150000002', 'محمد عبدالله العتيبي', (db.departments[0] && db.departments[0].name) || 'الصف الأول', '0500000002']] }]),
+  dlStudentsTemplate: () => xlsx('نموذج-استيراد-الطلاب.xlsx', [{ name: 'الطلاب', headers: ['رقم الطالب', 'الاسم', 'القسم', 'رقم الجوال'], widths: [20, 34, 20, 18], rows: [['1150000001', 'صالح أحمد الزهراني', (db.departments[0] && db.departments[0].name) || 'الصف الأول', '966500000001'], ['1150000002', 'محمد عبدالله العتيبي', (db.departments[0] && db.departments[0].name) || 'الصف الأول', '966500000002']] }]),
   doImportStudents: async () => {
     const prefOn = $('#impPrefOn');
     const prefModeEl = $('#impPrefMode');
@@ -2225,7 +2225,7 @@ const A = {
     const rows = r.rows.map(x => [
       phoneById.get(String(x.id)) || 'لا يوجد',
       x.name,
-      isLate ? (x.lateMin ? L.fmtMin(x.lateMin) : '-') : ('يوم ' + DAYS[L.parseDay(x.date).getDay()])
+      isLate ? (x.lateMin ? L.fmtMin(x.lateMin) : '-') : DAYS[L.parseDay(x.date).getDay()]
     ]);
     const fileBase = (isLate ? 'SMS-التأخير-' : 'SMS-الغياب-') + (ui.f.rfrom || todayStr()) + '.xlsx';
     xlsx(fileBase, [{ name: isLate ? 'SMS التأخير' : 'SMS الغياب', headers, widths: [20, 34, 20], rows }]);
@@ -2559,7 +2559,7 @@ function studentForm(s) {
       <button type="button" class="btn sm danger" id="clearPhotoBtn" ${draftPhoto ? '' : 'hidden'}>إزالة الصورة</button>
     </div>
   </div></div>`;
-  modal(s ? 'تعديل الطالب' : 'إضافة طالب', photoBlock + fld('رقم الطالب (نفس رقمه في الجهاز)', 'id', s && s.id, s ? 'readonly' : '') + fld('الاسم', 'name', s && s.name) + fld('رقم الجوال', 'phone', s && s.phone, 'dir="ltr" placeholder="05xxxxxxxx"') + `<div class="fld"><label>القسم</label><select name="dept">${deptOptions(s && s.dept)}</select></div><div class="fld"><label>وقت التحضير</label><select name="shift"><option value="">الافتراضي</option>${shifts}</select></div><div class="fld" style="margin-top:4px"><label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:600"><input type="checkbox" name="isAdmin" ${s && s.isAdmin ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--g)"><span>صلاحية سوبر إدارة على أجهزة البصمة (قفل إعدادات الجهاز ببصمته)</span></label></div>`, v => {
+  modal(s ? 'تعديل الطالب' : 'إضافة طالب', photoBlock + fld('رقم الطالب (نفس رقمه في الجهاز)', 'id', s && s.id, s ? 'readonly' : '') + fld('الاسم', 'name', s && s.name) + fld('رقم الجوال', 'phone', s && s.phone, 'dir="ltr" placeholder="9665xxxxxxxx"') + `<div class="fld"><label>القسم</label><select name="dept">${deptOptions(s && s.dept)}</select></div><div class="fld"><label>وقت التحضير</label><select name="shift"><option value="">الافتراضي</option>${shifts}</select></div><div class="fld" style="margin-top:4px"><label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:600"><input type="checkbox" name="isAdmin" ${s && s.isAdmin ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--g)"><span>صلاحية سوبر إدارة على أجهزة البصمة (قفل إعدادات الجهاز ببصمته)</span></label></div>`, v => {
     const id = normDigits(v.id);
     if (!id || !v.name.trim()) { toast('أدخل الرقم والاسم', 'err'); return false; }
     if (!s && db.students.some(x => normDigits(x.id) === id)) { toast('رقم الطالب موجود مسبقاً', 'err'); return false; }

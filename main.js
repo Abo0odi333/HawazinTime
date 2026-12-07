@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const http = require('http');
+const net = require('net');
 const zlib = require('zlib');
 const { spawn } = require('child_process');
 const Logic = require('./renderer/logic.js');
@@ -1031,6 +1032,7 @@ function buildTodaySummaryText(db) {
     `📊 ملخص الحضور ليوم ${today}`,
     `━━━━━━━━━━━━━━`,
     `👥 إجمالي الطلاب: ${tot}`,
+    `🟢 إجمالي الحضور: ${att}`,
     `✅ حضور في الوقت: ${sm.present}`,
     `⏰ متأخرون: ${sm.late}`,
     ...(ab ? [`❌ غائبون: ${sm.absent}`] : []),
@@ -1267,6 +1269,7 @@ function describeAdmsCmd(cmdBody) {
   if (/^DATA UPDATE TIMEZONE/i.test(s)) return 'تحديث الحد الزمني للتبصيم';
   if (/^DATA QUERY ATTLOG/i.test(s) || /^CHECK$/i.test(s)) return 'سحب سجلات البصمات';
   if (/^REBOOT$/i.test(s)) return 'إعادة تشغيل الجهاز';
+  if (/^INFO$/i.test(s)) return 'فحص حالة وعدّادات الجهاز';
   return s.slice(0, 48);
 }
 
@@ -1638,6 +1641,23 @@ function startAdmsServer() {
                 updated = true;
               }
             }
+            // قراءة عدّادات الجهاز الفعلية عند الرد على أمر INFO (بدون مزامنة أو نسخ)
+            const uM = body.match(/UserCount\s*=\s*(\d+)/i);
+            const fM = body.match(/FPCount\s*=\s*(\d+)/i);
+            const tM = body.match(/(?:TransactionCount|AttLogCount)\s*=\s*(\d+)/i);
+            if (sn && (uM || fM || tM)) {
+              const curDb = admsDirtyDb || readDbFile();
+              if (curDb) {
+                const dev = touchAdmsDevice(curDb, sn, req.socket.remoteAddress);
+                if (dev) {
+                  if (uM) dev.userCount = Number(uM[1]);
+                  if (fM) dev.fpCount = Number(fM[1]);
+                  if (tM) dev.logCount = Number(tM[1]);
+                  admsDirtyDb = curDb;
+                  scheduleAdmsFlush();
+                }
+              }
+            }
             if (updated) notifyAdmsProgress();
           } catch {}
           res.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -1811,6 +1831,40 @@ ipcMain.handle('adms:reboot', async (_e, { sn }) => {
   queueAdmsCmd(String(sn), 'REBOOT');
   notifyAdmsProgress();
   return { ok: true };
+});
+function tcpProbeHost(ip, port, timeoutMs = 2000) {
+  return new Promise(resolve => {
+    if (!ip || ip === '0.0.0.0') return resolve(false);
+    const sock = net.createConnection({ host: ip, port: Number(port) || 4370 });
+    let done = false;
+    const finish = ok => { if (!done) { done = true; try { sock.destroy(); } catch {} resolve(ok); } };
+    sock.setTimeout(timeoutMs, () => finish(false));
+    sock.once('connect', () => finish(true));
+    sock.once('error', () => finish(false));
+  });
+}
+async function probeAdmsDeviceImpl(opts) {
+  const sn = String((opts && opts.sn) || '').trim();
+  const ip = String((opts && opts.ip) || '').trim();
+  const port = Number((opts && opts.port) || 4370);
+  const now = Date.now();
+  const lastSeen = sn ? (admsState.lastSeen.get(sn) || 0) : 0;
+  const admsOnline = Boolean(sn && lastSeen > 0 && (now - lastSeen) <= 90000 && !admsState.alertedOffline.has(sn));
+  if (admsOnline) {
+    queueAdmsCmd(sn, 'INFO');
+    notifyAdmsProgress();
+    return { ok: true, online: true, admsOnline: true, message: 'الجهاز متصل بسيرفر ADMS — تم طلب تحديث عدد الطلاب والبصمات بدون مزامنة' };
+  }
+  const lanOk = await tcpProbeHost(ip, port, 2000);
+  if (sn) { queueAdmsCmd(sn, 'INFO'); notifyAdmsProgress(); }
+  if (lanOk) {
+    return { ok: true, online: false, lanReachable: true, message: `الجهاز متاح على الشبكة (${ip}) لكنه غير متصل بسيرفر ADMS بعد — تأكد من إعدادات السيرفر السحابي في الجهاز` };
+  }
+  return { ok: false, online: false, lanReachable: false, message: `تعذر الوصول للجهاز (${ip || sn}) — تأكد من تشغيله وتوصيله بالشبكة` };
+}
+ipcMain.handle('adms:probeDevice', async (_e, opts) => {
+  if (isClientConnectedCfg()) return await proxyAdmsToHost('probeDevice', opts || {});
+  return await probeAdmsDeviceImpl(opts || {});
 });
 
 // ---------- تثبيت عنوان IP ثابت للكمبيوتر (Windows) ----------
@@ -2507,6 +2561,10 @@ function startShareServer() {
                   queueAdmsCmd(String(pl.sn), 'REBOOT');
                   notifyAdmsProgress();
                   return sendJson(200, { ok: true });
+                }
+                if (act === 'probeDevice') {
+                  probeAdmsDeviceImpl(pl).then(pr => sendJson(200, pr)).catch(e => sendJson(500, { ok: false, error: errText(e) }));
+                  return;
                 }
                 if (act === 'pushUsers') {
                   if (!pl.manual && !isAutoPushEnabled(cur)) return sendJson(200, { ok: true, skipped: true, okCount: 0, failCount: 0, queued: 0 });

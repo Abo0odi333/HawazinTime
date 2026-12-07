@@ -1,0 +1,44 @@
+[package]
+name = "hawazintime"
+version = "2.0.0"
+description = "HawazinTime — نظام الحضور والانصراف"
+authors = ["Abo0odi333"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+axum = "0.7"
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream", "rustls-tls"] }
+aes-gcm = "0.10"
+sha2 = "0.10"
+rand = "0.8"
+base64 = "0.22"
+flate2 = "1"
+chrono = { version = "0.4", features = ["clock"] }
+rust_xlsxwriter = "0.79"
+calamine = "0.26"
+once_cell = "1"
+dirs = "5"
+hostname = "0.4"
+local-ip-address = "0.6"
+percent-encoding = "2"
+futures-util = "0.3"
+tokio-stream = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

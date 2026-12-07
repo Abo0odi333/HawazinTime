@@ -1,6 +1,6 @@
 [package]
 name = "hawazintime"
-version = "2.0.3"
+version = "2.0.4"
 description = "HawazinTime — نظام الحضور والانصراف"
 authors = ["Abo0odi333"]
 edition = "2021"
@@ -33,6 +33,7 @@ local-ip-address = "0.6"
 percent-encoding = "2"
 futures-util = "0.3"
 tokio-stream = "0.1"
+iroh = "1.6"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"

@@ -579,9 +579,9 @@ async fn share_vnet_direct_connect(ConnectInfo(addr): ConnectInfo<SocketAddr>, b
     let token = random_hex(16);
     if let Some(mut db) = read_db_file() {
         if let Some(o) = db.as_object_mut() {
-            let s = o.entry("settings".into()).or_insert_with(|| json!({}));
+            let s = o.entry("settings".to_string()).or_insert_with(|| json!({}));
             if let Some(so) = s.as_object_mut() {
-                let sc = so.entry("sharedClients".into()).or_insert_with(|| json!([]));
+                let sc = so.entry("sharedClients".to_string()).or_insert_with(|| json!([]));
                 if let Some(arr) = sc.as_array_mut() {
                     arr.retain(|x| x.get("clientId").and_then(|v| v.as_str()) != Some(cid));
                     arr.push(json!({"clientId": cid, "clientName": cname, "ip": cip, "token": token, "approvedAt": now_ms()}));

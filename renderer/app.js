@@ -21,20 +21,43 @@ function gradeOptions(val) {
   return `<option value="">كل المراحل</option><option value="10" ${val === '10' ? 'selected' : ''}>الأول الثانوي (10)</option><option value="20" ${val === '20' ? 'selected' : ''}>الثاني الثانوي (20)</option><option value="30" ${val === '30' ? 'selected' : ''}>الثالث الثانوي (30)</option>`;
 }
 function sortOptions(val, withDept = true, withId = true) {
-  return `<option value="">الترتيب الافتراضي</option>` +
-    `<option value="az" ${val === 'az' ? 'selected' : ''}>أبجدي (أ ← ي)</option>` +
+  return `<option value="">أبجدي (الافتراضي)</option>` +
     `<option value="za" ${val === 'za' ? 'selected' : ''}>أبجدي عكسي (ي ← أ)</option>` +
-    (withDept ? `<option value="dept" ${val === 'dept' ? 'selected' : ''}>حسب القسم</option>` : '') +
+    (withDept ? `<option value="dept" ${val === 'dept' ? 'selected' : ''}>حسب القسم ثم أبجدي</option>` : '') +
     (withId ? `<option value="id" ${val === 'id' ? 'selected' : ''}>حسب الرقم</option>` : '');
 }
 function applySortList(list, sortKey, getDeptFn) {
-  if (!sortKey) return list;
+  const sk = sortKey || 'az';
   const arr = list.slice();
-  if (sortKey === 'az') arr.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
-  else if (sortKey === 'za') arr.sort((a, b) => String(b.name || '').localeCompare(String(a.name || ''), 'ar'));
-  else if (sortKey === 'dept') arr.sort((a, b) => String(getDeptFn(a) || '').localeCompare(String(getDeptFn(b) || ''), 'ar', { numeric: true }) || String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
-  else if (sortKey === 'id') arr.sort((a, b) => String(a.id || '').localeCompare(String(b.id || ''), 'en', { numeric: true }));
+  if (sk === 'az') arr.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar', { numeric: true }));
+  else if (sk === 'za') arr.sort((a, b) => String(b.name || '').localeCompare(String(a.name || ''), 'ar', { numeric: true }));
+  else if (sk === 'dept' || sk === 'dept_az') arr.sort((a, b) => String(getDeptFn ? getDeptFn(a) : (a.dept || '')).localeCompare(String(getDeptFn ? getDeptFn(b) : (b.dept || '')), 'ar', { numeric: true }) || String(a.name || '').localeCompare(String(b.name || ''), 'ar', { numeric: true }));
+  else if (sk === 'dept_id') arr.sort((a, b) => String(getDeptFn ? getDeptFn(a) : (a.dept || '')).localeCompare(String(getDeptFn ? getDeptFn(b) : (b.dept || '')), 'ar', { numeric: true }) || String(a.id || '').localeCompare(String(b.id || ''), 'en', { numeric: true }));
+  else if (sk === 'id') arr.sort((a, b) => String(a.id || '').localeCompare(String(b.id || ''), 'en', { numeric: true }));
+  else if (sk === 'late') arr.sort((a, b) => (Number(b.lateMin || 0) - Number(a.lateMin || 0)) || String(a.name || '').localeCompare(String(b.name || ''), 'ar', { numeric: true }));
+  else if (sk === 'status') {
+    const ord = { absent: 0, late: 1, present: 2, pending: 3 };
+    arr.sort((a, b) => ((ord[a.status] ?? 9) - (ord[b.status] ?? 9)) || String(a.name || '').localeCompare(String(b.name || ''), 'ar', { numeric: true }));
+  }
   return arr;
+}
+function pickExportSortModal(title, withStatus, onConfirm) {
+  const cur = ui.exportSort || 'dept_az';
+  const opts = [
+    ['dept_az', 'حسب القسم ثم أبجدي (أ ← ي)'],
+    ['az', 'أبجدي فقط (أ ← ي)'],
+    ['za', 'أبجدي عكسي (ي ← أ)'],
+    ['dept_id', 'حسب القسم ثم رقم الطالب'],
+    ['id', 'حسب رقم الطالب (تصاعدي)'],
+    ...(withStatus ? [
+      ['status', 'حسب حالة الحضور (غائب ← متأخر ← حاضر)'],
+      ['late', 'حسب مدة التأخير (الأكثر تأخيراً أولاً)']
+    ] : [])
+  ].map(([k, lbl]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${lbl}</option>`).join('');
+  modal(title, `<div class="fld"><label>طريقة ترتيب الطلاب في ملف Excel</label><select name="sort">${opts}</select></div>`, v => {
+    ui.exportSort = v.sort || 'dept_az';
+    onConfirm(ui.exportSort);
+  }, 'تصدير Excel');
 }
 function parseActivationCode(raw) {
   const m = String(raw || '').trim().match(/^HA(\d+)$/i);
@@ -410,7 +433,12 @@ function donut(parts, size = 150, displayTotal) {
   return `<div class="donut" data-total="${shownTotal}"><svg width="${size}" height="${size}" viewBox="0 0 140 140">${segs}<text class="d-num" x="70" y="72" text-anchor="middle" font-size="22" font-weight="700" fill="var(--ink)">${shownTotal}</text><text class="d-sub" x="70" y="89" text-anchor="middle" font-size="11" fill="var(--mut)">الإجمالي</text></svg><div class="leg">${parts.map((p, i) => { const pct = shownTotal ? Math.round((p.v / shownTotal) * 1000) / 10 : 0; const goAttr = p.go ? ` data-go="${p.go}" style="cursor:pointer"` : ''; return `<div class="leg-i" data-idx="${i}" data-lbl="${esc(p.l)}" data-val="${p.v}" data-col="${p.c}" data-tip="${esc(p.l)}: ${p.v} (${pct}%)"${goAttr}><i style="background:${p.c}"></i>${p.l}: <b>${p.v}</b></div>`; }).join('')}</div></div>`;
 }
 function head(title, sub, actions) { return `<div class="page-h"><div><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div><div class="bar" style="margin:0">${actions || ''}</div></div>`; }
-function deptOptions(sel, all) { return (all ? `<option value="">كل الأقسام</option>` : '') + db.departments.map(d => `<option value="${d.id}" ${d.id === sel ? 'selected' : ''}>${esc(d.name)}</option>`).join(''); }
+function deptOptions(sel, all) {
+  const sorted = (db && Array.isArray(db.departments))
+    ? db.departments.slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar', { numeric: true }))
+    : [];
+  return (all ? `<option value="">كل الأقسام</option>` : '') + sorted.map(d => `<option value="${d.id}" ${d.id === sel ? 'selected' : ''}>${esc(d.name)}</option>`).join('');
+}
 function pickDevicesModal(title, desc, saveLabel, onConfirm) {
   const admsBySn = new Map((((ui.admsSt && ui.admsSt.devices) || [])).map(x => [x.sn, x]));
   const list = [];
@@ -829,7 +857,7 @@ PAGES.punches = () => {
 };
 
 PAGES.students = () => {
-  const f = ui.f; const q = f.sq || '', dp = f.sd || '', fp = f.sfp || '', gr = f.sgr || '', sort = f.ssort || '';
+  const f = ui.f; const q = f.sq || '', dp = f.sd || '', fp = f.sfp || '', ph = f.sph || '', gr = f.sgr || '', sort = f.ssort || '';
   const punchSet = new Set(db.punches.map(p => String(p[0])));
   const deptMap = new Map(db.departments.map(d => [d.id, d.name]));
   const shiftMap = new Map(db.shifts.map(x => [x.id, x.name]));
@@ -858,6 +886,7 @@ PAGES.students = () => {
     if (dp && s.dept !== dp) return false;
     if (gr && gradeOfDeptName(deptMap.get(s.dept) || '') !== gr) return false;
     if (fp && (fp === 'yes' ? !isReg(s) : isReg(s))) return false;
+    if (ph && (ph === 'yes' ? !String(s.phone || '').trim() : !!String(s.phone || '').trim())) return false;
     if (q && !L.matchQuery(s.name + ' ' + s.id + ' ' + (s.phone || ''), q)) return false;
     return true;
   });
@@ -868,7 +897,7 @@ PAGES.students = () => {
   const shown = list.slice(0, ui.limit);
   return head('الطلاب', `إجمالي الطلاب: ${db.students.length} (المطابق: ${total})`, `<button class="btn" data-act="addStudent">+ إضافة طالب</button><button class="btn ghost" data-act="importStudentsModal">استيراد Excel</button><button class="btn ghost" data-act="admsPushToDevices">رفع الطلاب للأجهزة</button><button class="btn ghost" data-act="admsPullFromDevices">سحب الطلاب من الأجهزة</button><button class="btn ghost" data-act="expStudents">تصدير Excel</button>`) +
     admsTransferBanner() +
-    `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم أو الجوال" value="${esc(q)}"><select data-f="sgr">${gradeOptions(gr)}</select><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select><select data-f="ssort">${sortOptions(sort, true, true)}</select><div id="bulkBar" style="display:contents">${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkMarkPresent">تحضير يدوي</button><button class="btn sm danger" data-act="bulkMarkAbsent">تغييب يدوي</button><button class="btn sm" data-act="bulkPush">مزامنة للأجهزة</button><button class="btn sm ghost" data-act="bulkExport">تصدير Excel</button><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div></div>
+    `<div class="bar"><input data-f="sq" placeholder="بحث بالاسم أو الرقم أو الجوال" value="${esc(q)}"><select data-f="sgr">${gradeOptions(gr)}</select><select data-f="sd">${deptOptions(dp, true)}</select><select data-f="sfp"><option value="">كل البصمات</option><option value="yes" ${fp === 'yes' ? 'selected' : ''}>مسجلة</option><option value="no" ${fp === 'no' ? 'selected' : ''}>غير مسجلة</option></select><select data-f="sph"><option value="">كل أرقام الجوال</option><option value="yes" ${ph === 'yes' ? 'selected' : ''}>لديه رقم جوال</option><option value="no" ${ph === 'no' ? 'selected' : ''}>بدون رقم جوال</option></select><select data-f="ssort">${sortOptions(sort, true, true)}</select><div id="bulkBar" style="display:contents">${ui.sel.size ? `<div class="bulk-inline"><b>تم تحديد ${ui.sel.size} طالب</b><button class="btn sm" data-act="bulkMarkPresent">تحضير يدوي</button><button class="btn sm danger" data-act="bulkMarkAbsent">تغييب يدوي</button><button class="btn sm" data-act="bulkPush">مزامنة للأجهزة</button><button class="btn sm ghost" data-act="bulkExport">تصدير Excel</button><button class="btn sm" data-act="bulkDept">تغيير القسم</button><button class="btn sm" data-act="bulkShift">تغيير وقت التحضير</button><button class="btn sm danger" data-act="bulkDel">حذف المحدد</button><button class="btn sm ghost" data-act="clearSel">إلغاء التحديد</button></div>` : ''}</div></div>
     <div class="card">${table([{ h: `<input type="checkbox" data-selall ${allSel ? 'checked' : ''} title="تحديد الكل">` }, { h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'رقم الجوال' }, { h: 'القسم' }, { h: 'وقت التحضير' }, { h: 'البصمة', n: 1 }, ...(ui.showAlwaysPresent ? [{ h: 'حضور دائم', n: 1 }] : []), { h: '' }], shown.map(s => { const reg = isReg(s); return `<tr><td><input type="checkbox" data-sel="${esc(s.id)}" ${ui.sel.has(String(s.id)) ? 'checked' : ''}></td><td>${esc(s.id)}</td><td><div style="display:flex;align-items:center;gap:10px">${avHtml(s, s.name, true)}<span>${esc(s.name)}</span>${s.isAdmin ? '<span class="tag">سوبر إدارة</span>' : ''}</div></td><td dir="ltr" style="text-align:right">${s.phone ? esc(s.phone) : '<span class="note">لا يوجد</span>'}</td><td>${esc(deptMap.get(s.dept) || '-')}</td><td>${esc(shiftMap.get(s.shift) || defShiftName)}</td><td class="num"><span class="badge ${reg ? 'b-online' : 'b-offline'}">${fpLabel(s)}</span></td>${ui.showAlwaysPresent ? `<td class="num"><label class="switch"><input type="checkbox" data-act-chg="toggleAlwaysPresent" data-id="${esc(s.id)}" ${s.alwaysPresent ? 'checked' : ''}><span></span></label></td>` : ''}<td><button class="btn sm ghost" data-act="editStudent" data-id="${esc(s.id)}">تعديل</button><button class="btn sm danger" data-act="delStudent" data-id="${esc(s.id)}">حذف</button></td></tr>`; }), 'لا يوجد طلاب — اضغط «سحب الطلاب من الأجهزة»')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${shown.length} من ${total})</p>` : ''}`;
 };
 
@@ -877,8 +906,8 @@ PAGES.departments = () => {
   const counts = new Map();
   for (const s of db.students) counts.set(s.dept, (counts.get(s.dept) || 0) + 1);
   let list = db.departments.filter(d => (!gr || gradeOfDeptName(d.name) === gr) && (!q || L.matchQuery(d.name, q)));
-  if (sort === 'az') list = list.slice().sort((a, b) => a.name.localeCompare(b.name, 'ar', { numeric: true }));
-  else if (sort === 'za') list = list.slice().sort((a, b) => b.name.localeCompare(a.name, 'ar', { numeric: true }));
+  if (sort === 'za') list = list.slice().sort((a, b) => String(b.name || '').localeCompare(String(a.name || ''), 'ar', { numeric: true }));
+  else list = list.slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar', { numeric: true }));
   ui.deptFilt = list.map(d => d.id);
   const allSel = ui.deptFilt.length > 0 && ui.deptFilt.every(id => ui.deptSel.has(id));
   return head('الأقسام', 'قسّم الطلاب إلى صفوف أو أقسام', `<button class="btn" data-act="addDept">+ إضافة قسم</button>`) +
@@ -1487,22 +1516,29 @@ function saveLocalUiPrefs() {
       homeSide: db.settings.homeSide,
       appLock: db.settings.appLock,
       timeFormat: db.settings.timeFormat,
-      perfMode: db.settings.perfMode === true
+      perfMode: db.settings.perfMode === true,
+      minimizeToTray: db.settings.minimizeToTray !== false,
+      desktopNotif: db.settings.desktopNotif !== false,
+      autoDownloadUpdates: db.settings.autoDownloadUpdates === true,
+      lanShareEnabled: db.settings.lanShareEnabled !== false
     }));
   } catch {}
 }
 function applyLocalUiPrefsToDb() {
   if (!db || !db.settings) return;
   const p = loadLocalUiPrefs();
-  if (!p) return;
-  if (typeof p.perfMode === 'boolean') db.settings.perfMode = p.perfMode;
+  if (p && typeof p.perfMode === 'boolean') db.settings.perfMode = p.perfMode;
   if (isConnectedClient()) {
-    if (p.theme) db.settings.theme = Object.assign({ mode: 'light', accent: 'purple', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' }, p.theme);
-    if (p.lang) db.settings.lang = p.lang;
-    if (Array.isArray(p.dashLayout)) db.settings.dashLayout = p.dashLayout;
-    if (Array.isArray(p.homeSide)) db.settings.homeSide = p.homeSide;
-    if (p.appLock) db.settings.appLock = p.appLock;
-    if (p.timeFormat) db.settings.timeFormat = p.timeFormat;
+    db.settings.theme = (p && p.theme) ? Object.assign({ mode: 'light', accent: 'purple', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' }, p.theme) : { mode: 'light', accent: 'purple', gradient: false, fontSize: 'md', radius: 'med', density: 'cozy' };
+    db.settings.lang = (p && p.lang) || 'ar';
+    if (p && Array.isArray(p.dashLayout)) db.settings.dashLayout = p.dashLayout;
+    if (p && Array.isArray(p.homeSide)) db.settings.homeSide = p.homeSide;
+    db.settings.appLock = (p && p.appLock) ? p.appLock : { enabled: false, password: '', autoLockEnabled: false, autoLockMin: 10 };
+    db.settings.timeFormat = (p && p.timeFormat) || '12';
+    db.settings.minimizeToTray = p ? (p.minimizeToTray !== false) : true;
+    db.settings.desktopNotif = p ? (p.desktopNotif !== false) : true;
+    db.settings.autoDownloadUpdates = p ? (p.autoDownloadUpdates === true) : false;
+    db.settings.lanShareEnabled = p ? (p.lanShareEnabled !== false) : true;
   }
 }
 
@@ -2271,33 +2307,46 @@ const A = {
     render();
   },
   expPunches: () => { const names = new Map(db.students.map(s => [String(s.id), s.name])); const dv = new Map(db.devices.map(d => [d.id, d.name])); xlsx('البصمات.xlsx', [{ name: 'البصمات', headers: ['رقم الطالب', 'الاسم', 'التاريخ', 'الوقت', 'الجهاز'], widths: [18, 34, 14, 12, 12], rows: db.punches.slice().sort((a, b) => b[1] - a[1]).map(p => [p[0], names.get(p[0]) || '', L.dayKey(p[1]), L.hm(p[1]), dv.get(p[2]) || '']) }]); },
-  expStudents: () => xlsx('الطلاب.xlsx', [{ name: 'الطلاب', headers: ['الهوية', 'الاسم', 'رقم الجوال', 'القسم', 'وقت التحضير'], widths: [18, 34, 18, 16, 20], rows: db.students.map(s => [s.id, s.name, s.phone || 'لا يوجد', deptName(s.dept), shiftOf(s).name]) }]),
+  expStudents: () => pickExportSortModal('تصدير قائمة الطلاب إلى Excel', false, sk => {
+    const sorted = applySortList(db.students, sk, s => deptName(s.dept));
+    xlsx('الطلاب.xlsx', [{ name: 'الطلاب', headers: ['الهوية', 'الاسم', 'رقم الجوال', 'القسم', 'وقت التحضير'], widths: [18, 34, 18, 16, 20], rows: sorted.map(s => [s.id, s.name, s.phone || 'لا يوجد', deptName(s.dept), shiftOf(s).name]) }]);
+  }),
   expSms: () => {
     const r = ui.rep;
     if (!r || (r.kind !== 'absent' && r.kind !== 'late')) return;
     if (!r.rows || !r.rows.length) return toast('لا توجد بيانات للتصدير', 'err');
-    const phoneById = new Map(db.students.map(s => [String(s.id), s.phone || '']));
     const isLate = r.kind === 'late';
-    const headers = isLate ? ['رقم الجوال', 'الاسم', 'مدة التأخير'] : ['رقم الجوال', 'الاسم', 'اليوم'];
-    const rows = r.rows.map(x => [
-      phoneById.get(String(x.id)) || 'لا يوجد',
-      x.name,
-      isLate ? (x.lateMin ? L.fmtMin(x.lateMin) : '-') : DAYS[L.parseDay(x.date).getDay()]
-    ]);
-    const fileBase = (isLate ? 'SMS-التأخير-' : 'SMS-الغياب-') + (ui.f.rfrom || todayStr()) + '.xlsx';
-    xlsx(fileBase, [{ name: isLate ? 'SMS التأخير' : 'SMS الغياب', headers, widths: [20, 34, 20], rows }]);
+    pickExportSortModal(isLate ? 'إصدار SMS للتأخير' : 'إصدار SMS للغياب', isLate, sk => {
+      const phoneById = new Map(db.students.map(s => [String(s.id), s.phone || '']));
+      const sorted = applySortList(r.rows, sk, x => x.dept || '');
+      const headers = isLate ? ['رقم الجوال', 'الاسم', 'مدة التأخير'] : ['رقم الجوال', 'الاسم', 'اليوم'];
+      const rows = sorted.map(x => [
+        phoneById.get(String(x.id)) || 'لا يوجد',
+        x.name,
+        isLate ? (x.lateMin ? L.fmtMin(x.lateMin) : '-') : DAYS[L.parseDay(x.date).getDay()]
+      ]);
+      const fileBase = (isLate ? 'SMS-التأخير-' : 'SMS-الغياب-') + (ui.f.rfrom || todayStr()) + '.xlsx';
+      xlsx(fileBase, [{ name: isLate ? 'SMS التأخير' : 'SMS الغياب', headers, widths: [20, 34, 20], rows }]);
+    });
   },
   expReport: () => {
     const r = ui.rep; if (!r) return; const ab = db.settings.absenceEnabled !== false;
-    if (r.kind === 'monthly') return xlsx('التقرير-الشهري.xlsx', [{ name: 'الشهري', headers: ['الهوية', 'الاسم', 'أيام الحضور', 'أيام التأخير', 'مجموع التأخير', ...(ab ? ['أيام الغياب'] : [])], widths: [18, 34, 14, 14, 16, 14], rows: r.rows.map(x => [x.id, x.name, x.present, x.late, x.lateMin ? L.fmtMin(x.lateMin) : '', ...(ab ? [x.absent] : [])]) }]);
-    const byDay = new Map();
-    for (const x of r.rows) { if (x.status === 'pending') continue; if (!byDay.has(x.date)) byDay.set(x.date, []); byDay.get(x.date).push(x); }
-    const sheets = [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([d, list]) => ({
-      name: d, headers: ['الهوية', 'الاسم', 'حضور في الوقت', 'حضور متأخر', ...(ab ? ['غياب'] : [])], widths: [18, 34, 16, 20, 12], colors: [null, null, 'FFE4F5D0', 'FFFDF0CF', 'FFFDE4E4'],
-      rows: list.map(x => [x.id, x.name, x.status === 'present' ? '✓' : '', x.status === 'late' ? L.fmtMin(x.lateMin) : '', ...(ab ? [x.status === 'absent' ? '✓' : ''] : [])])
-    }));
-    if (!sheets.length) return toast('لا توجد بيانات للتصدير', 'err');
-    xlsx('الحضور-' + (ui.f.rfrom || todayStr()) + '.xlsx', sheets);
+    if (r.kind === 'monthly') {
+      return pickExportSortModal('تصدير التقرير الشهري إلى Excel', false, sk => {
+        const sorted = applySortList(r.rows, sk, x => x.dept || '');
+        xlsx('التقرير-الشهري.xlsx', [{ name: 'الشهري', headers: ['الهوية', 'الاسم', 'القسم', 'أيام الحضور', 'أيام التأخير', 'مجموع التأخير', ...(ab ? ['أيام الغياب'] : [])], widths: [18, 34, 16, 14, 14, 16, 14], rows: sorted.map(x => [x.id, x.name, x.dept || '-', x.present, x.late, x.lateMin ? L.fmtMin(x.lateMin) : '', ...(ab ? [x.absent] : [])]) }]);
+      });
+    }
+    pickExportSortModal('تصدير تقرير الحضور إلى Excel', true, sk => {
+      const byDay = new Map();
+      for (const x of r.rows) { if (x.status === 'pending') continue; if (!byDay.has(x.date)) byDay.set(x.date, []); byDay.get(x.date).push(x); }
+      const sheets = [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([d, list]) => ({
+        name: d, headers: ['الهوية', 'الاسم', 'القسم', 'حضور في الوقت', 'حضور متأخر', ...(ab ? ['غياب'] : [])], widths: [18, 34, 16, 16, 20, 12], colors: [null, null, null, 'FFE4F5D0', 'FFFDF0CF', 'FFFDE4E4'],
+        rows: applySortList(list, sk, x => x.dept || '').map(x => [x.id, x.name, x.dept || '-', x.status === 'present' ? '✓' : '', x.status === 'late' ? L.fmtMin(x.lateMin) : '', ...(ab ? [x.status === 'absent' ? '✓' : ''] : [])])
+      }));
+      if (!sheets.length) return toast('لا توجد بيانات للتصدير', 'err');
+      xlsx('الحضور-' + (ui.f.rfrom || todayStr()) + '.xlsx', sheets);
+    });
   },
   backup: async () => { const p = await window.api.saveFile('HawazinTime-backup-' + todayStr() + '.json', JSON.stringify(db), false); if (p) toast('تم حفظ النسخة الاحتياطية', 'ok'); },
   restore: async () => { const t = await window.api.openFile(); if (!t) return; try { const d = JSON.parse(t); if (!d.students || !d.devices) throw 0; const lid = db && db._loadId; db = d; if (lid) db._loadId = lid; indexKeys(); save(); toast('تم استرجاع النسخة', 'ok'); render(); } catch { toast('ملف النسخة غير صالح', 'err'); } },
@@ -2359,7 +2408,8 @@ const A = {
   },
   toggleAutoDownload: async el => {
     db.settings.autoDownloadUpdates = !!el.checked;
-    await window.api.save(db);
+    saveLocalUiPrefs();
+    if (!isConnectedClient()) await window.api.save(db);
     toast(db.settings.autoDownloadUpdates ? 'تم تفعيل التحميل التلقائي للتحديثات' : 'تم إيقاف التحميل التلقائي للتحديثات', 'ok');
   },
   applyReadyUpdate: async () => {
@@ -2429,8 +2479,8 @@ const A = {
     render();
   },
   toggleAutoLaunch: async el => { ui.autoLaunch = await window.api.setAutoLaunch(!!el.checked); toast(ui.autoLaunch ? 'تم تفعيل التشغيل التلقائي مع الجهاز' : 'تم إيقاف التشغيل التلقائي', 'ok'); render(); },
-  toggleTray: async el => { db.settings.minimizeToTray = !!el.checked; await window.api.save(db); toast(db.settings.minimizeToTray ? 'سيبقى التطبيق في الخلفية عند الإغلاق' : 'سيُغلق التطبيق نهائياً عند الإغلاق', 'ok'); },
-  toggleNotif: async el => { db.settings.desktopNotif = !!el.checked; await window.api.save(db); toast(db.settings.desktopNotif ? 'تم تفعيل إشعارات ويندوز' : 'تم إيقاف إشعارات ويندوز', 'ok'); },
+  toggleTray: async el => { db.settings.minimizeToTray = !!el.checked; saveLocalUiPrefs(); if (!isConnectedClient()) await window.api.save(db); toast(db.settings.minimizeToTray ? 'سيبقى التطبيق في الخلفية عند الإغلاق' : 'سيُغلق التطبيق نهائياً عند الإغلاق', 'ok'); },
+  toggleNotif: async el => { db.settings.desktopNotif = !!el.checked; saveLocalUiPrefs(); if (!isConnectedClient()) await window.api.save(db); toast(db.settings.desktopNotif ? 'تم تفعيل إشعارات ويندوز' : 'تم إيقاف إشعارات ويندوز', 'ok'); },
   clearLogs: () => { db.logs = []; save(); toast('تم مسح سجل النشاط', 'ok'); render(); },
   lockNow: () => { ui.locked = true; ui.liveMode = false; renderOverlays(); },
   unlockApp: () => {

@@ -82,13 +82,30 @@ jobs:
           & $iscc "/DMyAppVersion=${{ needs.check.outputs.version }}" "build\updater.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-assets
-          path: |
-            release-assets/HawazinTime-Setup.exe
-            release-assets/HawazinTime-Update.exe
+      - name: Publish Windows assets to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ needs.check.outputs.tag }}"
+          $repo = "${{ github.repository }}"
+          gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag --repo $repo --clobber `
+              release-assets/HawazinTime-Setup.exe `
+              release-assets/HawazinTime-Update.exe
+          } else {
+            gh release create $tag --repo $repo `
+              release-assets/HawazinTime-Setup.exe `
+              release-assets/HawazinTime-Update.exe `
+              --title "HawazinTime $tag" `
+              --generate-notes
+            if ($LASTEXITCODE -ne 0) {
+              gh release upload $tag --repo $repo --clobber `
+                release-assets/HawazinTime-Setup.exe `
+                release-assets/HawazinTime-Update.exe
+            }
+          }
 
   build-macos:
     needs: check
@@ -167,34 +184,23 @@ jobs:
           ln -s /Applications dmg-stage/Applications
           hdiutil create -volname "HawazinTime" -srcfolder dmg-stage -ov -format UDZO release-assets/HawazinTime-macOS-Setup.dmg
 
-      - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-assets
-          path: |
-            release-assets/HawazinTime-macOS-Setup.dmg
-            release-assets/HawazinTime-macOS-Update.tar.gz
-
-  publish:
-    needs: [check, build-windows, build-macos]
-    if: needs.check.outputs.exists == 'false'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download all release artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: all-assets
-          merge-multiple: true
-
-      - name: Publish GitHub Release
+      - name: Upload macOS assets to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${{ needs.check.outputs.tag }}" \
-            --repo "${{ github.repository }}" \
-            all-assets/HawazinTime-Setup.exe \
-            all-assets/HawazinTime-Update.exe \
-            all-assets/HawazinTime-macOS-Setup.dmg \
-            all-assets/HawazinTime-macOS-Update.tar.gz \
-            --title "HawazinTime ${{ needs.check.outputs.tag }}" \
-            --generate-notes
+          TAG="${{ needs.check.outputs.tag }}"
+          REPO="${{ github.repository }}"
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$REPO" --clobber \
+              release-assets/HawazinTime-macOS-Setup.dmg \
+              release-assets/HawazinTime-macOS-Update.tar.gz
+          else
+            gh release create "$TAG" --repo "$REPO" \
+              release-assets/HawazinTime-macOS-Setup.dmg \
+              release-assets/HawazinTime-macOS-Update.tar.gz \
+              --title "HawazinTime $TAG" \
+              --generate-notes || \
+            gh release upload "$TAG" --repo "$REPO" --clobber \
+              release-assets/HawazinTime-macOS-Setup.dmg \
+              release-assets/HawazinTime-macOS-Update.tar.gz
+          fi

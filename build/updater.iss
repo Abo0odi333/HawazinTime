@@ -9,13 +9,13 @@ AppVersion={#MyAppVersion}
 AppPublisher=HawazinTime
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-DefaultDirName={autopf}\HawazinTime
+DefaultDirName={localappdata}\Programs\HawazinTime
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableWelcomePage=yes
 DisableReadyPage=yes
 DisableFinishedPage=yes
-PrivilegesRequired=admin
+PrivilegesRequired=lowest
 OutputDir=..\release-assets
 OutputBaseFilename=HawazinTime-Update
 SetupIconFile=..\assets\icon.ico
@@ -50,8 +50,12 @@ Type: files; Name: "{app}\LICENSES.chromium.html"
 Source: "..\assets\updater-icon.bmp"; Flags: dontcopy
 Source: "..\src-tauri\target\release\hawazintime.exe"; DestDir: "{app}"; DestName: "HawazinTime.exe"; Flags: ignoreversion
 
+[Icons]
+Name: "{userprograms}\HawazinTime\HawazinTime"; Filename: "{app}\HawazinTime.exe"
+Name: "{userdesktop}\HawazinTime"; Filename: "{app}\HawazinTime.exe"
+
 [Run]
-Filename: "{app}\HawazinTime.exe"; Flags: nowait runasoriginaluser
+Filename: "{app}\HawazinTime.exe"; Flags: nowait
 
 [Code]
 var

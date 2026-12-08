@@ -199,10 +199,8 @@ pub fn build_report(db: &Value, from: &str, to: &str, now: i64, include_off_day_
                     let shift = shifts.get(sshift_id).unwrap_or(&def_shift);
                     let times = idx.get(&sid).and_then(|m| m.get(&d));
                     let ov_key = format!("{sid}|{d}");
-                    let ov_status = manual_att
-                        .and_then(|m| m.get(&ov_key))
-                        .and_then(|v| v.get("status"))
-                        .and_then(|v| v.as_str());
+                    let ov = manual_att.and_then(|m| m.get(&ov_key));
+                    let ov_status = ov.and_then(|v| v.get("status")).and_then(|v| v.as_str());
 
                     if off_day && ov_status.is_none() && times.map(|v| v.is_empty()).unwrap_or(true) {
                         continue;

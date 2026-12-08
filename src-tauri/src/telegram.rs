@@ -184,17 +184,24 @@ fn build_student_search_text(db: &Value, query: &str) -> String {
     lines.join("\n")
 }
 
-fn menu_keyboard(ab: bool) -> Value {
-    let mut rows = vec![
-        json!([{"text": "📊 ملخص اليوم", "callback_data": "rep:summary"}, {"text": "📄 ملف التحضير", "callback_data": "rep:all"}]),
-        json!([{"text": "✅ ملف الحضور", "callback_data": "rep:present"}, {"text": "⏰ ملف التأخير", "callback_data": "rep:late"}]),
-    ];
-    if ab {
-        rows.push(json!([{"text": "❌ ملف الغياب", "callback_data": "rep:absent"}, {"text": "📅 التقرير الشهري", "callback_data": "rep:monthly"}]));
-    } else {
-        rows.push(json!([{"text": "📅 التقرير الشهري", "callback_data": "rep:monthly"}]));
+fn menu_keyboard() -> Value {
+    json!({
+        "inline_keyboard": [
+            [{"text": "📋 ملف التحضير", "callback_data": "rep:all"}, {"text": "✅ ملف الحضور", "callback_data": "rep:present"}],
+            [{"text": "⏰ ملف التأخير", "callback_data": "rep:late"}, {"text": "❌ ملف الغياب", "callback_data": "rep:absent"}],
+            [{"text": "📊 ملخص اليوم", "callback_data": "rep:summary"}, {"text": "📅 التقرير الشهري", "callback_data": "rep:monthly"}]
+        ]
+    })
+}
+
+const TG_HELP_TEXT: &str = "الأوامر المتاحة:\n• «الحضور» — ملفات تقارير اليوم\n• «ملخص» — ملخص سريع بالأرقام\n• «تقرير شهري» — ملف Excel الشهري\n• «طالب الاسم» — البحث عن حالة طالب";
+
+fn emit_db_reload() {
+    if let Ok(st) = TG_STATE.lock() {
+        if let Some(ref app) = st.app {
+            let _ = app.emit("db:reload", ());
+        }
     }
-    json!({"inline_keyboard": rows})
 }
 
 async fn handle_tg_update(token: &str, upd: &Value) {
@@ -205,7 +212,6 @@ async fn handle_tg_update(token: &str, upd: &Value) {
     if !tg.enabled {
         return;
     }
-    let ab = db.get("settings").and_then(|v| v.get("absenceEnabled")).and_then(|v| v.as_bool()).unwrap_or(true);
     let is_whitelisted = |cid: &str| tg.whitelist.iter().any(|u| value_to_str(u.get("id").unwrap_or(&Value::Null)) == cid);
 
     if let Some(cq) = upd.get("callback_query") {
@@ -225,6 +231,7 @@ async fn handle_tg_update(token: &str, upd: &Value) {
             let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": build_today_summary_text(&db)})).await;
             append_activity_log(&mut db, "tg", &format!("تيليجرام: طلب {who} ملخص اليوم"));
             let _ = write_db_file(&db);
+            emit_db_reload();
         } else if data == "rep:monthly" {
             let _ = tg_call(token, "answerCallbackQuery", json!({"callback_query_id": cqid, "text": "جاري تجهيز التقرير الشهري..."})).await;
             if let Ok((empty, buf, cnt, month, file)) = build_tg_monthly_xlsx(&db) {
@@ -236,6 +243,7 @@ async fn handle_tg_update(token: &str, upd: &Value) {
             }
             append_activity_log(&mut db, "tg", &format!("تيليجرام: طلب {who} التقرير الشهري"));
             let _ = write_db_file(&db);
+            emit_db_reload();
         } else if let Some(kind) = data.strip_prefix("rep:") {
             let _ = tg_call(token, "answerCallbackQuery", json!({"callback_query_id": cqid, "text": "جاري تجهيز ملف Excel..."})).await;
             if let Ok(res) = build_tg_daily_xlsx(kind, &db) {
@@ -246,6 +254,7 @@ async fn handle_tg_update(token: &str, upd: &Value) {
                 }
                 append_activity_log(&mut db, "tg", &format!("تيليجرام: طلب {who} {}", res.title));
                 let _ = write_db_file(&db);
+                emit_db_reload();
             }
         }
         return;
@@ -257,37 +266,87 @@ async fn handle_tg_update(token: &str, upd: &Value) {
         if cid.is_empty() || text.is_empty() {
             return;
         }
+        let first = msg.pointer("/from/first_name").and_then(|v| v.as_str()).unwrap_or("");
+        let last = msg.pointer("/from/last_name").and_then(|v| v.as_str()).unwrap_or("");
+        let uname = msg.pointer("/from/username").and_then(|v| v.as_str()).unwrap_or("");
+        let full_name = match (first.is_empty(), last.is_empty()) {
+            (false, false) => format!("{first} {last}"),
+            (false, true) => first.to_string(),
+            (true, false) => last.to_string(),
+            (true, true) => if !uname.is_empty() { uname.to_string() } else { cid.clone() },
+        };
+
         if !is_whitelisted(&cid) {
             if text == tg.password {
-                let first = msg.pointer("/from/first_name").and_then(|v| v.as_str()).unwrap_or(&cid).to_string();
-                let uname = msg.pointer("/from/username").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                if let Some(wl) = db.pointer_mut("/settings/telegram/whitelist").and_then(|v| v.as_array_mut()) {
-                    wl.push(json!({"id": cid, "name": first, "username": uname, "addedAt": now_ms()}));
+                if let Ok(mut st) = TG_STATE.lock() {
+                    st.awaiting_pass.remove(&cid);
                 }
-                append_activity_log(&mut db, "tg", &format!("تيليجرام: تسجيل دخول مصرح لـ {first}"));
+                if let Some(o) = db.as_object_mut() {
+                    let s = o.entry("settings".to_string()).or_insert_with(|| json!({}));
+                    if let Some(so) = s.as_object_mut() {
+                        let tgo = so.entry("telegram".to_string()).or_insert_with(|| json!({}));
+                        if let Some(tmap) = tgo.as_object_mut() {
+                            let wl = tmap.entry("whitelist".to_string()).or_insert_with(|| json!([]));
+                            if let Some(arr) = wl.as_array_mut() {
+                                arr.push(json!({"id": cid, "name": full_name, "username": uname, "addedAt": now_ms()}));
+                            }
+                        }
+                    }
+                }
+                append_activity_log(&mut db, "tg", &format!("تيليجرام: انضمام {full_name} إلى القائمة البيضاء"));
                 let _ = write_db_file(&db);
+                emit_db_reload();
                 let _ = tg_call(token, "sendMessage", json!({
                     "chat_id": cid,
-                    "text": "✅ تم تفعيل صلاحيتك بنجاح!\nاختر التقرير المطلوب من الأزرار أدناه أو اكتب اسم/رقم طالب للبحث:",
-                    "reply_markup": menu_keyboard(ab)
+                    "text": format!("✅ تم وضعك في القائمة البيضاء بنجاح!\n\n{TG_HELP_TEXT}")
                 })).await;
             } else {
-                let _ = tg_call(token, "sendMessage", json!({
-                    "chat_id": cid,
-                    "text": "🔒 مرحباً بك في بوت HawazinTime.\nأرسل كلمة المرور للدخول:"
-                })).await;
+                let was_awaiting = TG_STATE
+                    .lock()
+                    .map(|mut st| {
+                        let had = st.awaiting_pass.contains(&cid);
+                        if !had {
+                            st.awaiting_pass.insert(cid.clone());
+                        }
+                        had
+                    })
+                    .unwrap_or(false);
+                let reply = if was_awaiting {
+                    "❌ كلمة المرور خاطئة، حاول مرة أخرى:"
+                } else {
+                    "🔒 الرجاء إدخال كلمة المرور:"
+                };
+                let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": reply})).await;
             }
             return;
         }
-        if text == "/start" || text == "/menu" || text == "القائمة" {
+
+        if text == "ملخص" || text.contains("ملخص") {
+            let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": build_today_summary_text(&db)})).await;
+        } else if text.contains("شهري") {
+            if let Ok((empty, buf, cnt, month, file)) = build_tg_monthly_xlsx(&db) {
+                if empty {
+                    let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": format!("ℹ️ لا توجد بيانات للشهر ({month}).")})).await;
+                } else {
+                    let _ = tg_send_doc(token, &cid, &file, buf, &format!("📅 التقرير الشهري — {month} ({cnt} طالب)")).await;
+                }
+            }
+        } else if text == "طالب" || text.starts_with("طالب ") {
+            let q = text.strip_prefix("طالب").unwrap_or("").trim();
+            let reply = if q.is_empty() {
+                "اكتب اسم الطالب أو رقمه بعد كلمة «طالب»، مثال:\nطالب صالح الزهراني".to_string()
+            } else {
+                build_student_search_text(&db, q)
+            };
+            let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": reply})).await;
+        } else if text.contains("الحضور") || text == "حضور" {
             let _ = tg_call(token, "sendMessage", json!({
                 "chat_id": cid,
-                "text": "اختر التقرير المطلوب أو اكتب اسم/رقم أي طالب للبحث عن حالته اليوم:",
-                "reply_markup": menu_keyboard(ab)
+                "text": "📊 اختر التقرير المطلوب:",
+                "reply_markup": menu_keyboard()
             })).await;
         } else {
-            let reply = build_student_search_text(&db, text);
-            let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": reply})).await;
+            let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": TG_HELP_TEXT})).await;
         }
     }
 }
@@ -301,11 +360,15 @@ pub fn stop_telegram_bot() {
 
 pub async fn start_telegram_bot() {
     stop_telegram_bot();
-    let Some(db) = read_db_cached() else {
+    let Some(db) = read_db_file() else {
         return;
     };
     let tg = get_tg_config(&db);
     if !tg.enabled || tg.token.is_empty() {
+        if let Ok(mut st) = TG_STATE.lock() {
+            st.bot_username.clear();
+            st.error.clear();
+        }
         return;
     }
     let token = tg.token.clone();

@@ -235,7 +235,8 @@ pub fn build_report(db: &Value, from: &str, to: &str, now: i64, include_off_day_
                     let mut manual = false;
 
                     if let Some(f) = first {
-                        late_min = (mod_of(f) - late_from).max(0) as i64;
+                        let raw_late = (mod_of(f) - late_from).max(0) as i64;
+                        late_min = if raw_late <= 3 { 0 } else { raw_late };
                         let after: Vec<i64> = valid.iter().copied().filter(|&t| t > f).collect();
                         if let Some(&l) = after.last() {
                             if l - f >= min_gap * 60_000 {

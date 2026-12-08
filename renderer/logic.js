@@ -99,7 +99,12 @@
         } else if (ov && ov.status === 'present') {
           const [ph, pm] = String(shift.prep || '05:00').split(':').map(Number);
           const pd = parseDay(d); pd.setHours(ph || 0, pm || 0, 0, 0);
-          r = { status: 'present', first: r.first || pd.getTime(), last: r.last || null, lateMin: 0, earlyMin: 0, count: r.count || 1, manual: true };
+          r = { status: 'present', first: ov.at || r.first || pd.getTime(), last: r.last || null, lateMin: 0, earlyMin: 0, count: r.count || 1, manual: true };
+        } else if (ov && ov.status === 'late') {
+          const lm = Math.max(1, Number(ov.lateMin || 1));
+          const lf = toMin(shift.lateFrom || shift.start || '07:00') + lm;
+          const pd = parseDay(d); pd.setHours(Math.floor(lf / 60), lf % 60, 0, 0);
+          r = { status: 'late', first: ov.at || pd.getTime(), last: r.last || null, lateMin: lm, earlyMin: 0, count: r.count || 1, manual: true };
         }
         if (r.status === 'none') continue;
         rows.push(Object.assign({ date: d, id: s.id, name: s.name, dept: depts[s.dept] || '-', shift: shift.name }, r));

@@ -5,6 +5,7 @@ mod db;
 mod excel;
 mod logic;
 mod share;
+mod sms;
 mod system;
 mod telegram;
 
@@ -738,6 +739,38 @@ fn tg_status() -> Value {
 }
 
 #[tauri::command]
+async fn sms_balance(api_base: String, token: String) -> Value {
+    sms::sms_get_balance(&api_base, &token).await
+}
+
+#[tauri::command]
+async fn sms_send_batch(app: AppHandle, kind: String) -> Value {
+    let Some(mut db) = db::read_db_file() else {
+        return json!({"ok": false, "error": "تعذر قراءة قاعدة البيانات"});
+    };
+    let res = sms::sms_send_batch(&kind, &db).await;
+    let sent = res.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
+    if sent > 0 {
+        let lbl = if kind == "late" { "تأخير" } else { "غياب" };
+        db::append_activity_log(&mut db, "sys", &format!("SMS يدوي ({lbl}): تم إرسال {sent} رسالة"));
+        let _ = db::write_db_file(&db);
+        let _ = app.emit("db:reload", ());
+    }
+    res
+}
+
+#[tauri::command]
+async fn sms_send_test(api_base: String, token: String, sender: String, phone: String, message: String) -> Value {
+    if token.trim().is_empty() || sender.trim().is_empty() {
+        return json!({"ok": false, "error": "أدخل مفتاح الربط (Token) واسم المرسل أولاً"});
+    }
+    match sms::sms_send_one(&api_base, &token, &sender, &phone, &message).await {
+        Ok(()) => json!({"ok": true}),
+        Err(e) => json!({"ok": false, "error": e}),
+    }
+}
+
+#[tauri::command]
 fn app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
 }
@@ -850,7 +883,8 @@ fn main() {
             });
 
             // Periodic background tasks
-            tauri::async_runtime::spawn(async {
+            let handle_bg = handle.clone();
+            tauri::async_runtime::spawn(async move {
                 let mut tick: u64 = 0;
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(20)).await;
@@ -858,6 +892,7 @@ fn main() {
                     adms::check_adms_heartbeat().await;
                     if tick % 2 == 0 {
                         telegram::check_daily_auto_report().await;
+                        sms::check_daily_auto_sms(&handle_bg).await;
                     }
                     if tick % 1080 == 0 {
                         db::run_daily_auto_backup();
@@ -911,6 +946,9 @@ fn main() {
             app_set_auto_launch,
             tg_restart,
             tg_status,
+            sms_balance,
+            sms_send_batch,
+            sms_send_test,
             app_version,
             update_check,
             update_download_only,

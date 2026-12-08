@@ -150,9 +150,12 @@ pub fn read_xlsx_rows(path: &Path) -> Result<Vec<Vec<String>>, String> {
             for r in range.rows() {
                 let vals: Vec<String> = r
                     .iter()
-                    .map(|cell| {
-                        let s = cell.to_string();
-                        s.trim().to_string()
+                    .map(|cell| match cell {
+                        calamine::Data::Float(f) if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e15 => {
+                            format!("{}", *f as i64)
+                        }
+                        calamine::Data::Int(i) => i.to_string(),
+                        _ => cell.to_string().trim().to_string(),
                     })
                     .collect();
                 if vals.iter().any(|v| !v.is_empty()) {

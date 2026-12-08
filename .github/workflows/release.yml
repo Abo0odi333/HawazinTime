@@ -17,7 +17,7 @@ jobs:
       exists: ${{ steps.chk.outputs.exists }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Read version from package.json
         id: ver
@@ -48,7 +48,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -90,57 +90,30 @@ jobs:
             release-assets/HawazinTime-Setup.exe
             release-assets/HawazinTime-Update.exe
 
-  build-macos-arch:
+  build-macos:
     needs: check
     if: needs.check.outputs.exists == 'false'
-    strategy:
-      matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
     runs-on: macos-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Setup Rust toolchain (${{ matrix.target }})
+      - name: Setup Rust toolchain (Universal macOS)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
-      - name: Cache Rust dependencies (${{ matrix.target }})
+      - name: Cache Rust dependencies (macOS)
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
-          key: mac-${{ matrix.target }}-fast
+          key: mac-uni-fast
 
-      - name: Build macOS binary (${{ matrix.target }})
+      - name: Build macOS Universal binary (Apple Silicon + Intel)
         working-directory: src-tauri
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Upload arch binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: mac-bin-${{ matrix.target }}
-          path: src-tauri/target/${{ matrix.target }}/release/hawazintime
-
-  package-macos:
-    needs: [check, build-macos-arch]
-    if: needs.check.outputs.exists == 'false'
-    runs-on: macos-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Download arm64 binary
-        uses: actions/download-artifact@v4
-        with:
-          name: mac-bin-aarch64-apple-darwin
-          path: mac-bins/arm64
-
-      - name: Download x86_64 binary
-        uses: actions/download-artifact@v4
-        with:
-          name: mac-bin-x86_64-apple-darwin
-          path: mac-bins/x64
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
 
       - name: Package HawazinTime.app, DMG Setup, and tar.gz Updater
         run: |
@@ -148,7 +121,9 @@ jobs:
           VER="${{ needs.check.outputs.version }}"
           mkdir -p release-assets mac-bundle/HawazinTime.app/Contents/MacOS mac-bundle/HawazinTime.app/Contents/Resources
 
-          lipo -create mac-bins/arm64/hawazintime mac-bins/x64/hawazintime \
+          lipo -create \
+            src-tauri/target/aarch64-apple-darwin/release/hawazintime \
+            src-tauri/target/x86_64-apple-darwin/release/hawazintime \
             -output mac-bundle/HawazinTime.app/Contents/MacOS/HawazinTime
           chmod +x mac-bundle/HawazinTime.app/Contents/MacOS/HawazinTime
 
@@ -201,7 +176,7 @@ jobs:
             release-assets/HawazinTime-macOS-Update.tar.gz
 
   publish:
-    needs: [check, build-windows, package-macos]
+    needs: [check, build-windows, build-macos]
     if: needs.check.outputs.exists == 'false'
     runs-on: ubuntu-latest
     steps:

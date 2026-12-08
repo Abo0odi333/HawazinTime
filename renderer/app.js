@@ -1248,103 +1248,61 @@ PAGES.updates = () => {
 };
 
 PAGES.share = () => {
-  const sh = ui.shareSt || { hostName: '', ips: [], connectMode: { enabled: false } };
+  const sh = ui.shareSt || { hostName: '', ips: [], peers: [], clients: [], lanEnabled: true, connectMode: { enabled: false } };
   const cm = sh.connectMode || { enabled: false };
-  const st = ui.vnetSt || { installed: false, running: false, downloading: false, dlPct: 0, error: '', myIp: '', myHost: '', peers: [], cfg: { enabled: false, panelOn: false, mode: 'host', name: '', secret: '', kicked: [], savedNetworks: [] } };
-  const cfg = st.cfg || { enabled: false, panelOn: false, mode: 'host', name: '', secret: '', kicked: [], savedNetworks: [] };
-  const panelOn = Boolean(cfg.panelOn || st.running || cfg.enabled);
-  const isVnetHost = cfg.mode === 'host';
-  const vPeers = Array.isArray(st.peers) ? st.peers : [];
-  const vKicked = Array.isArray(cfg.kicked) ? cfg.kicked : [];
-  const savedNets = Array.isArray(cfg.savedNetworks) ? cfg.savedNetworks : [];
+  const lanOn = db && db.settings ? db.settings.lanShareEnabled !== false : sh.lanEnabled !== false;
+  const myIp = (Array.isArray(sh.ips) && sh.ips.length) ? sh.ips[0] : '-';
+  const peers = Array.isArray(sh.peers) ? sh.peers : [];
+  const clients = Array.isArray(sh.clients) ? sh.clients : [];
 
-  const vPeerRows = vPeers.map(p => {
-    const roleTag = p.isHost ? '<span class="tag">مدير الشبكة</span>' : (p.isSelf ? '<span class="tag">هذا الجهاز</span>' : '');
-    const stBadge = p.isSelf ? '<span class="badge b-present">متصل</span>'
-      : p.url ? '<span class="badge b-present">متاح للاتصال</span>'
-      : '<span class="badge b-late">جاري التجهيز...</span>';
-    const isConnectedToThis = Boolean(cm.enabled && cm.token && ((p.url && cm.hostIp === p.url) || (cm.hostClientId && cm.hostClientId === p.clientId)));
-    const connBtn = (!p.isSelf && p.url)
-      ? (isConnectedToThis
-          ? `<span class="badge b-present" style="margin-inline-end:6px">متصل به الآن</span>`
-          : p.connectedToMe
-          ? `<span class="badge b-late" style="margin-inline-end:6px" title="هذا الجهاز متصل بلوحتك حالياً، لذلك لا يمكن الاتصال بلوحته في نفس الوقت">متصل بلوحتك</span>`
-          : `<button class="btn sm" data-act="vnetDirectConnect" data-url="${esc(p.url)}" data-host="${esc(p.hostname)}" data-cid="${esc(p.clientId || '')}" ${ui.vnetConnecting ? 'disabled' : ''}>${ui.vnetConnecting === p.url ? 'جاري الاتصال...' : 'اتصال'}</button> `)
-      : '';
-    const kickBtn = (isVnetHost && st.running && !p.isSelf && !p.isHost)
-      ? `<button class="btn sm danger" data-act="vnetKick" data-host="${esc(p.hostname)}" data-ip="${esc(p.ipv4)}">طرد</button>`
-      : '';
-    return `<tr><td><b>${esc(p.hostname)}</b> ${roleTag}</td><td class="num" dir="ltr">${esc(p.ipv4 || '-')}</td><td class="num" dir="ltr">${esc(p.latMs || '-')}</td><td>${stBadge}</td><td>${connBtn}${kickBtn}</td></tr>`;
+  const peerRows = peers.map(p => {
+    const isConnectedToThis = Boolean(cm.enabled && cm.token && ((p.ip && cm.hostIp === p.ip) || (cm.hostClientId && cm.hostClientId === p.clientId)));
+    const stBadge = '<span class="badge b-present">متاح للاتصال</span>';
+    const connBtn = isConnectedToThis
+      ? `<span class="badge b-present">متصل به الآن</span>`
+      : p.connectedToMe
+      ? `<span class="badge b-late" title="هذا الجهاز متصل بلوحتك حالياً، لذلك لا يمكن الاتصال بلوحته في نفس الوقت">متصل بلوحتك</span>`
+      : `<button class="btn sm" data-act="lanConnect" data-ip="${esc(p.ip || '')}" data-port="${esc(p.port || 47821)}" data-host="${esc(p.hostName || '')}" data-cid="${esc(p.clientId || '')}" ${ui.lanConnecting ? 'disabled' : ''}>${ui.lanConnecting === p.ip ? 'جاري الاتصال...' : 'اتصال'}</button>`;
+    return `<tr><td><b>${esc(p.hostName || 'جهاز')}</b></td><td class="num" dir="ltr">${esc(p.ip || '-')}</td><td>${stBadge}</td><td>${connBtn}</td></tr>`;
   });
+
+  const clientRows = clients.map(cl =>
+    `<tr><td><b>${esc(cl.clientName || 'جهاز')}</b></td><td class="num" dir="ltr">${esc(cl.ip || '-')}</td><td><button class="btn sm danger" data-act="revokeClient" data-id="${esc(cl.clientId || '')}">فصل</button></td></tr>`
+  );
 
   const activeConnBanner = (cm.enabled && cm.token) ? `<div class="card pad" style="border-inline-start:4px solid var(--ok);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
     <div>
       <div style="font-weight:700;color:var(--ok);font-size:15.5px">متصل الآن بلوحة الجهاز: ${esc(cm.hostName || cm.hostIp)}</div>
-      <div class="note" style="margin:3px 0 0">أنت تتحكم وتعرض بيانات هذا الجهاز مباشرة عبر الشبكة.</div>
+      <div class="note" style="margin:3px 0 0">أنت تتحكم وتعرض بيانات هذا الجهاز مباشرة عبر الشبكة المحلية.</div>
     </div>
     <button class="btn sm danger" data-act="disconnectHost">فصل والعودة للوحتي</button>
   </div>` : '';
 
-  const savedRows = savedNets.map(n => {
-    const isActive = st.running && String(cfg.name || '').toLowerCase() === String(n.name || '').toLowerCase();
-    return `<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid ${isActive ? 'var(--ok)' : 'var(--line)'};border-radius:12px;gap:10px;flex-wrap:wrap">
-      <div>
-        <b>${esc(n.name)}</b>
-        ${n.isCreator ? '<span class="tag">مدير الشبكة</span>' : '<span class="tag">عضو</span>'}
-        ${isActive ? '<span class="badge b-present" style="margin-inline-start:6px">متصل الآن</span>' : ''}
-      </div>
-      <div style="display:flex;gap:8px">
-        ${isActive
-          ? `<button class="btn sm danger" data-act="vnetStop">فصل</button>`
-          : `<button class="btn sm" data-act="vnetJoinSaved" data-name="${esc(n.name)}" ${ui.vnetBusy ? 'disabled' : ''}>انضمام</button>`}
-        <button class="btn sm ghost" data-act="vnetDeleteSaved" data-name="${esc(n.name)}">حذف</button>
-      </div>
-    </div>`;
-  }).join('');
-
-  const networkSection = panelOn ? `
-    ${activeConnBanner}
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-      <div style="display:flex;gap:10px;flex-wrap:wrap">
-        <button class="btn" data-act="vnetCreateModal" ${ui.vnetBusy ? 'disabled' : ''}>+ إنشاء شبكة</button>
-        <button class="btn ghost" data-act="vnetJoinModal" ${ui.vnetBusy ? 'disabled' : ''}>انضمام لشبكة</button>
-      </div>
-      <button class="btn sm ghost" data-act="vnetRefresh">تحديث</button>
-    </div>
-    ${st.downloading ? `<div class="card pad"><div class="note" style="margin:0 0 8px">جاري تجهيز محرك الشبكة... ${st.dlPct || 0}%</div><div style="height:8px;background:var(--ghost);border-radius:999px;overflow:hidden"><div style="height:100%;width:${st.dlPct || 0}%;background:var(--g);transition:width .2s"></div></div></div>` : ''}
-    ${st.error ? `<div class="card pad" style="border-inline-start:4px solid var(--red)"><div class="note" style="color:var(--red);margin:0"><b>خطأ:</b> ${esc(st.error)}</div></div>` : ''}
-
-    ${savedNets.length ? `<div class="card pad" style="display:grid;gap:10px">
-      <div style="font-weight:700;font-size:15px">الشبكات المحفوظة (${savedNets.length})</div>
-      ${savedRows}
-    </div>` : `<div class="card pad"><div class="empty">لا توجد شبكات محفوظة بعد — اضغط «+ إنشاء شبكة» أو «انضمام لشبكة» للبدء.</div></div>`}
-
-    ${st.running ? `<div class="card pad" style="display:grid;gap:12px">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-        <div style="font-weight:700;font-size:15px">الأجهزة الموجودة في شبكة «${esc(cfg.name)}» (${vPeers.length})</div>
-        <span class="note" style="margin:0">عنوانك داخل الشبكة: <b dir="ltr">${esc(st.myIp || '-')}</b></span>
-      </div>
-      ${table([{ h: 'اسم الجهاز' }, { h: 'IP داخل الشبكة', n: 1 }, { h: 'البنق', n: 1 }, { h: 'الحالة' }, { h: '' }], vPeerRows, 'جاري البحث عن الأجهزة في الشبكة...')}
-    </div>` : ''}
-
-    ${(isVnetHost && vKicked.length) ? `<div class="card pad" style="display:grid;gap:12px">
-      <div style="font-weight:700;font-size:15px">الأجهزة المطرودة (${vKicked.length})</div>
-      ${table([{ h: 'اسم الجهاز' }, { h: 'IP داخل الشبكة', n: 1 }, { h: '' }], vKicked.map(k =>
-        `<tr><td><b>${esc(k.hostname || '-')}</b></td><td class="num" dir="ltr">${esc(k.ip || '-')}</td><td><button class="btn sm ghost" data-act="vnetUnkick" data-host="${esc(k.hostname || '')}" data-ip="${esc(k.ip || '')}">إلغاء الطرد</button></td></tr>`
-      ))}
-    </div>` : ''}
-  ` : '';
-
-  return `<div class="page-center">` + head('مشاركة الصلاحية والسيرفر المحلي', 'فعّل الوضع لإنشاء شبكة أو الانضمام لشبكة والاتصال المباشر بأي جهاز فيها') +
+  return `<div class="page-center">` + head('مشاركة الصلاحية والسيرفر المحلي', 'اتصال مباشر بين أجهزة HawazinTime الموجودة على نفس الشبكة المحلية') +
   `<div class="grid" style="gap:16px">
     <div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
       <div>
         <div style="font-weight:700;font-size:15.5px">تفعيل السيرفر المحلي ومشاركة الصلاحية</div>
-        <div class="note" style="margin:4px 0 0">اسم جهازك: <b>${esc(sh.hostName || st.myHost || '-')}</b> — IP داخل الشبكة: <b dir="ltr">${esc(st.myIp || '-')}</b></div>
+        <div class="note" style="margin:4px 0 0">اسم جهازك: <b>${esc(sh.hostName || '-')}</b> — عنوان IP المحلي: <b dir="ltr">${esc(myIp)}</b></div>
       </div>
-      <label class="switch"><input type="checkbox" data-act-chg="toggleVnetPanel" ${panelOn ? 'checked' : ''}><span></span></label>
+      <label class="switch"><input type="checkbox" data-act-chg="toggleLanShare" ${lanOn ? 'checked' : ''}><span></span></label>
     </div>
-    ${networkSection}
+    ${activeConnBanner}
+    <div class="card pad" style="display:grid;gap:12px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div style="font-weight:700;font-size:15px">الأجهزة الموجودة في نفس الشبكة (${peers.length})</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <input class="inp" id="lanManualIp" dir="ltr" placeholder="IP يدوي (مثال: 192.168.1.10)" style="width:210px;padding:6px 10px;font-size:13px" value="${esc(ui.lanManualIp || '')}">
+          <button class="btn sm ghost" data-act="lanConnectManual" ${ui.lanConnecting ? 'disabled' : ''}>اتصال بـ IP</button>
+          <button class="btn sm ghost" data-act="lanRefresh">تحديث</button>
+        </div>
+      </div>
+      ${table([{ h: 'اسم الجهاز' }, { h: 'عنوان IP', n: 1 }, { h: 'الحالة' }, { h: '' }], peerRows, 'جاري البحث عن أجهزة HawazinTime على نفس الشبكة المحلية...')}
+    </div>
+    ${clients.length ? `<div class="card pad" style="display:grid;gap:12px">
+      <div style="font-weight:700;font-size:15px">الأجهزة المتصلة بلوحتك (${clients.length})</div>
+      ${table([{ h: 'اسم الجهاز' }, { h: 'عنوان IP', n: 1 }, { h: '' }], clientRows)}
+    </div>` : ''}
   </div></div>`;
 };
 
@@ -1457,7 +1415,6 @@ function render() {
     // مقارنة بدون الحقول المتغيرة كل لحظة (lastSeen) — وإلا تصير حلقة رسم لا نهائية تجمّد التطبيق
     const stableSig = o => JSON.stringify(o, (k, v) => (k === 'lastSeen' ? undefined : v));
     if (window.api.shareStatus) window.api.shareStatus().then(st => { if (stableSig(ui.shareSt) !== stableSig(st)) { ui.shareSt = st; render(); } }).catch(() => {});
-    if (window.api.vnetStatus) window.api.vnetStatus().then(st => { if (stableSig(ui.vnetSt) !== stableSig(st)) { ui.vnetSt = st; render(); } }).catch(() => {});
   }
   const topEnd = $('.top-end');
   if (topEnd) {
@@ -2410,89 +2367,34 @@ const A = {
     const r = await window.api.applyDownloadedUpdate(ui.upd.readyFile);
     if (!r || !r.ok) toast((r && r.error) || 'تعذر تثبيت التحديث', 'err');
   },
-  toggleVnetPanel: async el => {
+  toggleLanShare: async el => {
     const on = !!el.checked;
-    if (!ui.vnetSt) ui.vnetSt = { cfg: {} };
-    if (!ui.vnetSt.cfg) ui.vnetSt.cfg = {};
-    ui.vnetSt.cfg.panelOn = on;
-    if (!on) { ui.vnetSt.running = false; ui.vnetSt.cfg.enabled = false; }
-    render();
-    await window.api.vnetSetPanelEnabled(on);
-    ui.vnetSt = await window.api.vnetStatus();
-    ui.shareSt = await window.api.shareStatus();
-    if (!on) {
-      const fresh = await window.api.load();
-      if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) { db = fresh; applyLocalUiPrefsToDb(); indexKeys(); }
-    }
+    db.settings.lanShareEnabled = on;
+    await window.api.save(db);
+    if (window.api.shareStatus) ui.shareSt = await window.api.shareStatus();
+    toast(on ? 'تم تفعيل مشاركة الصلاحية على الشبكة المحلية' : 'تم إيقاف مشاركة الصلاحية على الشبكة المحلية', 'ok');
     render();
   },
-  vnetCreateModal: () => {
-    modal('إنشاء شبكة جديدة', fld('اسم الشبكة', 'name', '', 'placeholder="مثال: HawazinSchool"') + fld('كلمة سر الشبكة', 'secret', '', 'type="password" placeholder="أدخل كلمة سر قوية"'), v => {
-      const name = String(v.name || '').trim(), secret = String(v.secret || '').trim();
-      if (!name || !secret) { toast('أدخل اسم الشبكة وكلمة السر', 'err'); return false; }
-      (async () => {
-        ui.vnetBusy = true; render();
-        toast('جاري إنشاء وحفظ الشبكة...', 'ok');
-        const r = await window.api.vnetStart({ mode: 'host', name, secret, skipVerify: true });
-        ui.vnetBusy = false;
-        ui.vnetSt = await window.api.vnetStatus();
-        ui.shareSt = await window.api.shareStatus();
-        render();
-        if (!r || !r.ok) return toast((r && r.error) || 'تعذر إنشاء الشبكة', 'err');
-        toast(`تم إنشاء وحفظ شبكة «${name}» بنجاح`, 'ok');
-      })();
-    }, 'إنشاء وحفظ');
-  },
-  vnetJoinModal: () => {
-    modal('الانضمام لشبكة', fld('اسم الشبكة', 'name', '', 'placeholder="مثال: HawazinSchool"') + fld('كلمة سر الشبكة', 'secret', '', 'type="password" placeholder="أدخل كلمة سر الشبكة"'), v => {
-      const name = String(v.name || '').trim(), secret = String(v.secret || '').trim();
-      if (!name || !secret) { toast('أدخل اسم الشبكة وكلمة السر', 'err'); return false; }
-      (async () => {
-        ui.vnetBusy = true; render();
-        toast('جاري التحقق والانضمام للشبكة...', 'ok');
-        const r = await window.api.vnetStart({ mode: 'join', name, secret });
-        ui.vnetBusy = false;
-        ui.vnetSt = await window.api.vnetStatus();
-        ui.shareSt = await window.api.shareStatus();
-        render();
-        if (!r || !r.ok) return toast((r && r.error) || 'تعذر الانضمام للشبكة', 'err');
-        toast(`تم الانضمام وحفظ شبكة «${name}» بنجاح`, 'ok');
-      })();
-    }, 'انضمام');
-  },
-  vnetJoinSaved: async el => {
-    const nm = el.dataset.name || '';
-    const nets = (ui.vnetSt && ui.vnetSt.cfg && ui.vnetSt.cfg.savedNetworks) || [];
-    const rec = nets.find(x => String(x.name || '') === nm);
-    if (!rec) return;
-    ui.vnetBusy = true; render();
-    toast(`جاري الاتصال بشبكة «${rec.name}»...`, 'ok');
-    const r = await window.api.vnetStart({ mode: rec.isCreator ? 'host' : 'join', name: rec.name, secret: rec.secret, skipVerify: true });
-    ui.vnetBusy = false;
-    ui.vnetSt = await window.api.vnetStatus();
+  lanRefresh: async () => {
+    if (!window.api.shareStatus) return;
     ui.shareSt = await window.api.shareStatus();
     render();
-    if (!r || !r.ok) return toast((r && r.error) || 'تعذر الاتصال بالشبكة', 'err');
-    toast(`تم الاتصال بشبكة «${rec.name}»`, 'ok');
   },
-  vnetDeleteSaved: el => {
-    const nm = el.dataset.name || '';
-    modal('حذف شبكة محفوظة', `هل تريد حذف شبكة «${esc(nm)}» من قائمتك المحفوظة؟`, async () => {
-      await window.api.vnetDeleteSaved(nm);
-      ui.vnetSt = await window.api.vnetStatus();
-      ui.shareSt = await window.api.shareStatus();
-      render();
-      toast('تم حذف الشبكة', 'ok');
-    }, 'حذف');
+  lanConnectManual: async () => {
+    const inp = $('#lanManualIp');
+    const ip = (inp ? inp.value : ui.lanManualIp || '').trim();
+    if (!ip) return toast('أدخل عنوان IP للجهاز', 'err');
+    ui.lanManualIp = ip;
+    await ACT.lanConnect({ dataset: { ip, port: '47821', host: ip, cid: '' } });
   },
-  vnetDirectConnect: async el => {
-    const url = el.dataset.url || '', host = el.dataset.host || '', cid = el.dataset.cid || '';
-    if (ui.vnetConnecting) return;
-    ui.vnetConnecting = url;
+  lanConnect: async el => {
+    const ip = el.dataset.ip || '', port = Number(el.dataset.port || 47821), host = el.dataset.host || '', cid = el.dataset.cid || '';
+    if (ui.lanConnecting || !ip) return;
+    ui.lanConnecting = ip;
     render();
-    toast(`جاري الاتصال بلوحة ${host || 'الجهاز'}...`, 'ok');
+    toast(`جاري الاتصال بلوحة ${host || ip}...`, 'ok');
     try {
-      const r = await window.api.vnetDirectConnect(url, host, cid);
+      const r = await window.api.shareLanConnect(ip, port, host, cid);
       if (!r || !r.ok) { toast((r && r.error) || 'تعذر الاتصال بالجهاز', 'err'); return; }
       try { ui.shareSt = await window.api.shareStatus(); } catch {}
       const fresh = await window.api.load();
@@ -2505,71 +2407,14 @@ const A = {
         renderOverlays();
       } else if (fresh) {
         db = fresh; applyLocalUiPrefsToDb(); indexKeys();
-        toast(`تم الاتصال بلوحة ${r.hostName || host} بنجاح`, 'ok');
+        toast(`تم الاتصال بلوحة ${r.hostName || host || ip} بنجاح`, 'ok');
       }
     } catch (e) {
       toast('تعذر الاتصال بالجهاز', 'err');
     } finally {
-      ui.vnetConnecting = '';
+      ui.lanConnecting = '';
       render();
     }
-  },
-  vnetMode: el => { ui.vnetDraftMode = el.dataset.id === 'join' ? 'join' : 'host'; render(); },
-  vnetRefresh: async () => {
-    if (!window.api.vnetStatus) return;
-    ui.vnetSt = await window.api.vnetStatus();
-    render();
-  },
-  vnetStart: async () => {
-    const nEl = $('[data-vnet=name]'), sEl = $('[data-vnet=secret]');
-    const name = (nEl ? nEl.value : ui.vnetDraftName || '').trim();
-    const secret = (sEl ? sEl.value : ui.vnetDraftSec || '').trim();
-    const mode = ui.vnetDraftMode || (ui.vnetSt && ui.vnetSt.cfg && ui.vnetSt.cfg.mode) || 'host';
-    if (!name || !secret) return toast('أدخل اسم الشبكة وكلمة السر', 'err');
-    ui.vnetDraftName = name; ui.vnetDraftSec = secret; ui.vnetBusy = true; render();
-    toast(mode === 'host' ? 'جاري إنشاء الشبكة...' : 'جاري التحقق من الشبكة وكلمة السر...', 'ok');
-    const r = await window.api.vnetStart({ mode, name, secret });
-    ui.vnetBusy = false;
-    ui.vnetSt = await window.api.vnetStatus();
-    render();
-    if (!r || !r.ok) return toast((r && r.error) || 'تعذر تشغيل الشبكة الافتراضية', 'err');
-    toast(mode === 'host' ? 'تم إنشاء وتشغيل الشبكة بنجاح' : 'تم الانضمام للشبكة بنجاح', 'ok');
-  },
-  vnetStop: async () => {
-    if (ui.vnetSt) { ui.vnetSt.running = false; if (ui.vnetSt.cfg) ui.vnetSt.cfg.enabled = false; ui.vnetSt.peers = []; }
-    render();
-    await window.api.vnetStop();
-    ui.vnetSt = await window.api.vnetStatus();
-    ui.shareSt = await window.api.shareStatus();
-    render();
-    toast('تم فصل الشبكة الافتراضية', 'ok');
-  },
-  vnetKick: el => {
-    const hostname = el.dataset.host || '', ip = el.dataset.ip || '';
-    modal('طرد جهاز من الشبكة', `سيتم طرد الجهاز «${esc(hostname || ip)}» ومنعه من الوصول للمضيف. هل أنت متأكد؟`, async () => {
-      const r = await window.api.vnetKick({ hostname, ip });
-      if (r && r.ok) toast(`تم طرد ${hostname || ip}`, 'ok');
-      ui.vnetSt = await window.api.vnetStatus();
-      render();
-    }, 'طرد');
-  },
-  vnetUnkick: async el => {
-    await window.api.vnetUnkick({ hostname: el.dataset.host || '', ip: el.dataset.ip || '' });
-    ui.vnetSt = await window.api.vnetStatus();
-    render();
-    toast('تم إلغاء الطرد', 'ok');
-  },
-  vnetConnectHost: async () => {
-    const port = (ui.vnetSt && ui.vnetSt.proxyPort) || (ui.shareSt && ui.shareSt.vnet && ui.shareSt.vnet.proxyPort) || 47825;
-    const hName = (ui.vnetSt && ui.vnetSt.hostName) || (ui.shareSt && ui.shareSt.vnet && ui.shareSt.vnet.hostName) || 'المضيف';
-    ui.connectFlow = { open: true, step: 'pick', hostIp: '127.0.0.1', hostName: hName, err: '' };
-    const r = await window.api.shareRequestConnect('127.0.0.1', port);
-    if (!r || !r.ok) return toast((r && r.error) || 'تعذر الاتصال بالمضيف', 'err');
-    ui.connectFlow.step = r.status === 'password_required' ? 'password' : 'waiting';
-    ui.connectFlow.hostName = r.hostName || hName;
-    ui.shareSt = await window.api.shareStatus();
-    go('share');
-    render();
   },
   openQuickSearch: () => { ui.quickSearch = true; const sb = $('#topSearch'), inp = $('#qsInp'); if (sb) sb.classList.add('open'); if (inp) { inp.focus(); inp.select(); } fillQsList(); },
   closeQuickSearch: () => { ui.quickSearch = false; ui.qsQuery = ''; const sb = $('#topSearch'), inp = $('#qsInp'); if (sb) sb.classList.remove('open'); if (inp) { inp.value = ''; inp.blur(); } },
@@ -2831,8 +2676,7 @@ function onField(e, debounce = false) {
   else render();
 }
 document.addEventListener('input', e => {
-  if (e.target.dataset && e.target.dataset.vnet === 'name') { ui.vnetDraftName = e.target.value; return; }
-  if (e.target.dataset && e.target.dataset.vnet === 'secret') { ui.vnetDraftSec = e.target.value; return; }
+  if (e.target.id === 'lanManualIp') { ui.lanManualIp = e.target.value; return; }
   if (e.target.type === 'text' || (e.target.tagName === 'INPUT' && !e.target.type)) onField(e, true);
 });
 document.addEventListener('change', e => {
@@ -3158,36 +3002,13 @@ document.addEventListener('dragend', () => {
         render();
       }
     } else if (!typingShare && ui.connectFlow.step !== 'pin' && ui.connectFlow.step !== 'password' && (ui.page === 'share' || ui.connectFlow.open) && window.api.shareStatus) {
-      const st = await window.api.shareStatus();
-      if (shareSig(ui.shareSt) !== shareSig(st)) { ui.shareSt = st; render(); }
-    }
-    if (ui.page === 'share' && window.api.vnetStatus) {
       const active = document.activeElement;
-      const typingVnet = active && active.hasAttribute && active.hasAttribute('data-vnet');
-      if (!typingVnet) {
-        const vst = await window.api.vnetStatus();
-        if (JSON.stringify(ui.vnetSt) !== JSON.stringify(vst)) { ui.vnetSt = vst; render(); }
+      if (!active || active.id !== 'lanManualIp') {
+        const st = await window.api.shareStatus();
+        if (shareSig(ui.shareSt) !== shareSig(st)) { ui.shareSt = st; render(); }
       }
     }
   }, 2500);
-  if (window.api.onVnetProgress) window.api.onVnetProgress(d => {
-    if (!ui.vnetSt) ui.vnetSt = { cfg: {} };
-    ui.vnetSt.dlPct = d.pct || 0; ui.vnetSt.downloading = !!d.downloading;
-    if (ui.page === 'share') render();
-  });
-  if (window.api.onVnetUpdate) window.api.onVnetUpdate(st => {
-    if (!st) return;
-    if (JSON.stringify(ui.vnetSt) !== JSON.stringify(st)) {
-      ui.vnetSt = st;
-      if (ui.page === 'share') render();
-    }
-  });
-  if (window.api.onVnetKicked) window.api.onVnetKicked(async () => {
-    toast('تم طردك من الشبكة الافتراضية من قِبل مدير الشبكة', 'err');
-    if (window.api.vnetStatus) ui.vnetSt = await window.api.vnetStatus();
-    if (window.api.shareStatus) ui.shareSt = await window.api.shareStatus();
-    if (ui.page === 'share') render();
-  });
   if (window.api.onUpdateProgress) window.api.onUpdateProgress(d => { ui.upd.pct = d.pct || 0; if (ui.versionLock) renderOverlays(); else if (ui.page === 'updates') render(); });
   if (window.api.onDbReload) window.api.onDbReload(() => reloadDbSafely());
   if (window.api.onNavigate) window.api.onNavigate(page => { if (page && PAGES[page]) go(page); });

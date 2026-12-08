@@ -17,6 +17,10 @@ pub const PROTECTED_SETTINGS: &[&str] = &[
     "appLock",
     "timeFormat",
     "perfMode",
+    "minimizeToTray",
+    "desktopNotif",
+    "autoDownloadUpdates",
+    "lanShareEnabled",
 ];
 
 pub fn data_dir() -> PathBuf {
@@ -283,7 +287,7 @@ pub fn run_daily_auto_backup() {
     }
 }
 
-pub fn list_backups() -> Vec<Value> {
+pub fn list_backups() -> Value {
     let bdir = backups_dir();
     let mut items: Vec<(i64, Value)> = Vec::new();
     if let Ok(rd) = fs::read_dir(&bdir) {
@@ -292,6 +296,7 @@ pub fn list_backups() -> Vec<Value> {
             if !name.ends_with(".json") {
                 continue;
             }
+            let path = e.path();
             if let Ok(meta) = e.metadata() {
                 let mtime = meta
                     .modified()
@@ -299,12 +304,23 @@ pub fn list_backups() -> Vec<Value> {
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|d| d.as_millis() as i64)
                     .unwrap_or(0);
+                let (students, punches) = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                    .map(|v| {
+                        let s = v.get("students").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0);
+                        let p = v.get("punches").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0);
+                        (s, p)
+                    })
+                    .unwrap_or((0, 0));
                 items.push((
                     mtime,
                     json!({
                         "name": name,
                         "size": meta.len(),
                         "mtime": mtime,
+                        "students": students,
+                        "punches": punches,
                         "auto": name.starts_with("HawazinTime-auto-")
                     }),
                 ));
@@ -312,7 +328,12 @@ pub fn list_backups() -> Vec<Value> {
         }
     }
     items.sort_by(|a, b| b.0.cmp(&a.0));
-    items.into_iter().map(|(_, v)| v).collect()
+    let list: Vec<Value> = items.into_iter().map(|(_, v)| v).collect();
+    json!({
+        "ok": true,
+        "dir": bdir.to_string_lossy(),
+        "list": list
+    })
 }
 
 pub fn create_backup_now() -> Value {

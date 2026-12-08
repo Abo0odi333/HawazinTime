@@ -748,11 +748,14 @@ async fn sms_send_batch(app: AppHandle, kind: String) -> Value {
     let Some(mut db) = db::read_db_file() else {
         return json!({"ok": false, "error": "تعذر قراءة قاعدة البيانات"});
     };
-    let res = sms::sms_send_batch(&kind, &db).await;
+    let res = sms::sms_send_batch(&kind, &mut db).await;
     let sent = res.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
-    if sent > 0 {
-        let lbl = if kind == "late" { "تأخير" } else { "غياب" };
-        db::append_activity_log(&mut db, "sys", &format!("SMS يدوي ({lbl}): تم إرسال {sent} رسالة"));
+    let failed = res.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
+    if sent > 0 || failed > 0 {
+        if sent > 0 {
+            let lbl = if kind == "late" { "تأخير" } else { "غياب" };
+            db::append_activity_log(&mut db, "sys", &format!("SMS يدوي ({lbl}): تم إرسال {sent} رسالة"));
+        }
         let _ = db::write_db_file(&db);
         let _ = app.emit("db:reload", ());
     }
@@ -760,11 +763,39 @@ async fn sms_send_batch(app: AppHandle, kind: String) -> Value {
 }
 
 #[tauri::command]
-async fn sms_send_test(api_base: String, token: String, sender: String, phone: String, message: String) -> Value {
+async fn sms_send_custom(app: AppHandle, kind: String, recipients: Vec<Value>) -> Value {
+    let Some(mut db) = db::read_db_file() else {
+        return json!({"ok": false, "error": "تعذر قراءة قاعدة البيانات"});
+    };
+    let res = sms::sms_send_custom(&kind, &recipients, &mut db).await;
+    let sent = res.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
+    let failed = res.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
+    if sent > 0 || failed > 0 {
+        if sent > 0 {
+            let lbl = if kind == "late" { "تأخير" } else { "غياب" };
+            db::append_activity_log(&mut db, "sys", &format!("SMS من التقرير ({lbl}): تم إرسال {sent} رسالة"));
+        }
+        let _ = db::write_db_file(&db);
+        let _ = app.emit("db:reload", ());
+    }
+    res
+}
+
+#[tauri::command]
+async fn sms_send_test(app: AppHandle, api_base: String, token: String, sender: String, phone: String, message: String) -> Value {
     if token.trim().is_empty() || sender.trim().is_empty() {
         return json!({"ok": false, "error": "أدخل مفتاح الربط (Token) واسم المرسل أولاً"});
     }
-    match sms::sms_send_one(&api_base, &token, &sender, &phone, &message).await {
+    let res = sms::sms_send_one(&api_base, &token, &sender, &phone, &message).await;
+    if let Some(mut db) = db::read_db_file() {
+        match &res {
+            Ok(()) => sms::append_sms_log(&mut db, "test", "رسالة تجريبية", &phone, &message, true, ""),
+            Err(e) => sms::append_sms_log(&mut db, "test", "رسالة تجريبية", &phone, &message, false, e),
+        }
+        let _ = db::write_db_file(&db);
+        let _ = app.emit("db:reload", ());
+    }
+    match res {
         Ok(()) => json!({"ok": true}),
         Err(e) => json!({"ok": false, "error": e}),
     }
@@ -948,6 +979,7 @@ fn main() {
             tg_status,
             sms_balance,
             sms_send_batch,
+            sms_send_custom,
             sms_send_test,
             app_version,
             update_check,

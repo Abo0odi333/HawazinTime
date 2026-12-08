@@ -7,7 +7,6 @@ mod logic;
 mod share;
 mod system;
 mod telegram;
-mod vnet;
 
 use base64::Engine;
 use serde_json::{json, Value};
@@ -537,84 +536,34 @@ async fn share_recheck_host(app: AppHandle) -> Value {
 }
 
 #[tauri::command]
-async fn share_request_connect(ip: String, port: u16) -> Value {
-    json!({"ok": false, "error": format!("استخدم الاتصال المباشر عبر الشبكة الافتراضية ({ip}:{port})")})
-}
-
-#[tauri::command]
-async fn share_poll_connect() -> Value {
-    json!({"status": "none"})
-}
-
-#[tauri::command]
-async fn share_verify_pin(_pin: String) -> Value {
-    json!({"ok": false, "error": "استخدم الاتصال المباشر عبر الشبكة الافتراضية"})
-}
-
-#[tauri::command]
-fn vnet_status() -> Value {
-    vnet::get_vnet_status_payload()
-}
-
-#[tauri::command]
-async fn vnet_set_panel_enabled(enabled: bool) -> Value {
+async fn share_lan_connect(app: AppHandle, ip: String, port: Option<u16>, hostname: Option<String>, client_id: Option<String>) -> Value {
+    let target_ip = ip.trim().to_string();
+    if target_ip.is_empty() {
+        return json!({"ok": false, "error": "أدخل عنوان IP للجهاز أولاً"});
+    }
+    let target_port = port.unwrap_or(share::SHARE_HTTP_PORT);
+    let hname = hostname.unwrap_or_default();
+    let tcid = client_id.unwrap_or_default();
+    if !tcid.is_empty() && share::active_share_client_ids().contains(&tcid) {
+        return json!({"ok": false, "error": format!("الجهاز «{}» متصل بلوحتك حالياً — لا يمكن الاتصال بلوحته في نفس الوقت", if hname.is_empty() { &tcid } else { &hname })});
+    }
     let mut c = db::read_connect_cfg();
-    if c.get("vnet").is_none() {
-        c["vnet"] = json!({"enabled": false, "mode": "host", "name": "", "secret": "", "kicked": []});
-    }
-    c["vnet"]["panelOn"] = json!(enabled);
-    if !enabled {
-        vnet::stop_vnet(true).await;
-        c["vnet"]["enabled"] = json!(false);
-        c["enabled"] = json!(false);
-        c["token"] = json!("");
-        c["hostIp"] = json!("");
-        c["hostName"] = json!("");
-        c["hostClientId"] = json!("");
-        share::stop_client_sync_stream();
-    }
-    let _ = db::write_connect_cfg(&c);
-    share::notify_share_update();
-    json!({"ok": true})
-}
-
-#[tauri::command]
-async fn vnet_direct_connect(app: AppHandle, url: String, hostname: String, client_id: String) -> Value {
-    let mut c = db::read_connect_cfg();
-    let vname = c.pointer("/vnet/name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let vsec = c.pointer("/vnet/secret").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let running = vnet::VNET_STATE.lock().map(|s| s.running).unwrap_or(false);
-    if !running || vname.is_empty() || vsec.is_empty() {
-        return json!({"ok": false, "error": "انضم لشبكة أولاً"});
-    }
-    let target = url.trim().trim_end_matches('/').to_string();
-    if !target.starts_with("https://") || !target.ends_with(".trycloudflare.com") {
-        return json!({"ok": false, "error": "رابط الجهاز غير جاهز بعد، انتظر لحظة"});
-    }
-    let my_url = vnet::VNET_STATE.lock().map(|s| s.tunnel_url.clone()).unwrap_or_default();
-    if !my_url.is_empty() && target == my_url {
-        return json!({"ok": false, "error": "لا يمكن الاتصال بنفس الجهاز"});
-    }
-    if !client_id.is_empty() && share::active_share_client_ids().contains(&client_id) {
-        return json!({"ok": false, "error": format!("الجهاز «{}» متصل بلوحتك حالياً — لا يمكن الاتصال بلوحته في نفس الوقت", if hostname.is_empty() { &client_id } else { &hostname })});
-    }
     let cid = c.get("clientId").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let ver = app.package_info().version.to_string();
-    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().unwrap_or_default();
+    let base = share::host_base_url(&target_ip, target_port);
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().unwrap_or_default();
     let res = match client
-        .post(format!("{target}/share/vnet/direct-connect"))
+        .post(format!("{base}/share/lan/connect"))
         .header("x-app-version", &ver)
         .json(&json!({
             "clientId": cid,
-            "clientName": system::host_name(),
-            "ip": vnet::vnet_virtual_ip(&cid),
-            "sec": vnet::vnet_secret_hash(&vname, &vsec)
+            "clientName": system::host_name()
         }))
         .send()
         .await
     {
         Ok(r) => r,
-        Err(e) => return json!({"ok": false, "error": e.to_string()}),
+        Err(_) => return json!({"ok": false, "error": "تعذر الوصول للجهاز، تأكد أنه على نفس الشبكة ومفعّل مشاركة الصلاحية"}),
     };
     let data: Value = res.json().await.unwrap_or_else(|_| json!({}));
     if data.get("ok").and_then(|v| v.as_bool()) != Some(true) {
@@ -626,111 +575,16 @@ async fn vnet_direct_connect(app: AppHandle, url: String, hostname: String, clie
         return json!({"ok": false, "error": format!("إصدار الجهاز الآخر (v{hv}) مختلف عن إصدارك (v{ver}) — حدّث الجهازين لنفس الإصدار")});
     }
     c["enabled"] = json!(true);
-    c["hostIp"] = json!(target);
-    c["hostPort"] = json!(share::SHARE_HTTP_PORT);
-    c["hostName"] = json!(data.get("hostName").and_then(|v| v.as_str()).unwrap_or(&hostname));
-    c["hostClientId"] = json!(data.get("hostClientId").and_then(|v| v.as_str()).unwrap_or(&client_id));
+    c["hostIp"] = json!(target_ip);
+    c["hostPort"] = json!(target_port);
+    c["hostName"] = json!(data.get("hostName").and_then(|v| v.as_str()).unwrap_or(&hname));
+    c["hostClientId"] = json!(data.get("hostClientId").and_then(|v| v.as_str()).unwrap_or(&tcid));
     c["token"] = json!(token);
     let _ = db::write_connect_cfg(&c);
     share::start_client_sync_stream();
     share::notify_share_update();
     let _ = app.emit("db:reload", ());
-    json!({"ok": true})
-}
-
-#[tauri::command]
-async fn vnet_start(opts: Value) -> Value {
-    vnet::start_vnet(opts, false).await
-}
-
-#[tauri::command]
-async fn vnet_delete_saved(app: AppHandle, name: String) -> Value {
-    let mut c = db::read_connect_cfg();
-    let target = name.trim().to_lowercase();
-    if let Some(arr) = c.pointer_mut("/vnet/savedNetworks").and_then(|v| v.as_array_mut()) {
-        arr.retain(|n| n.get("name").and_then(|v| v.as_str()).unwrap_or("").to_lowercase() != target);
-    }
-    if c.pointer("/vnet/name").and_then(|v| v.as_str()).unwrap_or("").to_lowercase() == target {
-        vnet::stop_vnet(true).await;
-        c["vnet"]["enabled"] = json!(false);
-        c["vnet"]["name"] = json!("");
-        c["vnet"]["secret"] = json!("");
-        c["enabled"] = json!(false);
-        c["token"] = json!("");
-        c["hostIp"] = json!("");
-        c["hostName"] = json!("");
-        c["hostClientId"] = json!("");
-        share::stop_client_sync_stream();
-        let _ = app.emit("db:reload", ());
-    }
-    let _ = db::write_connect_cfg(&c);
-    share::notify_share_update();
-    json!({"ok": true})
-}
-
-#[tauri::command]
-async fn vnet_stop(app: AppHandle) -> Value {
-    vnet::stop_vnet(true).await;
-    let mut c = db::read_connect_cfg();
-    if c.get("vnet").is_some() {
-        c["vnet"]["enabled"] = json!(false);
-    }
-    let hip = c.get("hostIp").and_then(|v| v.as_str()).unwrap_or("");
-    if c.get("enabled").and_then(|v| v.as_bool()) == Some(true) && (hip.starts_with("http://") || hip.starts_with("https://")) {
-        c["enabled"] = json!(false);
-        c["token"] = json!("");
-        c["hostIp"] = json!("");
-        c["hostName"] = json!("");
-        c["hostClientId"] = json!("");
-        share::stop_client_sync_stream();
-        let _ = app.emit("db:reload", ());
-    }
-    let _ = db::write_connect_cfg(&c);
-    share::notify_share_update();
-    json!({"ok": true})
-}
-
-#[tauri::command]
-async fn vnet_kick(opts: Value) -> Value {
-    let mut c = db::read_connect_cfg();
-    if c.pointer("/vnet/mode").and_then(|v| v.as_str()) != Some("host") {
-        return json!({"ok": false, "error": "مدير الشبكة فقط يمكنه طرد الأجهزة"});
-    }
-    let hn = opts.get("hostname").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-    let ip = opts.get("ip").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-    if let Some(arr) = c.pointer_mut("/vnet/kicked").and_then(|v| v.as_array_mut()) {
-        arr.push(json!({"hostname": hn, "ip": ip, "at": logic::now_ms()}));
-    } else if let Some(vo) = c.get_mut("vnet").and_then(|v| v.as_object_mut()) {
-        vo.insert("kicked".into(), json!([{"hostname": hn, "ip": ip, "at": logic::now_ms()}]));
-    }
-    let _ = db::write_connect_cfg(&c);
-    if let Some(v) = c.get("vnet") {
-        let _ = vnet::publish_self_presence(v).await;
-    }
-    vnet::poll_vnet_health().await;
-    share::notify_share_update();
-    json!({"ok": true})
-}
-
-#[tauri::command]
-async fn vnet_unkick(opts: Value) -> Value {
-    let mut c = db::read_connect_cfg();
-    let hn = opts.get("hostname").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
-    let nip = vnet::norm_ip(opts.get("ip").and_then(|v| v.as_str()).unwrap_or(""));
-    if let Some(arr) = c.pointer_mut("/vnet/kicked").and_then(|v| v.as_array_mut()) {
-        arr.retain(|k| {
-            let kh = k.get("hostname").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
-            let ki = vnet::norm_ip(k.get("ip").and_then(|v| v.as_str()).unwrap_or(""));
-            !(!hn.is_empty() && kh == hn) && !(!nip.is_empty() && ki == nip)
-        });
-    }
-    let _ = db::write_connect_cfg(&c);
-    if let Some(v) = c.get("vnet") {
-        let _ = vnet::publish_self_presence(v).await;
-    }
-    vnet::poll_vnet_health().await;
-    share::notify_share_update();
-    json!({"ok": true})
+    json!({"ok": true, "hostName": c["hostName"]})
 }
 
 #[tauri::command]
@@ -934,7 +788,6 @@ fn main() {
             system::cleanup_old_update_files(&ver);
             adms::set_app_handle(handle.clone());
             telegram::set_app_handle(handle.clone());
-            vnet::set_app_handle(handle.clone());
             share::set_app_handle(handle.clone(), ver);
 
             // System Tray
@@ -950,7 +803,6 @@ fn main() {
                     "quit" => {
                         IS_QUITTING.store(true, Ordering::SeqCst);
                         adms::flush_adms_db_now();
-                        let _ = vnet::stop_vnet_sync(true);
                         app.exit(0);
                     }
                     _ => {}
@@ -1005,15 +857,8 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 adms::start_adms_server();
                 share::start_share_server();
-                vnet::start_iroh_proxy_server();
                 share::start_client_sync_stream();
                 telegram::start_telegram_bot().await;
-                let init_cfg = db::read_connect_cfg();
-                if init_cfg.pointer("/vnet/enabled").and_then(|v| v.as_bool()) == Some(true) {
-                    if let Some(v) = init_cfg.get("vnet").cloned() {
-                        vnet::start_vnet(v, true).await;
-                    }
-                }
             });
 
             // Periodic background tasks
@@ -1062,17 +907,7 @@ fn main() {
             share_reconnect_saved,
             share_forget_saved,
             share_recheck_host,
-            share_request_connect,
-            share_poll_connect,
-            share_verify_pin,
-            vnet_status,
-            vnet_set_panel_enabled,
-            vnet_direct_connect,
-            vnet_start,
-            vnet_delete_saved,
-            vnet_stop,
-            vnet_kick,
-            vnet_unkick,
+            share_lan_connect,
             file_save,
             file_xlsx,
             file_open,

@@ -172,7 +172,10 @@ pub fn get_share_status_payload() -> Value {
         "auth": {"passwordOnly": pass_only, "password": pass},
         "peers": peers,
         "requests": reqs,
-        "clients": clients.iter().map(|cl| json!({
+        "clients": clients.iter().filter(|cl| {
+            let cid = cl.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
+            active_ids.contains(cid)
+        }).map(|cl| json!({
             "clientId": cl.get("clientId").and_then(|v| v.as_str()).unwrap_or(""),
             "clientName": cl.get("clientName").and_then(|v| v.as_str()).unwrap_or(""),
             "ip": cl.get("ip").and_then(|v| v.as_str()).unwrap_or(""),

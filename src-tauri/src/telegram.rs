@@ -386,6 +386,19 @@ async fn handle_tg_update(token: &str, upd: &Value) {
             };
             let _ = tg_call(token, "answerCallbackQuery", json!({"callback_query_id": cqid, "text": "جاري التحديث..."})).await;
             let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": format!("⏳ جاري تحميل وتثبيت التحديث v{ver}...\nسيعيد التطبيق التشغيل تلقائياً بعد الانتهاء.")})).await;
+            if let Some(o) = db.as_object_mut() {
+                let s = o.entry("settings".to_string()).or_insert_with(|| json!({}));
+                if let Some(so) = s.as_object_mut() {
+                    let tgo = so.entry("telegram".to_string()).or_insert_with(|| json!({}));
+                    if let Some(tmap) = tgo.as_object_mut() {
+                        tmap.insert("pendingUpdateNotify".to_string(), json!({
+                            "chatId": cid,
+                            "targetVersion": ver,
+                            "ts": now_ms()
+                        }));
+                    }
+                }
+            }
             append_activity_log(&mut db, "tg", &format!("تيليجرام: بدأ {who} تحديث التطبيق إلى v{ver}"));
             let _ = write_db_file(&db);
             emit_db_reload();
@@ -395,6 +408,12 @@ async fn handle_tg_update(token: &str, upd: &Value) {
                 tokio::spawn(async move {
                     let r = crate::system::install_update(&app, &url).await;
                     if r.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                        if let Some(mut d2) = read_db_file() {
+                            if let Some(tmap) = d2.pointer_mut("/settings/telegram").and_then(|v| v.as_object_mut()) {
+                                tmap.remove("pendingUpdateNotify");
+                            }
+                            let _ = write_db_file(&d2);
+                        }
                         let err = r.get("error").and_then(|v| v.as_str()).unwrap_or("تعذر تثبيت التحديث");
                         let _ = tg_call(&tok, "sendMessage", json!({"chat_id": cid_c, "text": format!("❌ فشل التحديث: {err}")})).await;
                     }
@@ -693,6 +712,32 @@ pub async fn start_telegram_bot() {
         st.gen += 1;
         st.gen
     };
+
+    if let Some(pend) = db.pointer("/settings/telegram/pendingUpdateNotify").cloned() {
+        let p_cid = value_to_str(pend.get("chatId").unwrap_or(&Value::Null));
+        let p_ver = pend.get("targetVersion").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let p_ts = pend.get("ts").and_then(|v| v.as_i64()).unwrap_or(0);
+        let cur_ver = TG_STATE
+            .lock()
+            .ok()
+            .and_then(|st| st.app.as_ref().map(|a| a.package_info().version.to_string()))
+            .unwrap_or_default();
+        if let Some(mut d2) = read_db_file() {
+            if let Some(tmap) = d2.pointer_mut("/settings/telegram").and_then(|v| v.as_object_mut()) {
+                tmap.remove("pendingUpdateNotify");
+            }
+            let _ = write_db_file(&d2);
+        }
+        if !p_cid.is_empty() && (now_ms() - p_ts) < 30 * 60 * 1000 && (!cur_ver.is_empty() && (p_ver.is_empty() || cur_ver == p_ver)) {
+            let tok_c = token.clone();
+            tokio::spawn(async move {
+                let _ = tg_call(&tok_c, "sendMessage", json!({
+                    "chat_id": p_cid,
+                    "text": format!("✅ تم التحديث بنجاح إلى الإصدار v{cur_ver}!")
+                })).await;
+            });
+        }
+    }
 
     tokio::spawn(async move {
         let client = reqwest::Client::builder()

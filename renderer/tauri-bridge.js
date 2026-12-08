@@ -65,6 +65,7 @@
     tgStatus: () => inv('tg_status'),
     smsBalance: (apiBase, token) => inv('sms_balance', { apiBase: apiBase || '', token: token || '' }),
     smsSendBatch: kind => inv('sms_send_batch', { kind: kind || 'late' }),
+    smsSendCustom: (kind, recipients) => inv('sms_send_custom', { kind: kind || 'late', recipients: recipients || [] }),
     smsSendTest: (apiBase, token, sender, phone, message) => inv('sms_send_test', { apiBase: apiBase || '', token: token || '', sender: sender || '', phone: phone || '', message: message || '' }),
     onDbReload: cb => onEvt('db:reload', () => cb()),
     onReplaySplash: cb => onEvt('app:replaySplash', () => cb()),

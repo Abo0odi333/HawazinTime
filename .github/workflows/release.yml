@@ -93,7 +93,7 @@ jobs:
   build-macos:
     needs: check
     if: needs.check.outputs.exists == 'false'
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - name: Checkout code
         uses: actions/checkout@v5

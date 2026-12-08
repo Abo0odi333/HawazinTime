@@ -15,6 +15,7 @@ pub struct TgState {
     pub bot_username: String,
     pub error: String,
     pub awaiting_pass: HashSet<String>,
+    pub pending_update: Option<(String, String)>,
     pub gen: u64,
     pub app: Option<AppHandle>,
 }
@@ -27,6 +28,7 @@ pub static TG_STATE: Lazy<Mutex<TgState>> = Lazy::new(|| {
         bot_username: String::new(),
         error: String::new(),
         awaiting_pass: HashSet::new(),
+        pending_update: None,
         gen: 0,
         app: None,
     })
@@ -194,7 +196,7 @@ fn menu_keyboard() -> Value {
     })
 }
 
-const TG_HELP_TEXT: &str = "الأوامر المتاحة:\n• «الحضور» — ملفات تقارير اليوم\n• «ملخص» — ملخص سريع بالأرقام\n• «تقرير شهري» — ملف Excel الشهري\n• «طالب الاسم» — البحث عن حالة طالب";
+const TG_HELP_TEXT: &str = "الأوامر المتاحة:\n• «الحضور» — ملفات تقارير اليوم\n• «ملخص» — ملخص سريع بالأرقام\n• «تقرير شهري» — ملف Excel الشهري\n• «طالب الاسم» — البحث عن حالة طالب\n• «التحديثات» — فحص وتحديث التطبيق";
 
 fn emit_db_reload() {
     if let Ok(st) = TG_STATE.lock() {
@@ -226,6 +228,40 @@ async fn handle_tg_update(token: &str, upd: &Value) {
             return;
         }
         let who = cq.pointer("/from/first_name").and_then(|v| v.as_str()).unwrap_or(&cid).to_string();
+        if data == "upd:cancel" {
+            if let Ok(mut st) = TG_STATE.lock() {
+                st.pending_update = None;
+            }
+            let _ = tg_call(token, "answerCallbackQuery", json!({"callback_query_id": cqid, "text": "تم الإلغاء"})).await;
+            let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": "❌ تم إلغاء التحديث."})).await;
+            return;
+        } else if data == "upd:install" {
+            let (app_opt, pend) = TG_STATE
+                .lock()
+                .map(|mut st| (st.app.clone(), st.pending_update.take()))
+                .unwrap_or((None, None));
+            let Some((ver, url)) = pend else {
+                let _ = tg_call(token, "answerCallbackQuery", json!({"callback_query_id": cqid, "text": "لا يوجد تحديث معلق، أرسل «التحديثات» مرة أخرى."})).await;
+                return;
+            };
+            let _ = tg_call(token, "answerCallbackQuery", json!({"callback_query_id": cqid, "text": "جاري التحديث..."})).await;
+            let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": format!("⏳ جاري تحميل وتثبيت التحديث v{ver}...\nسيعيد التطبيق التشغيل تلقائياً بعد الانتهاء.")})).await;
+            append_activity_log(&mut db, "tg", &format!("تيليجرام: بدأ {who} تحديث التطبيق إلى v{ver}"));
+            let _ = write_db_file(&db);
+            emit_db_reload();
+            if let Some(app) = app_opt {
+                let tok = token.to_string();
+                let cid_c = cid.clone();
+                tokio::spawn(async move {
+                    let r = crate::system::install_update(&app, &url).await;
+                    if r.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                        let err = r.get("error").and_then(|v| v.as_str()).unwrap_or("تعذر تثبيت التحديث");
+                        let _ = tg_call(&tok, "sendMessage", json!({"chat_id": cid_c, "text": format!("❌ فشل التحديث: {err}")})).await;
+                    }
+                });
+            }
+            return;
+        }
         if data == "rep:summary" {
             let _ = tg_call(token, "answerCallbackQuery", json!({"callback_query_id": cqid})).await;
             let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": build_today_summary_text(&db)})).await;
@@ -339,6 +375,39 @@ async fn handle_tg_update(token: &str, upd: &Value) {
                 build_student_search_text(&db, q)
             };
             let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": reply})).await;
+        } else if text.contains("تحديث") {
+            let cur_ver = TG_STATE
+                .lock()
+                .ok()
+                .and_then(|st| st.app.as_ref().map(|a| a.package_info().version.to_string()))
+                .unwrap_or_else(|| "2.0.0".to_string());
+            let chk = crate::system::check_update(&cur_ver).await;
+            if chk.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                let err = chk.get("error").and_then(|v| v.as_str()).unwrap_or("تعذر فحص التحديثات");
+                let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": format!("❌ {err}")})).await;
+            } else if chk.get("hasUpdate").and_then(|v| v.as_bool()) == Some(true) {
+                let latest = chk.get("latest").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let dl_url = chk.get("downloadUrl").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if dl_url.is_empty() {
+                    let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": format!("🆕 يتوفر تحديث v{latest} لكن ملف التحديث غير جاهز بعد.")})).await;
+                } else {
+                    if let Ok(mut st) = TG_STATE.lock() {
+                        st.pending_update = Some((latest.clone(), dl_url));
+                    }
+                    let _ = tg_call(token, "sendMessage", json!({
+                        "chat_id": cid,
+                        "text": format!("🆕 يتوفر تحديث جديد: v{latest}\nالإصدار الحالي: v{cur_ver}\n\nهل تريد تحديث التطبيق الآن؟"),
+                        "reply_markup": {
+                            "inline_keyboard": [[
+                                {"text": "🔄 تحديث الآن", "callback_data": "upd:install"},
+                                {"text": "❌ إلغاء", "callback_data": "upd:cancel"}
+                            ]]
+                        }
+                    })).await;
+                }
+            } else {
+                let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": format!("✅ لا يوجد تحديثات — التطبيق على أحدث إصدار (v{cur_ver}).")})).await;
+            }
         } else if text.contains("الحضور") || text == "حضور" {
             let _ = tg_call(token, "sendMessage", json!({
                 "chat_id": cid,

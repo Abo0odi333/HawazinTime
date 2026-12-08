@@ -41,7 +41,7 @@ function applySortList(list, sortKey, getDeptFn) {
   }
   return arr;
 }
-function pickExportSortModal(title, withStatus, onConfirm) {
+function pickExportOptionsModal(title, colsDef, withStatus, onConfirm, extraHtml = '') {
   const cur = ui.exportSort || 'dept_az';
   const opts = [
     ['dept_az', 'حسب القسم ثم أبجدي (أ ← ي)'],
@@ -54,10 +54,54 @@ function pickExportSortModal(title, withStatus, onConfirm) {
       ['late', 'حسب مدة التأخير (الأكثر تأخيراً أولاً)']
     ] : [])
   ].map(([k, lbl]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${lbl}</option>`).join('');
-  modal(title, `<div class="fld"><label>طريقة ترتيب الطلاب في ملف Excel</label><select name="sort">${opts}</select></div>`, v => {
+  const stateCols = colsDef.map((c, i) => ({ idx: i, label: c.h, on: true }));
+  const renderColList = () => stateCols.map((c, pos) =>
+    `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card)">
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:0;flex:1">
+        <input type="checkbox" data-xcol-chk="${pos}" ${c.on ? 'checked' : ''}>
+        <span>${esc(c.label)}</span>
+      </label>
+      <div style="display:flex;gap:4px">
+        <button type="button" class="btn sm ghost" data-xcol-up="${pos}" ${pos === 0 ? 'disabled' : ''} title="تحريك لأعلى">↑</button>
+        <button type="button" class="btn sm ghost" data-xcol-dn="${pos}" ${pos === stateCols.length - 1 ? 'disabled' : ''} title="تحريك لأسفل">↓</button>
+      </div>
+    </div>`
+  ).join('');
+  modal(title, `${extraHtml}<div class="fld"><label>طريقة ترتيب الصفوف</label><select name="sort">${opts}</select></div>
+    <div class="fld"><label>الأعمدة وترتيبها في ملف Excel</label><div id="xColList" style="display:grid;gap:6px;max-height:220px;overflow:auto">${renderColList()}</div></div>`, v => {
+    const picked = stateCols.filter(c => c.on).map(c => c.idx);
+    if (!picked.length) { toast('اختر عموداً واحداً على الأقل', 'err'); return false; }
     ui.exportSort = v.sort || 'dept_az';
-    onConfirm(ui.exportSort);
+    onConfirm(ui.exportSort, picked, v);
   }, 'تصدير Excel');
+  const box = $('#xColList');
+  if (box) {
+    box.addEventListener('change', e => {
+      const i = e.target.getAttribute('data-xcol-chk');
+      if (i !== null) stateCols[Number(i)].on = !!e.target.checked;
+    });
+    box.addEventListener('click', e => {
+      const up = e.target.closest('[data-xcol-up]');
+      const dn = e.target.closest('[data-xcol-dn]');
+      if (up) {
+        const i = Number(up.getAttribute('data-xcol-up'));
+        if (i > 0) { [stateCols[i - 1], stateCols[i]] = [stateCols[i], stateCols[i - 1]]; box.innerHTML = renderColList(); }
+      } else if (dn) {
+        const i = Number(dn.getAttribute('data-xcol-dn'));
+        if (i < stateCols.length - 1) { [stateCols[i + 1], stateCols[i]] = [stateCols[i], stateCols[i + 1]]; box.innerHTML = renderColList(); }
+      }
+    });
+  }
+}
+function sliceSheetByCols(sheet, picked) {
+  const out = {
+    name: sheet.name,
+    headers: picked.map(i => sheet.headers[i]),
+    widths: sheet.widths ? picked.map(i => sheet.widths[i] || 18) : undefined,
+    rows: (sheet.rows || []).map(r => picked.map(i => r[i]))
+  };
+  if (Array.isArray(sheet.colors)) out.colors = picked.map(i => sheet.colors[i] ?? null);
+  return out;
 }
 function parseActivationCode(raw) {
   const m = String(raw || '').trim().match(/^HA(\d+)$/i);
@@ -296,6 +340,14 @@ const SA_SHIFT_PRESETS = {
   winter: { label: 'الدوام الشتوي', name: 'الدوام الشتوي', prep: '06:45', lateFrom: '07:30', lateTo: '09:00', start: '07:30', end: '13:45' },
   ramadan: { label: 'دوام رمضان', name: 'دوام رمضان', prep: '08:30', lateFrom: '09:00', lateTo: '10:30', start: '09:00', end: '13:00' }
 };
+function getShiftPresets() {
+  const custom = (db && db.settings && db.settings.shiftPresets) || {};
+  const out = {};
+  for (const [k, def] of Object.entries(SA_SHIFT_PRESETS)) {
+    out[k] = Object.assign({}, def, custom[k] || {});
+  }
+  return out;
+}
 
 // ---------- البيانات ----------
 function seed() {
@@ -919,8 +971,9 @@ PAGES.shifts = () => {
   const ab = db.settings.absenceEnabled !== false;
   const s = db.settings;
   const defSh = db.shifts.find(x => x.id === s.defaultShift) || db.shifts[0];
-  const presetBtns = Object.entries(SA_SHIFT_PRESETS).map(([k, p]) => {
-    const active = defSh && defSh.prep === p.prep && defSh.lateFrom === p.lateFrom && defSh.lateTo === p.lateTo;
+  const presets = getShiftPresets();
+  const presetBtns = Object.entries(presets).map(([k, p]) => {
+    const active = s.activeShiftPreset ? (s.activeShiftPreset === k) : (defSh && defSh.prep === p.prep && defSh.lateFrom === p.lateFrom && defSh.lateTo === p.lateTo);
     return `<button class="btn ${active ? '' : 'ghost'}" data-act="applyShiftPreset" data-id="${k}"><span>${p.label}</span> <small dir="ltr" style="opacity:.85;margin-inline-start:6px">${fmtHmStr(p.prep)} – ${fmtHmStr(p.lateFrom)}</small></button>`;
   }).join('');
   return head('وقت التحضير والتأخير', 'حدد وقت بدء التحضير، ووقت بداية التأخير، وانتهائه، وأيام الإجازة', `<button class="btn" data-act="addShift">+ إضافة وقت تحضير</button>`) +
@@ -1296,7 +1349,7 @@ PAGES.share = () => {
   });
 
   const clientRows = clients.map(cl =>
-    `<tr><td><b>${esc(cl.clientName || 'جهاز')}</b></td><td class="num" dir="ltr">${esc(cl.ip || '-')}</td><td><button class="btn sm danger" data-act="revokeClient" data-id="${esc(cl.clientId || '')}">فصل</button></td></tr>`
+    `<tr><td><b>${esc(cl.clientName || 'جهاز')}</b></td><td class="num" dir="ltr">${esc(cl.ip || '-')}</td><td><button class="btn sm danger" data-act="revokeClient" data-cid="${esc(cl.clientId || '')}" data-id="${esc(cl.clientId || '')}">فصل</button></td></tr>`
   );
 
   const activeConnBanner = (cm.enabled && cm.token) ? `<div class="card pad" style="border-inline-start:4px solid var(--ok);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
@@ -1993,7 +2046,7 @@ const A = {
     render();
   },
   revokeShareClient: el => modal('إلغاء الصلاحية', 'هل تريد سحب الصلاحية وفصل هذا الجهاز فوراً؟', async () => {
-    await window.api.shareRevokeClient(el.dataset.cid);
+    await window.api.shareRevokeClient(el.dataset.cid || el.dataset.id || '');
     ui.shareSt = await window.api.shareStatus();
     toast('تم إلغاء صلاحية الجهاز وفصله', 'ok');
     render();
@@ -2106,24 +2159,25 @@ const A = {
     const list = db.students.filter(s => ui.sel.has(String(s.id)));
     if (!list.length) return toast('حدد طالباً واحداً على الأقل', 'err');
     const t = todayStr();
-    modal(`تصدير ${list.length} طالب محدد إلى Excel`, `<p class="note" style="margin:0 0 12px">سيتم تصدير ملف Excel يحتوي على الاسم والقسم وحالة الحضور/التأخير/الغياب للطلاب المحددين في التاريخ المختار.</p>${fld('تاريخ التقرير', 'day', t, 'type="date"')}`, v => {
+    const colsDef = [{ h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'القسم' }, { h: 'وقت الدخول' }, { h: 'مدة التأخير' }, { h: 'الحالة' }];
+    pickExportOptionsModal(`تصدير ${list.length} طالب محدد إلى Excel`, colsDef, true, (sk, picked, v) => {
       const day = v.day || t;
       const off = L.isOffDay(day, db.settings);
       const rep = L.buildReport(db, day, day, { includeOffDayPunches: true });
       const byId = new Map(rep.map(r => [String(r.id), r]));
       const deptMap = new Map(db.departments.map(d => [d.id, d.name]));
-      const rows = list.slice().sort((a, b) => a.name.localeCompare(b.name, 'ar')).map(s => {
+      const enriched = list.map(s => {
         const r = byId.get(String(s.id));
-        const stTxt = r ? (STATUS[r.status] || r.status) : (off ? 'إجازة' : 'لم يبدأ الدوام');
-        return [s.id, s.name, deptMap.get(s.dept) || '-', r && r.first ? fmtTime(r.first) : '-', r && r.lateMin ? L.fmtMin(r.lateMin) : '-', stTxt];
+        return { id: s.id, name: s.name, dept: deptMap.get(s.dept) || '-', status: r ? r.status : 'pending', lateMin: r ? r.lateMin : 0, first: r ? r.first : null, stTxt: r ? (STATUS[r.status] || r.status) : (off ? 'إجازة' : 'لم يبدأ الدوام') };
       });
-      xlsx(`طلاب-محددون-${day}.xlsx`, [{
+      const rows = applySortList(enriched, sk, x => x.dept).map(x => [x.id, x.name, x.dept, x.first ? fmtTime(x.first) : '-', x.lateMin ? L.fmtMin(x.lateMin) : '-', x.stTxt]);
+      xlsx(`طلاب-محددون-${day}.xlsx`, [sliceSheetByCols({
         name: day,
         headers: ['رقم الطالب', 'الاسم', 'القسم', 'وقت الدخول', 'مدة التأخير', 'الحالة'],
         widths: [18, 32, 18, 15, 16, 16],
         rows
-      }]);
-    }, 'تصدير Excel');
+      }, picked)]);
+    }, fld('تاريخ التقرير', 'day', t, 'type="date"'));
   },
   bulkDept: () => modal('تغيير قسم ' + ui.sel.size + ' طالب', `<div class="fld"><label>القسم الجديد</label><select name="dept">${deptOptions('')}</select></div>`, v => { db.students.forEach(s => { if (ui.sel.has(String(s.id))) s.dept = v.dept; }); save(); ui.sel.clear(); render(); toast('تم تغيير القسم', 'ok'); }),
   bulkShift: () => modal('تغيير وقت تحضير ' + ui.sel.size + ' طالب', `<div class="fld"><label>وقت التحضير الجديد</label><select name="shift"><option value="">الافتراضي</option>${db.shifts.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></div>`, v => { db.students.forEach(s => { if (ui.sel.has(String(s.id))) s.shift = v.shift; }); save(); ui.sel.clear(); render(); toast('تم تغيير وقت التحضير', 'ok'); }),
@@ -2271,10 +2325,13 @@ const A = {
   delShift: el => { const id = el.dataset.id; db.shifts = db.shifts.filter(s => s.id !== id); if (db.settings.defaultShift === id) db.settings.defaultShift = db.shifts[0].id; db.students.forEach(s => { if (s.shift === id) s.shift = ''; }); save(); render(); },
   defShift: el => { db.settings.defaultShift = el.dataset.id; save(); render(); },
   applyShiftPreset: el => {
-    const p = SA_SHIFT_PRESETS[el.dataset.id]; if (!p) return;
+    const presets = getShiftPresets();
+    const key = el.dataset.id;
+    const p = presets[key]; if (!p) return;
     const sh = db.shifts.find(x => x.id === db.settings.defaultShift) || db.shifts[0];
     if (!sh) return;
-    Object.assign(sh, { name: p.name, prep: p.prep, lateFrom: p.lateFrom, lateTo: p.lateTo, start: p.start, end: p.end });
+    db.settings.activeShiftPreset = key;
+    Object.assign(sh, { name: p.name, prep: p.prep, lateFrom: p.lateFrom, lateTo: p.lateTo, start: p.start || p.lateFrom, end: p.end });
     addLog('sys', `تطبيق قالب ${p.label} (${p.prep} - ${p.lateFrom})`);
     save(); render(); toast(`تم تطبيق ${p.label}`, 'ok');
   },
@@ -2306,44 +2363,59 @@ const A = {
     if (!silent) toast('تم حفظ الإعدادات', 'ok');
     render();
   },
-  expPunches: () => { const names = new Map(db.students.map(s => [String(s.id), s.name])); const dv = new Map(db.devices.map(d => [d.id, d.name])); xlsx('البصمات.xlsx', [{ name: 'البصمات', headers: ['رقم الطالب', 'الاسم', 'التاريخ', 'الوقت', 'الجهاز'], widths: [18, 34, 14, 12, 12], rows: db.punches.slice().sort((a, b) => b[1] - a[1]).map(p => [p[0], names.get(p[0]) || '', L.dayKey(p[1]), L.hm(p[1]), dv.get(p[2]) || '']) }]); },
-  expStudents: () => pickExportSortModal('تصدير قائمة الطلاب إلى Excel', false, sk => {
-    const sorted = applySortList(db.students, sk, s => deptName(s.dept));
-    xlsx('الطلاب.xlsx', [{ name: 'الطلاب', headers: ['الهوية', 'الاسم', 'رقم الجوال', 'القسم', 'وقت التحضير'], widths: [18, 34, 18, 16, 20], rows: sorted.map(s => [s.id, s.name, s.phone || 'لا يوجد', deptName(s.dept), shiftOf(s).name]) }]);
-  }),
+  expPunches: () => {
+    const colsDef = [{ h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'التاريخ' }, { h: 'الوقت' }, { h: 'الجهاز' }];
+    pickExportOptionsModal('تصدير سجل البصمات إلى Excel', colsDef, false, (sk, picked) => {
+      const names = new Map(db.students.map(s => [String(s.id), s.name]));
+      const dv = new Map(db.devices.map(d => [d.id, d.name]));
+      const base = db.punches.slice().sort((a, b) => b[1] - a[1]).map(p => ({ id: p[0], name: names.get(p[0]) || '', dept: '', row: [p[0], names.get(p[0]) || '', L.dayKey(p[1]), L.hm(p[1]), dv.get(p[2]) || ''] }));
+      const rows = (sk === 'az' || sk === 'za' || sk === 'id' ? applySortList(base, sk) : base).map(x => x.row);
+      xlsx('البصمات.xlsx', [sliceSheetByCols({ name: 'البصمات', headers: ['رقم الطالب', 'الاسم', 'التاريخ', 'الوقت', 'الجهاز'], widths: [18, 34, 14, 12, 12], rows }, picked)]);
+    });
+  },
+  expStudents: () => {
+    const colsDef = [{ h: 'الهوية' }, { h: 'الاسم' }, { h: 'رقم الجوال' }, { h: 'القسم' }, { h: 'وقت التحضير' }];
+    pickExportOptionsModal('تصدير قائمة الطلاب إلى Excel', colsDef, false, (sk, picked) => {
+      const sorted = applySortList(db.students, sk, s => deptName(s.dept));
+      xlsx('الطلاب.xlsx', [sliceSheetByCols({ name: 'الطلاب', headers: ['الهوية', 'الاسم', 'رقم الجوال', 'القسم', 'وقت التحضير'], widths: [18, 34, 18, 16, 20], rows: sorted.map(s => [s.id, s.name, s.phone || 'لا يوجد', deptName(s.dept), shiftOf(s).name]) }, picked)]);
+    });
+  },
   expSms: () => {
     const r = ui.rep;
     if (!r || (r.kind !== 'absent' && r.kind !== 'late')) return;
     if (!r.rows || !r.rows.length) return toast('لا توجد بيانات للتصدير', 'err');
     const isLate = r.kind === 'late';
-    pickExportSortModal(isLate ? 'إصدار SMS للتأخير' : 'إصدار SMS للغياب', isLate, sk => {
+    const headers = isLate ? ['رقم الجوال', 'الاسم', 'مدة التأخير'] : ['رقم الجوال', 'الاسم', 'اليوم'];
+    const colsDef = headers.map(h => ({ h }));
+    pickExportOptionsModal(isLate ? 'إصدار SMS للتأخير' : 'إصدار SMS للغياب', colsDef, isLate, (sk, picked) => {
       const phoneById = new Map(db.students.map(s => [String(s.id), s.phone || '']));
       const sorted = applySortList(r.rows, sk, x => x.dept || '');
-      const headers = isLate ? ['رقم الجوال', 'الاسم', 'مدة التأخير'] : ['رقم الجوال', 'الاسم', 'اليوم'];
       const rows = sorted.map(x => [
         phoneById.get(String(x.id)) || 'لا يوجد',
         x.name,
         isLate ? (x.lateMin ? L.fmtMin(x.lateMin) : '-') : DAYS[L.parseDay(x.date).getDay()]
       ]);
       const fileBase = (isLate ? 'SMS-التأخير-' : 'SMS-الغياب-') + (ui.f.rfrom || todayStr()) + '.xlsx';
-      xlsx(fileBase, [{ name: isLate ? 'SMS التأخير' : 'SMS الغياب', headers, widths: [20, 34, 20], rows }]);
+      xlsx(fileBase, [sliceSheetByCols({ name: isLate ? 'SMS التأخير' : 'SMS الغياب', headers, widths: [20, 34, 20], rows }, picked)]);
     });
   },
   expReport: () => {
     const r = ui.rep; if (!r) return; const ab = db.settings.absenceEnabled !== false;
     if (r.kind === 'monthly') {
-      return pickExportSortModal('تصدير التقرير الشهري إلى Excel', false, sk => {
+      const headers = ['الهوية', 'الاسم', 'القسم', 'أيام الحضور', 'أيام التأخير', 'مجموع التأخير', ...(ab ? ['أيام الغياب'] : [])];
+      return pickExportOptionsModal('تصدير التقرير الشهري إلى Excel', headers.map(h => ({ h })), false, (sk, picked) => {
         const sorted = applySortList(r.rows, sk, x => x.dept || '');
-        xlsx('التقرير-الشهري.xlsx', [{ name: 'الشهري', headers: ['الهوية', 'الاسم', 'القسم', 'أيام الحضور', 'أيام التأخير', 'مجموع التأخير', ...(ab ? ['أيام الغياب'] : [])], widths: [18, 34, 16, 14, 14, 16, 14], rows: sorted.map(x => [x.id, x.name, x.dept || '-', x.present, x.late, x.lateMin ? L.fmtMin(x.lateMin) : '', ...(ab ? [x.absent] : [])]) }]);
+        xlsx('التقرير-الشهري.xlsx', [sliceSheetByCols({ name: 'الشهري', headers, widths: [18, 34, 16, 14, 14, 16, 14], rows: sorted.map(x => [x.id, x.name, x.dept || '-', x.present, x.late, x.lateMin ? L.fmtMin(x.lateMin) : '', ...(ab ? [x.absent] : [])]) }, picked)]);
       });
     }
-    pickExportSortModal('تصدير تقرير الحضور إلى Excel', true, sk => {
+    const headers = ['الهوية', 'الاسم', 'القسم', 'حضور في الوقت', 'حضور متأخر', ...(ab ? ['غياب'] : [])];
+    pickExportOptionsModal('تصدير تقرير الحضور إلى Excel', headers.map(h => ({ h })), true, (sk, picked) => {
       const byDay = new Map();
       for (const x of r.rows) { if (x.status === 'pending') continue; if (!byDay.has(x.date)) byDay.set(x.date, []); byDay.get(x.date).push(x); }
-      const sheets = [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([d, list]) => ({
-        name: d, headers: ['الهوية', 'الاسم', 'القسم', 'حضور في الوقت', 'حضور متأخر', ...(ab ? ['غياب'] : [])], widths: [18, 34, 16, 16, 20, 12], colors: [null, null, null, 'FFE4F5D0', 'FFFDF0CF', 'FFFDE4E4'],
+      const sheets = [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([d, list]) => sliceSheetByCols({
+        name: d, headers, widths: [18, 34, 16, 16, 20, 12], colors: [null, null, null, 'FFE4F5D0', 'FFFDF0CF', 'FFFDE4E4'],
         rows: applySortList(list, sk, x => x.dept || '').map(x => [x.id, x.name, x.dept || '-', x.status === 'present' ? '✓' : '', x.status === 'late' ? L.fmtMin(x.lateMin) : '', ...(ab ? [x.status === 'absent' ? '✓' : ''] : [])])
-      }));
+      }, picked));
       if (!sheets.length) return toast('لا توجد بيانات للتصدير', 'err');
       xlsx('الحضور-' + (ui.f.rfrom || todayStr()) + '.xlsx', sheets);
     });
@@ -2590,7 +2662,15 @@ function shiftForm(s) {
     if (!v.name.trim() || !v.prep || !v.lateFrom || !v.lateTo) { toast('أكمل كل الحقول', 'err'); return false; }
     if (!(v.prep < v.lateFrom && v.lateFrom < v.lateTo)) { toast('الترتيب الصحيح: بدء التحضير ثم بداية التأخير ثم انتهاء التأخير', 'err'); return false; }
     const o = s || { id: uid() }; Object.assign(o, { name: v.name.trim(), prep: v.prep, lateFrom: v.lateFrom, lateTo: v.lateTo, start: v.lateFrom, end: (s && s.end) || '13:00', grace: 0, earlyLeave: 0 });
-    if (!s) db.shifts.push(o); save(); render();
+    if (!s) db.shifts.push(o);
+    if (o.id === db.settings.defaultShift && db.settings.activeShiftPreset && SA_SHIFT_PRESETS[db.settings.activeShiftPreset]) {
+      const pk = db.settings.activeShiftPreset;
+      if (!db.settings.shiftPresets) db.settings.shiftPresets = {};
+      db.settings.shiftPresets[pk] = Object.assign({}, SA_SHIFT_PRESETS[pk], db.settings.shiftPresets[pk] || {}, {
+        name: o.name, prep: o.prep, lateFrom: o.lateFrom, lateTo: o.lateTo, start: o.start, end: o.end
+      });
+    }
+    save(); render();
   });
 }
 

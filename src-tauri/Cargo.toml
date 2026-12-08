@@ -1,6 +1,6 @@
 [package]
 name = "hawazintime"
-version = "2.0.7"
+version = "2.0.8"
 description = "HawazinTime — نظام الحضور والانصراف"
 authors = ["Abo0odi333"]
 edition = "2021"

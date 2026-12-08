@@ -9,9 +9,9 @@ AppVersion={#MyAppVersion}
 AppPublisher=HawazinTime
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-DefaultDirName={autopf}\HawazinTime
+DefaultDirName={localappdata}\Programs\HawazinTime
 DefaultGroupName=HawazinTime
-PrivilegesRequired=admin
+PrivilegesRequired=lowest
 OutputDir=..\release-assets
 OutputBaseFilename=HawazinTime-Setup
 SetupIconFile=..\assets\icon.ico
@@ -49,4 +49,4 @@ Name: "{group}\HawazinTime"; Filename: "{app}\HawazinTime.exe"
 Name: "{autodesktop}\HawazinTime"; Filename: "{app}\HawazinTime.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\HawazinTime.exe"; Description: "Launch HawazinTime"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\HawazinTime.exe"; Description: "Launch HawazinTime"; Flags: nowait postinstall skipifsilent

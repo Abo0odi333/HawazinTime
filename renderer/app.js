@@ -978,7 +978,16 @@ PAGES.shifts = () => {
   }).join('');
   return head('وقت التحضير والتأخير', 'حدد وقت بدء التحضير، ووقت بداية التأخير، وانتهائه، وأيام الإجازة', `<button class="btn" data-act="addShift">+ إضافة وقت تحضير</button>`) +
   `<div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px"><div><b>احتساب الغياب</b><div class="note" style="margin:2px 0 0">${ab ? 'مفعّل: من لم يبصم قبل انتهاء وقت التأخير يُحسب غائباً.' : 'معطّل بالكامل: لا يظهر الغياب في أي شاشة أو تقرير أو ملف Excel، ومن بصم بعد انتهاء التأخير يُحسب متأخراً.'}</div></div><label class="switch"><input type="checkbox" data-act-chg="toggleAbsence" ${ab ? 'checked' : ''}><span></span></label></div>
-  <div class="card pad" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:16px"><div><b>الحد الزمني للتبصيم على أجهزة البصمة</b><div class="note" style="margin:2px 0 0">${s.deviceCutoffEnabled ? `مفعّل: يغلق التبصيم على الأجهزة تلقائياً خارج الفترة (${fmtHmStr(defSh && defSh.prep)} – ${fmtHmStr(defSh && defSh.lateTo)}) وفي أيام الإجازة.` : 'معطّل: تسمح الأجهزة بالتبصيم في أي وقت.'}</div></div><div style="display:flex;align-items:center;gap:10px"><button class="btn sm ghost" data-act="admsSyncCutoff">تطبيق على الأجهزة</button><label class="switch"><input type="checkbox" data-act-chg="toggleDeviceCutoff" ${s.deviceCutoffEnabled ? 'checked' : ''}><span></span></label></div></div>
+  <div class="card pad" style="display:grid;gap:12px;margin-bottom:16px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
+      <div><b>الجدول الزمني على أجهزة البصمة (الحد الزمني للتبصيم)</b><div class="note" style="margin:2px 0 0">${s.deviceCutoffEnabled ? `مفعّل: يغلق التبصيم على الأجهزة تلقائياً خارج الفترة (${fmtHmStr(s.deviceCutoffStart || (defSh && defSh.prep))} – ${fmtHmStr(s.deviceCutoffEnd || (defSh && defSh.lateTo))}) وفي أيام الإجازة.` : 'معطّل: تسمح الأجهزة بالتبصيم في أي وقت.'}</div></div>
+      <div style="display:flex;align-items:center;gap:10px"><button class="btn sm ghost" data-act="admsSyncCutoff">تطبيق على الأجهزة</button><label class="switch"><input type="checkbox" data-act-chg="toggleDeviceCutoff" ${s.deviceCutoffEnabled ? 'checked' : ''}><span></span></label></div>
+    </div>
+    ${s.deviceCutoffEnabled ? `<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;padding-top:6px;border-top:1px solid var(--line)">
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px"><span>بداية الجدول الزمني:</span><input type="time" class="inp" style="width:130px;padding:4px 8px" value="${esc(s.deviceCutoffStart || (defSh && defSh.prep) || '06:15')}" data-act-chg="setCutoffStart"></label>
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px"><span>نهاية الجدول الزمني:</span><input type="time" class="inp" style="width:130px;padding:4px 8px" value="${esc(s.deviceCutoffEnd || (defSh && defSh.lateTo) || '08:30')}" data-act-chg="setCutoffEnd"></label>
+    </div>` : ''}
+  </div>
   <div class="card pad" style="margin-bottom:16px"><div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px"><div><b>قوالب الدوام المعتمدة (السعودية)</b><div class="note" style="margin:2px 0 0">بدّل أوقات التحضير والتأخير الافتراضية بضغطة زر حسب الموسم الدراسي</div></div><div style="display:flex;gap:8px;flex-wrap:wrap">${presetBtns}</div></div></div>
   <div class="card">${table([{ h: 'اسم وقت التحضير' }, { h: 'بدء التحضير', n: 1 }, { h: 'بداية التأخير', n: 1 }, { h: 'انتهاء التأخير', n: 1 }, { h: '' }], db.shifts.map(sh => `<tr><td><b>${esc(sh.name)}</b>${sh.id === db.settings.defaultShift ? '<span class="tag">الافتراضية</span>' : ''}</td><td class="num" dir="ltr">${fmtHmStr(sh.prep)}</td><td class="num" dir="ltr">${fmtHmStr(sh.lateFrom)}</td><td class="num" dir="ltr">${fmtHmStr(sh.lateTo)}</td><td>${sh.id !== db.settings.defaultShift ? `<button class="btn sm ghost" data-act="defShift" data-id="${sh.id}">جعلها افتراضية</button> ` : ''}<button class="btn sm ghost" data-act="editShift" data-id="${sh.id}">تعديل</button>${db.shifts.length > 1 ? `<button class="btn sm danger" data-act="delShift" data-id="${sh.id}">حذف</button>` : ''}</td></tr>`))}</div>
   <div class="card pad" style="margin-top:16px;display:grid;gap:14px">
@@ -2103,24 +2112,28 @@ const A = {
       save(); render();
     });
   },
+  setCutoffStart: async el => { db.settings.deviceCutoffStart = el.value || ''; await window.api.save(db); render(); },
+  setCutoffEnd: async el => { db.settings.deviceCutoffEnd = el.value || ''; await window.api.save(db); render(); },
   toggleDeviceCutoff: async el => {
     db.settings.deviceCutoffEnabled = !!el.checked;
     await window.api.save(db);
-    toast(db.settings.deviceCutoffEnabled ? 'تم تفعيل الحد الزمني للتبصيم — اضغط «تطبيق على الأجهزة» لإرساله' : 'تم إلغاء الحد الزمني — اضغط «تطبيق على الأجهزة» لفتح التبصيم', 'ok');
+    toast(db.settings.deviceCutoffEnabled ? 'تم تفعيل الجدول الزمني للتبصيم — اضغط «تطبيق على الأجهزة» لإرساله' : 'تم إلغاء الجدول الزمني — اضغط «تطبيق على الأجهزة» لفتح التبصيم', 'ok');
     render();
   },
   admsSyncCutoff: () => {
     const defSh = db.shifts.find(x => x.id === db.settings.defaultShift) || db.shifts[0];
     const on = !!db.settings.deviceCutoffEnabled;
+    const stT = db.settings.deviceCutoffStart || (defSh && defSh.prep) || '06:15';
+    const enT = db.settings.deviceCutoffEnd || (defSh && defSh.lateTo) || '08:30';
     const desc = on
-      ? `سيتم إرسال الحد الزمني (${fmtHmStr(defSh && defSh.prep)} – ${fmtHmStr(defSh && defSh.lateTo)}) إلى الأجهزة المختارة بحيث لا يقبل الجهاز التبصيم بعد انتهاء وقت التأخير.`
-      : 'سيتم فتح وقت التبصيم (24 ساعة) وإلغاء الحد الزمني على الأجهزة المختارة.';
-    pickDevicesModal('تطبيق الحد الزمني للتبصيم', desc, 'إرسال للأجهزة', async sns => {
+      ? `سيتم إرسال الجدول الزمني (${fmtHmStr(stT)} – ${fmtHmStr(enT)}) إلى الأجهزة المختارة مع إعادة تحميل الإعدادات.`
+      : 'سيتم فتح وقت التبصيم (24 ساعة) وإلغاء الجدول الزمني على الأجهزة المختارة.';
+    pickDevicesModal('تطبيق الجدول الزمني على الأجهزة', desc, 'إرسال للأجهزة', async sns => {
       await window.api.save(db);
       const r = await window.api.admsSyncCutoff({ sns });
       if (!r || !r.ok) return toast('لا توجد أجهزة متصلة بسيرفر ADMS حالياً', 'err');
-      addLog('sync', on ? `ADMS: تطبيق الحد الزمني للتبصيم على ${r.count} جهاز` : `ADMS: إلغاء الحد الزمني للتبصيم على ${r.count} جهاز`);
-      toast(`تم إرسال إعداد الحد الزمني إلى ${r.count} جهاز`, 'ok');
+      addLog('sync', on ? `ADMS: تطبيق الجدول الزمني (${stT} - ${enT}) على ${r.count} جهاز` : `ADMS: إلغاء الجدول الزمني على ${r.count} جهاز`);
+      toast(`تم إرسال الجدول الزمني إلى ${r.count} جهاز`, 'ok');
       save(); render();
     });
   },

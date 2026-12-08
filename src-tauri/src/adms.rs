@@ -397,7 +397,7 @@ pub fn build_cutoff_timezone_cmds(db: Option<&Value>) -> Vec<String> {
         encode_window("00:00", "23:59")
     };
     let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    let parts: Vec<String> = days
+    let mut parts: Vec<String> = days
         .iter()
         .enumerate()
         .map(|(idx, dn)| {
@@ -405,8 +405,13 @@ pub fn build_cutoff_timezone_cmds(db: Option<&Value>) -> Vec<String> {
             format!("{dn}Time1={w}\t{dn}Time2=0\t{dn}Time3=0")
         })
         .collect();
+    for h in 1..=3 {
+        parts.push(format!("Hol{h}Time1=0\tHol{h}Time2=0\tHol{h}Time3=0"));
+    }
+    let body = parts.join("\t");
     vec![
-        format!("DATA UPDATE timezone TimezoneId=1\t{}", parts.join("\t")),
+        format!("DATA UPDATE timezone TimezoneId=1\t{body}"),
+        format!("DATA UPDATE TIMEZONE TimezoneId=1\t{body}"),
         "DATA UPDATE AccGroup ID=1\tVerify=0\tValidHoliday=0\tTZ=1;1;0;0".to_string(),
     ]
 }

@@ -1,12 +1,19 @@
 use crate::db::{append_activity_log, read_db_cached, read_db_file, write_db_file};
 use crate::excel::{build_tg_daily_xlsx, build_tg_monthly_xlsx};
-use crate::logic::{build_report, day_key, fmt_min, hm, is_off_day, match_query, now_ms, summarize, value_to_str};
-use chrono::{Local, Timelike};
+use crate::logic::{build_report, day_key, fmt_min, hm, is_off_day, match_query, now_ms, parse_day, summarize, to_min, value_to_str};
+use chrono::{Local, TimeZone, Timelike};
 use once_cell::sync::Lazy;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter};
+
+#[derive(Clone)]
+pub struct PendingStudentAction {
+    pub kind: String, // "present" | "absent" | "late" | "always_present"
+    pub late_min: i64,
+    pub candidates: Vec<(String, String, String)>, // (id, name, dept_name)
+}
 
 pub struct TgState {
     pub running: bool,
@@ -16,6 +23,7 @@ pub struct TgState {
     pub error: String,
     pub awaiting_pass: HashSet<String>,
     pub pending_update: Option<(String, String)>,
+    pub pending_actions: HashMap<String, PendingStudentAction>,
     pub gen: u64,
     pub app: Option<AppHandle>,
 }
@@ -29,6 +37,7 @@ pub static TG_STATE: Lazy<Mutex<TgState>> = Lazy::new(|| {
         error: String::new(),
         awaiting_pass: HashSet::new(),
         pending_update: None,
+        pending_actions: HashMap::new(),
         gen: 0,
         app: None,
     })
@@ -206,6 +215,137 @@ fn emit_db_reload() {
     }
 }
 
+fn norm_arabic_digits(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4',
+            '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
+            _ => c,
+        })
+        .collect()
+}
+
+fn find_matching_students(db: &Value, query: &str) -> Vec<(String, String, String)> {
+    let mut depts = HashMap::new();
+    if let Some(arr) = db.get("departments").and_then(|v| v.as_array()) {
+        for d in arr {
+            if let (Some(id), Some(nm)) = (d.get("id").and_then(|v| v.as_str()), d.get("name").and_then(|v| v.as_str())) {
+                depts.insert(id.to_string(), nm.to_string());
+            }
+        }
+    }
+    let students = db.get("students").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for s in students {
+        let nm = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let id = value_to_str(s.get("id").unwrap_or(&Value::Null));
+        if match_query(&format!("{nm} {id}"), query) {
+            let d_id = s.get("dept").and_then(|v| v.as_str()).unwrap_or("");
+            let d_nm = depts.get(d_id).cloned().unwrap_or_else(|| "-".to_string());
+            out.push((id, nm.to_string(), d_nm));
+            if out.len() >= 10 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn shift_time_ms(db: &Value, student_id: &str, today: &str, field: &str, add_min: i32) -> i64 {
+    let def_id = db.pointer("/settings/defaultShift").and_then(|v| v.as_str()).unwrap_or("");
+    let s_shift = db
+        .get("students")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.iter().find(|x| value_to_str(x.get("id").unwrap_or(&Value::Null)) == student_id))
+        .and_then(|s| s.get("shift"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let shifts = db.get("shifts").and_then(|v| v.as_array());
+    let sh = shifts.and_then(|arr| {
+        arr.iter()
+            .find(|x| x.get("id").and_then(|v| v.as_str()) == Some(if s_shift.is_empty() { def_id } else { s_shift }))
+            .or_else(|| arr.iter().find(|x| x.get("id").and_then(|v| v.as_str()) == Some(def_id)))
+            .or_else(|| arr.first())
+    });
+    let hm_str = sh
+        .and_then(|s| s.get(field).or_else(|| s.get("start")).and_then(|v| v.as_str()))
+        .unwrap_or(if field == "prep" { "06:15" } else { "07:00" });
+    let tot = to_min(hm_str) + add_min;
+    let hh = (tot / 60).clamp(0, 23) as u32;
+    let mm = (tot % 60).clamp(0, 59) as u32;
+    parse_day(today)
+        .and_then(|nd| nd.and_hms_opt(hh, mm, 0))
+        .and_then(|ndt| Local.from_local_datetime(&ndt).single())
+        .map(|dt| dt.timestamp_millis())
+        .unwrap_or_else(now_ms)
+}
+
+fn execute_secret_student_action(db: &mut Value, kind: &str, late_min: i64, sid: &str, sname: &str, who: &str) -> String {
+    let today = day_key(now_ms());
+    let key = format!("{sid}|{today}");
+    match kind {
+        "present" => {
+            let at = shift_time_ms(db, sid, &today, "prep", 0);
+            if let Some(o) = db.as_object_mut() {
+                let ma = o.entry("manualAtt".to_string()).or_insert_with(|| json!({}));
+                if let Some(m) = ma.as_object_mut() {
+                    m.insert(key, json!({"status": "present", "at": at}));
+                }
+            }
+            append_activity_log(db, "tg", &format!("تيليجرام: حضّر {who} الطالب {sname} ({})", hm(at)));
+            let _ = write_db_file(db);
+            emit_db_reload();
+            format!("✅ تم تحضير الطالب «{sname}» لليوم ({today}) — وقت الدخول: {}", hm(at))
+        }
+        "absent" => {
+            if let Some(o) = db.as_object_mut() {
+                let ma = o.entry("manualAtt".to_string()).or_insert_with(|| json!({}));
+                if let Some(m) = ma.as_object_mut() {
+                    m.insert(key, json!({"status": "absent", "at": now_ms()}));
+                }
+            }
+            append_activity_log(db, "tg", &format!("تيليجرام: غيّب {who} الطالب {sname}"));
+            let _ = write_db_file(db);
+            emit_db_reload();
+            format!("❌ تم تغييب الطالب «{sname}» لليوم ({today}).")
+        }
+        "late" => {
+            let lm = late_min.max(1);
+            let at = shift_time_ms(db, sid, &today, "lateFrom", lm as i32);
+            if let Some(o) = db.as_object_mut() {
+                let ma = o.entry("manualAtt".to_string()).or_insert_with(|| json!({}));
+                if let Some(m) = ma.as_object_mut() {
+                    m.insert(key, json!({"status": "late", "lateMin": lm, "at": at}));
+                }
+            }
+            append_activity_log(db, "tg", &format!("تيليجرام: سجّل {who} تأخير {lm} د للطالب {sname}"));
+            let _ = write_db_file(db);
+            emit_db_reload();
+            format!("⏰ تم تسجيل الطالب «{sname}» متأخراً لمدة {} — وقت الدخول: {}", fmt_min(lm), hm(at))
+        }
+        "always_present" => {
+            let mut new_val = false;
+            if let Some(arr) = db.get_mut("students").and_then(|v| v.as_array_mut()) {
+                if let Some(st) = arr.iter_mut().find(|x| value_to_str(x.get("id").unwrap_or(&Value::Null)) == sid) {
+                    let cur = st.get("alwaysPresent").and_then(|v| v.as_bool()).unwrap_or(false);
+                    new_val = !cur;
+                    if let Some(so) = st.as_object_mut() {
+                        so.insert("alwaysPresent".to_string(), json!(new_val));
+                    }
+                }
+            }
+            let _ = write_db_file(db);
+            emit_db_reload();
+            if new_val {
+                format!("✅ تم تفعيل التحضير الدائم للطالب «{sname}».")
+            } else {
+                format!("⛔ تم إيقاف التحضير الدائم للطالب «{sname}».")
+            }
+        }
+        _ => "تم.".to_string(),
+    }
+}
+
 async fn handle_tg_update(token: &str, upd: &Value) {
     let Some(mut db) = read_db_file() else {
         return;
@@ -353,6 +493,95 @@ async fn handle_tg_update(token: &str, upd: &Value) {
                     "🔒 الرجاء إدخال كلمة المرور:"
                 };
                 let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": reply})).await;
+            }
+            return;
+        }
+
+        // Check pending disambiguation selection (1..N or 0 to cancel)
+        let norm_num = norm_arabic_digits(text);
+        let has_pending = TG_STATE
+            .lock()
+            .map(|st| st.pending_actions.contains_key(&cid))
+            .unwrap_or(false);
+        if has_pending {
+            if norm_num == "0" || text == "إلغاء" || text == "الغاء" {
+                if let Ok(mut st) = TG_STATE.lock() {
+                    st.pending_actions.remove(&cid);
+                }
+                let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": "تم الإلغاء."})).await;
+                return;
+            }
+            if let Ok(idx) = norm_num.parse::<usize>() {
+                let pend_opt = TG_STATE.lock().ok().and_then(|mut st| st.pending_actions.remove(&cid));
+                if let Some(pend) = pend_opt {
+                    if idx >= 1 && idx <= pend.candidates.len() {
+                        let (sid, sname, _) = &pend.candidates[idx - 1];
+                        let reply = execute_secret_student_action(&mut db, &pend.kind, pend.late_min, sid, sname, &full_name);
+                        let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": reply})).await;
+                        return;
+                    } else {
+                        if let Ok(mut st) = TG_STATE.lock() {
+                            st.pending_actions.insert(cid.clone(), pend);
+                        }
+                        let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": "اختر رقماً صحيحاً من القائمة (أو أرسل 0 للإلغاء)."})).await;
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Hidden commands (not listed in TG_HELP_TEXT): حضر | غيب | أخر/اخر | تحضير دائم
+        let secret_parsed: Option<(&str, String, i64)> = if let Some(q) = text.strip_prefix("تحضير دائم ") {
+            Some(("always_present", q.trim().to_string(), 0))
+        } else if let Some(q) = text.strip_prefix("حضر ") {
+            Some(("present", q.trim().to_string(), 0))
+        } else if let Some(q) = text.strip_prefix("غيب ") {
+            Some(("absent", q.trim().to_string(), 0))
+        } else if let Some(rest) = text.strip_prefix("أخر ").or_else(|| text.strip_prefix("اخر ")) {
+            let parts: Vec<&str> = rest.trim().split_whitespace().collect();
+            if parts.len() >= 2 {
+                let last_num = norm_arabic_digits(parts[parts.len() - 1]);
+                if let Ok(mins) = last_num.parse::<i64>() {
+                    let q = parts[..parts.len() - 1].join(" ");
+                    Some(("late", q, mins.max(1)))
+                } else {
+                    Some(("late", rest.trim().to_string(), 5))
+                }
+            } else {
+                Some(("late", rest.trim().to_string(), 5))
+            }
+        } else {
+            None
+        };
+
+        if let Some((kind, q, mins)) = secret_parsed {
+            if q.is_empty() {
+                let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": "اكتب اسم الطالب أو رقمه بعد الأمر."})).await;
+                return;
+            }
+            let matches = find_matching_students(&db, &q);
+            if matches.is_empty() {
+                let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": format!("🔍 لم يتم العثور على طالب مطابق لـ «{q}».")})).await;
+            } else if matches.len() == 1 {
+                let (sid, sname, _) = &matches[0];
+                let reply = execute_secret_student_action(&mut db, kind, mins, sid, sname, &full_name);
+                let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": reply})).await;
+            } else {
+                let mut lines = vec!["🔍 يوجد أكثر من طالب مطابق — أرسل رقم الطالب المطلوب (أو 0 للإلغاء):".to_string()];
+                for (i, (_, nm, dp)) in matches.iter().enumerate() {
+                    lines.push(format!("{}. {} ({})", i + 1, nm, dp));
+                }
+                if let Ok(mut st) = TG_STATE.lock() {
+                    st.pending_actions.insert(
+                        cid.clone(),
+                        PendingStudentAction {
+                            kind: kind.to_string(),
+                            late_min: mins,
+                            candidates: matches,
+                        },
+                    );
+                }
+                let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": lines.join("\n")})).await;
             }
             return;
         }

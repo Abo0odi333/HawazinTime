@@ -10,7 +10,6 @@ use crate::db::{
 };
 use crate::logic::{apply_db_patch, compute_db_patch, now_ms};
 use crate::system::{get_local_ips, host_name};
-use crate::vnet::{is_vnet_kicked, norm_ip, vnet_secret_hash, vnet_virtual_ip, VNET_STATE};
 use axum::extract::{ConnectInfo, Query};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
@@ -93,6 +92,14 @@ fn reverse_connect_block(other_client_id: &str) -> Option<String> {
     Some(format!("هذا الجهاز متصل بلوحة «{hnm}» حالياً — افصل أولاً قبل الاتصال بلوحته"))
 }
 
+fn is_lan_share_enabled(db: Option<&Value>) -> bool {
+    is_host_activated(db)
+        && db
+            .and_then(|d| d.pointer("/settings/lanShareEnabled"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+}
+
 pub fn notify_share_update() {
     let payload = get_share_status_payload();
     if let Ok(st) = SHARE_STATE.lock() {
@@ -100,7 +107,6 @@ pub fn notify_share_update() {
             let _ = app.emit("share:update", payload);
         }
     }
-    crate::vnet::notify_vnet_update();
 }
 
 pub fn get_share_status_payload() -> Value {
@@ -114,27 +120,27 @@ pub fn get_share_status_payload() -> Value {
         .cloned()
         .unwrap_or_default();
     let (pass_only, pass) = get_share_auth_cfg(db.as_ref());
-    let mut peers = Vec::new();
-    if let Ok(vst) = VNET_STATE.lock() {
-        if vst.running {
-            let my_cid = c.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
-            for p in &vst.peers {
-                let is_self = p.get("isSelf").and_then(|v| v.as_bool()).unwrap_or(false);
-                let url = p.get("url").and_then(|v| v.as_str()).unwrap_or("");
-                let pcid = p.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
-                if !is_self && !url.is_empty() && pcid != my_cid {
-                    peers.push(json!({
-                        "hostId": format!("vnet-{pcid}"),
-                        "hostName": p.get("hostname").and_then(|v| v.as_str()).unwrap_or("جهاز"),
-                        "ip": url,
-                        "port": SHARE_HTTP_PORT,
-                        "vnet": true,
-                        "vip": p.get("ipv4").and_then(|v| v.as_str()).unwrap_or("")
-                    }));
-                }
-            }
-        }
-    }
+    let active_ids = active_share_client_ids();
+    let mut peers: Vec<Value> = SHARE_STATE
+        .lock()
+        .map(|mut st| {
+            st.peers.retain(|_, p| now - p.get("lastSeen").and_then(|v| v.as_i64()).unwrap_or(0) < 18_000);
+            st.peers
+                .values()
+                .map(|p| {
+                    let mut p2 = p.clone();
+                    let pcid = p2.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
+                    p2["connectedToMe"] = json!(active_ids.contains(pcid));
+                    p2
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    peers.sort_by(|a, b| {
+        let na = a.get("hostName").and_then(|v| v.as_str()).unwrap_or("");
+        let nb = b.get("hostName").and_then(|v| v.as_str()).unwrap_or("");
+        na.cmp(nb)
+    });
     let reqs: Vec<Value> = SHARE_STATE
         .lock()
         .map(|st| {
@@ -153,6 +159,7 @@ pub fn get_share_status_payload() -> Value {
         "hostVersion": app_ver,
         "ips": get_local_ips(),
         "activated": is_host_activated(db.as_ref()),
+        "lanEnabled": is_lan_share_enabled(db.as_ref()),
         "connectMode": {
             "enabled": c.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
             "hostIp": c.get("hostIp").and_then(|v| v.as_str()).unwrap_or(""),
@@ -163,7 +170,6 @@ pub fn get_share_status_payload() -> Value {
             "savedHosts": c.get("savedHosts").and_then(|v| v.as_array()).cloned().unwrap_or_default()
         },
         "auth": {"passwordOnly": pass_only, "password": pass},
-        "vnet": crate::vnet::get_vnet_status_payload(),
         "peers": peers,
         "requests": reqs,
         "clients": clients.iter().map(|cl| json!({
@@ -323,6 +329,7 @@ fn auth_client_headers(headers: &HeaderMap) -> Result<(Value, String), (StatusCo
 }
 
 pub fn start_share_server() {
+    start_lan_discovery();
     tokio::spawn(async move {
         let app = Router::new()
             .route("/share/info", get(share_info))
@@ -330,12 +337,118 @@ pub fn start_share_server() {
             .route("/share/db", get(share_db_get).post(share_db_post))
             .route("/share/adms/status", get(share_adms_status))
             .route("/share/adms/action", post(share_adms_action))
-            .route("/share/vnet/direct-connect", post(share_vnet_direct_connect))
-            .route("/share/vnet/announce", post(share_vnet_announce));
+            .route("/share/lan/connect", post(share_lan_connect_handler));
 
         let addr = SocketAddr::from(([0, 0, 0, 0], SHARE_HTTP_PORT));
         if let Ok(listener) = tokio::net::TcpListener::bind(addr).await {
             let _ = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+        }
+    });
+}
+
+fn subnet_broadcasts() -> Vec<String> {
+    let mut out = vec![format!("255.255.255.255:{SHARE_UDP_PORT}")];
+    for ip in get_local_ips() {
+        let parts: Vec<&str> = ip.split('.').collect();
+        if parts.len() == 4 {
+            let b = format!("{}.{}.{}.255:{SHARE_UDP_PORT}", parts[0], parts[1], parts[2]);
+            if !out.contains(&b) {
+                out.push(b);
+            }
+        }
+    }
+    out
+}
+
+pub fn start_lan_discovery() {
+    // Listener on UDP 47822
+    tokio::spawn(async move {
+        let Ok(sock) = tokio::net::UdpSocket::bind(("0.0.0.0", SHARE_UDP_PORT)).await else {
+            return;
+        };
+        let _ = sock.set_broadcast(true);
+        let mut buf = [0u8; 2048];
+        loop {
+            let Ok((n, from)) = sock.recv_from(&mut buf).await else {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                continue;
+            };
+            let Ok(j) = serde_json::from_slice::<Value>(&buf[..n]) else {
+                continue;
+            };
+            if j.get("type").and_then(|v| v.as_str()) != Some("ht-lan") {
+                continue;
+            }
+            let my_cid = read_connect_cfg()
+                .get("clientId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let my_hid = SHARE_STATE.lock().map(|s| s.host_id.clone()).unwrap_or_default();
+            let pcid = j.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
+            let phid = j.get("hostId").and_then(|v| v.as_str()).unwrap_or("");
+            if (!pcid.is_empty() && pcid == my_cid) || (!phid.is_empty() && phid == my_hid) {
+                continue;
+            }
+            let ip = from.ip().to_string();
+            let hname = j.get("hostName").and_then(|v| v.as_str()).unwrap_or("جهاز").to_string();
+            let port = j.get("port").and_then(|v| v.as_u64()).unwrap_or(SHARE_HTTP_PORT as u64) as u16;
+            let ver = j.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let key = if !pcid.is_empty() { pcid.to_string() } else { ip.clone() };
+            let mut changed = false;
+            if let Ok(mut st) = SHARE_STATE.lock() {
+                let is_new = !st.peers.contains_key(&key);
+                st.peers.insert(
+                    key,
+                    json!({
+                        "hostId": phid,
+                        "clientId": pcid,
+                        "hostName": hname,
+                        "ip": ip,
+                        "port": port,
+                        "version": ver,
+                        "lastSeen": now_ms()
+                    }),
+                );
+                if is_new {
+                    changed = true;
+                }
+            }
+            if changed {
+                notify_share_update();
+            }
+        }
+    });
+
+    // Broadcaster every 3 seconds when sharing is activated
+    tokio::spawn(async move {
+        let Ok(sock) = tokio::net::UdpSocket::bind("0.0.0.0:0").await else {
+            return;
+        };
+        let _ = sock.set_broadcast(true);
+        loop {
+            let db = read_db_cached();
+            if is_lan_share_enabled(db.as_ref()) {
+                let c = read_connect_cfg();
+                let cid = c.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
+                let (hid, ver) = SHARE_STATE
+                    .lock()
+                    .map(|s| (s.host_id.clone(), s.app_version.clone()))
+                    .unwrap_or_else(|_| (String::new(), "2.0.5".into()));
+                let pkt = json!({
+                    "type": "ht-lan",
+                    "hostId": hid,
+                    "clientId": cid,
+                    "hostName": host_name(),
+                    "port": SHARE_HTTP_PORT,
+                    "version": ver
+                })
+                .to_string();
+                for dest in subnet_broadcasts() {
+                    let _ = sock.send_to(pkt.as_bytes(), &dest).await;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         }
     });
 }
@@ -555,27 +668,25 @@ async fn share_adms_action(headers: HeaderMap, body: String) -> impl IntoRespons
     (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], res.to_string())
 }
 
-async fn share_vnet_direct_connect(ConnectInfo(addr): ConnectInfo<SocketAddr>, body: String) -> impl IntoResponse {
+async fn share_lan_connect_handler(ConnectInfo(addr): ConnectInfo<SocketAddr>, body: String) -> impl IntoResponse {
     let req_v: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
-    let c = read_connect_cfg();
-    let vname = c.pointer("/vnet/name").and_then(|v| v.as_str()).unwrap_or("");
-    let vsec = c.pointer("/vnet/secret").and_then(|v| v.as_str()).unwrap_or("");
-    let running = VNET_STATE.lock().map(|s| s.running).unwrap_or(false);
-    if !running || vname.is_empty() || vsec.is_empty() {
-        return (StatusCode::FORBIDDEN, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false, "error": "هذا الجهاز غير متصل بأي شبكة افتراضية حالياً"}).to_string());
-    }
-    let sec = req_v.get("sec").and_then(|v| v.as_str()).unwrap_or("");
-    if sec != vnet_secret_hash(vname, vsec) {
-        return (StatusCode::FORBIDDEN, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false, "error": "بيانات الشبكة غير متطابقة"}).to_string());
+    let cur_db = read_db_cached();
+    if !is_lan_share_enabled(cur_db.as_ref()) {
+        return (
+            StatusCode::FORBIDDEN,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            json!({"ok": false, "error": "مشاركة الصلاحية غير مفعّلة على هذا الجهاز"}).to_string(),
+        );
     }
     let cid = req_v.get("clientId").and_then(|v| v.as_str()).unwrap_or("");
     let cname = req_v.get("clientName").and_then(|v| v.as_str()).unwrap_or("جهاز");
-    let cip = req_v.get("ip").and_then(|v| v.as_str()).unwrap_or(&addr.ip().to_string()).to_string();
-    if is_vnet_kicked(cname, &cip) {
-        return (StatusCode::FORBIDDEN, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false, "error": "تم طردك من الشبكة الافتراضية من قِبل مدير الشبكة"}).to_string());
-    }
+    let cip = addr.ip().to_string();
     if let Some(blk) = reverse_connect_block(cid) {
-        return (StatusCode::CONFLICT, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false, "error": blk}).to_string());
+        return (
+            StatusCode::CONFLICT,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            json!({"ok": false, "error": blk}).to_string(),
+        );
     }
     let token = random_hex(16);
     if let Some(mut db) = read_db_file() {
@@ -589,7 +700,7 @@ async fn share_vnet_direct_connect(ConnectInfo(addr): ConnectInfo<SocketAddr>, b
                 }
             }
         }
-        append_activity_log(&mut db, "sys", &format!("اتصال مباشر عبر الشبكة: {cname} ({cip})"));
+        append_activity_log(&mut db, "sys", &format!("اتصال مباشر من الشبكة المحلية: {cname} ({cip})"));
         let _ = write_db_file(&db);
         if let Ok(st) = SHARE_STATE.lock() {
             if let Some(ref app) = st.app {
@@ -597,7 +708,8 @@ async fn share_vnet_direct_connect(ConnectInfo(addr): ConnectInfo<SocketAddr>, b
             }
         }
     }
-    let hver = SHARE_STATE.lock().map(|s| s.app_version.clone()).unwrap_or_else(|_| "2.0.0".into());
+    let c = read_connect_cfg();
+    let hver = SHARE_STATE.lock().map(|s| s.app_version.clone()).unwrap_or_else(|_| "2.0.5".into());
     notify_share_update();
     (
         StatusCode::OK,
@@ -611,26 +723,4 @@ async fn share_vnet_direct_connect(ConnectInfo(addr): ConnectInfo<SocketAddr>, b
         })
         .to_string(),
     )
-}
-
-async fn share_vnet_announce(body: String) -> impl IntoResponse {
-    let req_v: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
-    let c = read_connect_cfg();
-    let vname = c.pointer("/vnet/name").and_then(|v| v.as_str()).unwrap_or("");
-    let vsec = c.pointer("/vnet/secret").and_then(|v| v.as_str()).unwrap_or("");
-    let running = VNET_STATE.lock().map(|s| s.running).unwrap_or(false);
-    if !running || vname.is_empty() || vsec.is_empty() {
-        return (StatusCode::FORBIDDEN, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false}).to_string());
-    }
-    let sec = req_v.get("sec").and_then(|v| v.as_str()).unwrap_or("");
-    if sec != vnet_secret_hash(vname, vsec) {
-        return (StatusCode::FORBIDDEN, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false}).to_string());
-    }
-    let cname = req_v.get("hostname").and_then(|v| v.as_str()).unwrap_or("");
-    let cip = req_v.get("ip").and_then(|v| v.as_str()).unwrap_or("");
-    if is_vnet_kicked(cname, cip) {
-        return (StatusCode::FORBIDDEN, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false}).to_string());
-    }
-    crate::vnet::record_p2p_peer(req_v);
-    (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": true}).to_string())
 }

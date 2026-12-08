@@ -687,7 +687,7 @@ fn app_open_backups_dir() {
 }
 
 #[tauri::command]
-fn backups_list() -> Vec<Value> {
+fn backups_list() -> Value {
     db::list_backups()
 }
 

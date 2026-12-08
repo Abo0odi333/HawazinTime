@@ -40,11 +40,11 @@ pub fn get_sms_config(db: &Value) -> SmsConfig {
         auto_send_time: str_or("autoSendTime", "08:35"),
         late_template: str_or(
             "lateTemplate",
-            "ولي أمر الطالب {الاسم}، نحيطكم علماً بتأخر ابنكم {اليوم} لمدة {التأخير}.",
+            "تأخر الطالب {الاسم} {اليوم} لمدة {التأخير}.",
         ),
         absent_template: str_or(
             "absentTemplate",
-            "ولي أمر الطالب {الاسم}، نحيطكم علماً بغياب ابنكم {اليوم}.",
+            "تغيب الطالب {الاسم} {اليوم}.",
         ),
         last_sent_late_date: cur
             .and_then(|v| v.get("lastSentLateDate"))
@@ -217,7 +217,33 @@ pub async fn sms_send_one(api_base: &str, token: &str, sender: &str, phone: &str
     Ok(())
 }
 
-pub async fn sms_send_batch(kind: &str, db: &Value) -> Value {
+pub fn append_sms_log(db: &mut Value, kind: &str, name: &str, phone: &str, message: &str, ok: bool, error: &str) {
+    let Some(obj) = db.as_object_mut() else {
+        return;
+    };
+    let arr = obj
+        .entry("smsLogs".to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if let Some(list) = arr.as_array_mut() {
+        list.insert(
+            0,
+            json!({
+                "ts": now_ms(),
+                "kind": kind,
+                "name": name,
+                "phone": phone,
+                "message": message,
+                "status": if ok { "ok" } else { "err" },
+                "error": error
+            }),
+        );
+        if list.len() > 500 {
+            list.truncate(500);
+        }
+    }
+}
+
+pub async fn sms_send_batch(kind: &str, db: &mut Value) -> Value {
     let cfg = get_sms_config(db);
     if !cfg.enabled {
         return json!({"ok": false, "error": "رسائل SMS غير مفعّلة"});
@@ -263,9 +289,72 @@ pub async fn sms_send_batch(kind: &str, db: &Value) -> Value {
             .replace("{التأخير}", &late_str)
             .replace("{التاريخ}", &today);
         match sms_send_one(&cfg.api_base, &cfg.token, &cfg.sender, &clean, &msg).await {
-            Ok(()) => sent += 1,
+            Ok(()) => {
+                sent += 1;
+                append_sms_log(db, target_status, &r.name, &clean, &msg, true, "");
+            }
             Err(e) => {
                 failed += 1;
+                append_sms_log(db, target_status, &r.name, &clean, &msg, false, &e);
+                last_err = e;
+            }
+        }
+    }
+    json!({
+        "ok": failed == 0 || sent > 0,
+        "sent": sent,
+        "failed": failed,
+        "skippedNoPhone": skipped_no_phone,
+        "error": if sent == 0 && failed > 0 { last_err } else { String::new() }
+    })
+}
+
+pub async fn sms_send_custom(kind: &str, recipients: &[Value], db: &mut Value) -> Value {
+    let cfg = get_sms_config(db);
+    if !cfg.enabled {
+        return json!({"ok": false, "error": "رسائل SMS غير مفعّلة — فعّلها من النظام ← رسائل SMS"});
+    }
+    if cfg.token.is_empty() || cfg.sender.is_empty() {
+        return json!({"ok": false, "error": "أدخل مفتاح الربط (Token) واسم المرسل أولاً من النظام ← رسائل SMS"});
+    }
+    let target_kind = if kind == "late" { "late" } else { "absent" };
+    let tmpl = if target_kind == "late" { &cfg.late_template } else { &cfg.absent_template };
+    let fallback_day = day_key(now_ms());
+
+    let mut sent = 0usize;
+    let mut failed = 0usize;
+    let mut skipped_no_phone = 0usize;
+    let mut last_err = String::new();
+
+    for rec in recipients {
+        let name = rec.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let raw_ph = rec.get("phone").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let clean = norm_sa_phone(raw_ph);
+        if clean.len() < 9 {
+            skipped_no_phone += 1;
+            continue;
+        }
+        let date_s = rec
+            .get("date")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&fallback_day);
+        let day_ar = ar_day_name(date_s);
+        let late_min = rec.get("lateMin").and_then(|v| v.as_i64()).unwrap_or(0);
+        let late_str = if late_min > 0 { fmt_min(late_min) } else { "-".to_string() };
+        let msg = tmpl
+            .replace("{الاسم}", &name)
+            .replace("{اليوم}", day_ar)
+            .replace("{التأخير}", &late_str)
+            .replace("{التاريخ}", date_s);
+        match sms_send_one(&cfg.api_base, &cfg.token, &cfg.sender, &clean, &msg).await {
+            Ok(()) => {
+                sent += 1;
+                append_sms_log(db, target_kind, &name, &clean, &msg, true, "");
+            }
+            Err(e) => {
+                failed += 1;
+                append_sms_log(db, target_kind, &name, &clean, &msg, false, &e);
                 last_err = e;
             }
         }
@@ -322,17 +411,19 @@ pub async fn check_daily_auto_sms(app: &AppHandle) {
 
     let mut changed_log = false;
     if need_late {
-        let r = sms_send_batch("late", &db).await;
+        let r = sms_send_batch("late", &mut db).await;
         let sent = r.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
-        if sent > 0 {
+        let failed = r.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
+        if sent > 0 || failed > 0 {
             append_activity_log(&mut db, "sys", &format!("SMS تلقائي (تأخير): تم إرسال {sent} رسالة"));
             changed_log = true;
         }
     }
     if need_absent {
-        let r = sms_send_batch("absent", &db).await;
+        let r = sms_send_batch("absent", &mut db).await;
         let sent = r.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
-        if sent > 0 {
+        let failed = r.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
+        if sent > 0 || failed > 0 {
             append_activity_log(&mut db, "sys", &format!("SMS تلقائي (غياب): تم إرسال {sent} رسالة"));
             changed_log = true;
         }

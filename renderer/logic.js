@@ -54,7 +54,8 @@
       if (today && modOf(nowMs) <= lateTo) return { status: 'pending' };
       return { status: 'absent' };
     }
-    const lateMin = Math.max(0, modOf(first) - lateFrom);
+    const rawLate = Math.max(0, modOf(first) - lateFrom);
+    const lateMin = rawLate <= 3 ? 0 : rawLate;
     const after = valid.filter(t => t > first), last = after.length ? after[after.length - 1] : null;
     const hasOut = last !== null && last - first >= (minGapMin || 20) * 60000;
     const earlyMin = hasOut ? Math.max(0, (endMin - (shift.earlyLeave || 0)) - modOf(last)) : 0;

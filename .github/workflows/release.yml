@@ -57,11 +57,12 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
+          key: win-fast
 
       - name: Run Rust unit tests (Windows)
         shell: pwsh
         working-directory: src-tauri
-        run: cargo test
+        run: cargo test --release
 
       - name: Build HawazinTime Windows release binary
         shell: pwsh
@@ -89,33 +90,57 @@ jobs:
             release-assets/HawazinTime-Setup.exe
             release-assets/HawazinTime-Update.exe
 
-  build-macos:
+  build-macos-arch:
     needs: check
+    if: needs.check.outputs.exists == 'false'
+    strategy:
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust dependencies (${{ matrix.target }})
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          key: mac-${{ matrix.target }}-fast
+
+      - name: Build macOS binary (${{ matrix.target }})
+        working-directory: src-tauri
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Upload arch binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-bin-${{ matrix.target }}
+          path: src-tauri/target/${{ matrix.target }}/release/hawazintime
+
+  package-macos:
+    needs: [check, build-macos-arch]
     if: needs.check.outputs.exists == 'false'
     runs-on: macos-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Setup Rust toolchain (Universal macOS)
-        uses: dtolnay/rust-toolchain@stable
+      - name: Download arm64 binary
+        uses: actions/download-artifact@v4
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          name: mac-bin-aarch64-apple-darwin
+          path: mac-bins/arm64
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Download x86_64 binary
+        uses: actions/download-artifact@v4
         with:
-          workspaces: "src-tauri -> target"
-
-      - name: Run Rust unit tests (macOS)
-        working-directory: src-tauri
-        run: cargo test
-
-      - name: Build HawazinTime macOS Universal binary (Apple Silicon + Intel)
-        working-directory: src-tauri
-        run: |
-          cargo build --release --target aarch64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
+          name: mac-bin-x86_64-apple-darwin
+          path: mac-bins/x64
 
       - name: Package HawazinTime.app, DMG Setup, and tar.gz Updater
         run: |
@@ -123,14 +148,10 @@ jobs:
           VER="${{ needs.check.outputs.version }}"
           mkdir -p release-assets mac-bundle/HawazinTime.app/Contents/MacOS mac-bundle/HawazinTime.app/Contents/Resources
 
-          # Universal binary (arm64 + x86_64)
-          lipo -create \
-            src-tauri/target/aarch64-apple-darwin/release/hawazintime \
-            src-tauri/target/x86_64-apple-darwin/release/hawazintime \
+          lipo -create mac-bins/arm64/hawazintime mac-bins/x64/hawazintime \
             -output mac-bundle/HawazinTime.app/Contents/MacOS/HawazinTime
           chmod +x mac-bundle/HawazinTime.app/Contents/MacOS/HawazinTime
 
-          # Generate macOS .icns icon from assets/icon.png
           mkdir -p AppIcon.iconset
           sips -z 16 16     assets/icon.png --out AppIcon.iconset/icon_16x16.png
           sips -z 32 32     assets/icon.png --out AppIcon.iconset/icon_16x16@2x.png
@@ -144,7 +165,6 @@ jobs:
           sips -z 1024 1024 assets/icon.png --out AppIcon.iconset/icon_512x512@2x.png
           iconutil -c icns AppIcon.iconset -o mac-bundle/HawazinTime.app/Contents/Resources/AppIcon.icns
 
-          # Info.plist
           cat > mac-bundle/HawazinTime.app/Contents/Info.plist <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -164,13 +184,9 @@ jobs:
           </plist>
           EOF
 
-          # Ad-hoc sign so Apple Silicon Macs allow launching
           codesign --force --deep --sign - mac-bundle/HawazinTime.app
-
-          # 1) macOS Updater archive (used by in-app auto-updater)
           tar -czf release-assets/HawazinTime-macOS-Update.tar.gz -C mac-bundle HawazinTime.app
 
-          # 2) macOS Setup DMG (drag to Applications)
           mkdir -p dmg-stage
           cp -R mac-bundle/HawazinTime.app dmg-stage/
           ln -s /Applications dmg-stage/Applications
@@ -185,7 +201,7 @@ jobs:
             release-assets/HawazinTime-macOS-Update.tar.gz
 
   publish:
-    needs: [check, build-windows, build-macos]
+    needs: [check, build-windows, package-macos]
     if: needs.check.outputs.exists == 'false'
     runs-on: ubuntu-latest
     steps:

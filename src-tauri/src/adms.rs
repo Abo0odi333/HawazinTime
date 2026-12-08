@@ -362,13 +362,13 @@ pub fn build_cutoff_timezone_cmds(db: Option<&Value>) -> Vec<String> {
         .and_then(|v| v.get("deviceCutoffEnabled"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let parse_hhmm = |s: &str| -> u64 {
+        let mut it = s.split(':');
+        let h = it.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+        let m = it.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+        h * 100 + m
+    };
     let encode_window = |from_s: &str, to_s: &str| -> u64 {
-        let parse_hhmm = |s: &str| -> u64 {
-            let mut it = s.split(':');
-            let h = it.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
-            let m = it.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
-            h * 100 + m
-        };
         (parse_hhmm(from_s) << 16) + parse_hhmm(to_s)
     };
     let def_shift_id = db
@@ -382,8 +382,22 @@ pub fn build_cutoff_timezone_cmds(db: Option<&Value>) -> Vec<String> {
             .find(|x| x.get("id").and_then(|v| v.as_str()) == Some(def_shift_id))
             .or_else(|| arr.first())
     });
-    let prep = def_sh.and_then(|s| s.get("prep")).and_then(|v| v.as_str()).unwrap_or("06:15");
-    let late_to = def_sh.and_then(|s| s.get("lateTo")).and_then(|v| v.as_str()).unwrap_or("08:30");
+    let custom_start = db
+        .and_then(|d| d.pointer("/settings/deviceCutoffStart"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let custom_end = db
+        .and_then(|d| d.pointer("/settings/deviceCutoffEnd"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let prep = custom_start.unwrap_or_else(|| {
+        def_sh.and_then(|s| s.get("prep")).and_then(|v| v.as_str()).unwrap_or("06:15")
+    });
+    let late_to = custom_end.unwrap_or_else(|| {
+        def_sh.and_then(|s| s.get("lateTo")).and_then(|v| v.as_str()).unwrap_or("08:30")
+    });
     let wk: HashSet<usize> = db
         .and_then(|d| d.get("settings"))
         .and_then(|v| v.get("weekend"))
@@ -391,11 +405,10 @@ pub fn build_cutoff_timezone_cmds(db: Option<&Value>) -> Vec<String> {
         .map(|arr| arr.iter().filter_map(|x| x.as_u64().map(|n| n as usize)).collect())
         .unwrap_or_else(|| [5, 6].into_iter().collect());
 
-    let open_win = if enabled {
-        encode_window(prep, late_to)
-    } else {
-        encode_window("00:00", "23:59")
-    };
+    let (start_s, end_s) = if enabled { (prep, late_to) } else { ("00:00", "23:59") };
+    let open_win = encode_window(start_s, end_s);
+    let start_num = parse_hhmm(start_s);
+    let end_num = parse_hhmm(end_s);
     let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     let mut parts: Vec<String> = days
         .iter()
@@ -408,11 +421,22 @@ pub fn build_cutoff_timezone_cmds(db: Option<&Value>) -> Vec<String> {
     for h in 1..=3 {
         parts.push(format!("Hol{h}Time1=0\tHol{h}Time2=0\tHol{h}Time3=0"));
     }
+    let acc_parts: Vec<String> = days
+        .iter()
+        .enumerate()
+        .map(|(idx, dn)| {
+            let (st, en) = if enabled && wk.contains(&idx) { (0, 0) } else { (start_num, end_num) };
+            format!("{dn}Start={st:04}\t{dn}End={en:04}")
+        })
+        .collect();
     let body = parts.join("\t");
+    let acc_body = acc_parts.join("\t");
     vec![
         format!("DATA UPDATE timezone TimezoneId=1\t{body}"),
         format!("DATA UPDATE TIMEZONE TimezoneId=1\t{body}"),
+        format!("DATA UPDATE AccTimeZone UID=1\t{acc_body}"),
         "DATA UPDATE AccGroup ID=1\tVerify=0\tValidHoliday=0\tTZ=1;1;0;0".to_string(),
+        "RELOAD OPTIONS".to_string(),
     ]
 }
 

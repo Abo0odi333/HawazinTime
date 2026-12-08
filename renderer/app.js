@@ -168,11 +168,40 @@ const DEFAULT_SMS = {
   autoLateEnabled: false,
   autoAbsentEnabled: false,
   autoSendTime: '08:35',
-  lateTemplate: 'ولي أمر الطالب {الاسم}، نحيطكم علماً بتأخر ابنكم {اليوم} لمدة {التأخير}.',
-  absentTemplate: 'ولي أمر الطالب {الاسم}، نحيطكم علماً بغياب ابنكم {اليوم}.',
+  lateTemplate: 'تأخر الطالب {الاسم} {اليوم} لمدة {التأخير}.',
+  absentTemplate: 'تغيب الطالب {الاسم} {اليوم}.',
   lastSentLateDate: '',
   lastSentAbsentDate: ''
 };
+function smsSegMeta(tmpl) {
+  const sample = String(tmpl || '')
+    .replace(/\{الاسم\}/g, 'عبدالله محمد الأحمد')
+    .replace(/\{اليوم\}/g, 'الأربعاء')
+    .replace(/\{التأخير\}/g, '15 دقيقة')
+    .replace(/\{التاريخ\}/g, '2026-12-08');
+  const rawLen = String(tmpl || '').length;
+  const estLen = sample.length;
+  const isUnicode = /[^\u0000-\u007F]/.test(sample);
+  const single = isUnicode ? 70 : 160;
+  const multi = isUnicode ? 67 : 153;
+  const segs = estLen === 0 ? 0 : (estLen <= single ? 1 : Math.ceil(estLen / multi));
+  const segLbl = segs <= 1 ? 'مقطع واحد' : (segs === 2 ? 'مقطعان' : `${segs} مقاطع`);
+  const color = segs <= 1 ? 'var(--green,#16a34a)' : (segs === 2 ? 'var(--amb,#d97706)' : 'var(--red,#dc2626)');
+  return { rawLen, estLen, single, segs, html: `<span style="color:${color};font-weight:600">${estLen} حرف (تقديري) • ${segLbl}</span> <span style="opacity:.75">(القالب: ${rawLen} حرف • حد المقطع: ${single})</span>` };
+}
+function fetchSmsBalanceAuto(force) {
+  const sm = getSms();
+  if (!sm.enabled || !sm.token || !window.api.smsBalance) return;
+  const now = Date.now();
+  if (!force && ui._smsBalAt && (now - ui._smsBalAt) < 15000) return;
+  ui._smsBalAt = now;
+  ui.smsBalLoading = true;
+  window.api.smsBalance(sm.apiBase, sm.token).then(r => {
+    ui.smsBalLoading = false;
+    ui.smsBal = r;
+    if (ui.page === 'sms') render();
+  }).catch(() => { ui.smsBalLoading = false; });
+}
 function getSms() {
   if (!db.settings.sms) db.settings.sms = Object.assign({}, DEFAULT_SMS);
   const s = db.settings.sms;
@@ -1044,7 +1073,7 @@ function reportPage(kind) {
   const dailyNotice = isDailyOff
     ? `<div class="card pad" style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-color:var(--g);background:var(--ghost)"><div><b>يوم إجازة (${DAYS[L.parseDay(from).getDay()]} ${from})</b><div class="note" style="margin:2px 0 0">لا يُحتسب الغياب في أيام الإجازة الأسبوعية أو الرسمية — تظهر هنا البصمات الفعلية فقط.</div></div><button class="btn sm ghost" data-go="shifts">تعديل أيام الإجازة</button></div>`
     : (kind === 'daily' && sm.pending > 0 ? `<div class="card pad" style="margin-bottom:14px;border-color:var(--line)"><b>وقت التحضير لا يزال مفتوحاً</b><div class="note" style="margin:2px 0 0">يوجد <b>${sm.pending}</b> طالب بانتظار البصمة — يُحتسب الغياب تلقائياً بعد انتهاء وقت التأخير.</div></div>` : '');
-  return head(titles[kind], kind === 'daily' ? from : `من ${from} إلى ${to}`, `${(kind === 'absent' || kind === 'late') ? '<button class="btn" data-act="expSms">إصدار SMS</button>' : ''}<button class="btn ghost" data-act="expReport">تصدير Excel</button><button class="btn ghost" data-act="print">طباعة</button>`) +
+  return head(titles[kind], kind === 'daily' ? from : `من ${from} إلى ${to}`, `${(kind === 'absent' || kind === 'late') ? '<button class="btn" data-act="sendSmsReport">إرسال SMS</button><button class="btn ghost" data-act="expSms">تصدير نص SMS</button>' : ''}<button class="btn ghost" data-act="expReport">تصدير Excel</button><button class="btn ghost" data-act="print">طباعة</button>`) +
     dailyNotice +
     `<div class="bar">${kind === 'daily' ? `<input type="date" data-f="rfrom" value="${from}">` : `<label>من</label><input type="date" data-f="rfrom" value="${from}"><label>إلى</label><input type="date" data-f="rto" value="${to}">`}
       ${kind === 'daily' ? `<select data-f="rst"><option value="">كل الحالات</option>${['present', 'late', ...(ab ? ['absent'] : []), 'pending'].map(k => `<option value="${k}" ${st === k ? 'selected' : ''}>${STATUS[k]}</option>`).join('')}</select>` : ''}
@@ -1340,16 +1369,50 @@ PAGES.sms = () => {
         </div>
       </div>
       <div style="display:grid;gap:12px">
-        <div class="fld"><label>قالب رسالة التأخير</label><textarea data-sms="lateTmpl" rows="2">${esc(sm.lateTemplate)}</textarea></div>
-        <div class="fld"><label>قالب رسالة الغياب</label><textarea data-sms="absentTmpl" rows="2">${esc(sm.absentTemplate)}</textarea></div>
+        <div class="fld">
+          <label>قالب رسالة التأخير</label>
+          <textarea data-sms="lateTmpl" rows="2">${esc(sm.lateTemplate)}</textarea>
+          <div id="smsLateMeta" class="note" style="margin:4px 0 0">${smsSegMeta(sm.lateTemplate).html}</div>
+        </div>
+        <div class="fld">
+          <label>قالب رسالة الغياب</label>
+          <textarea data-sms="absentTmpl" rows="2">${esc(sm.absentTemplate)}</textarea>
+          <div id="smsAbsentMeta" class="note" style="margin:4px 0 0">${smsSegMeta(sm.absentTemplate).html}</div>
+        </div>
         <div class="note" style="margin:0;line-height:1.8"><b>المتغيرات المتاحة في القوالب:</b> <code>{الاسم}</code> (اسم الطالب) • <code>{اليوم}</code> (اسم اليوم) • <code>{التأخير}</code> (مدة التأخير) • <code>{التاريخ}</code> (تاريخ اليوم)</div>
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <button class="btn" data-act="saveSms">حفظ إعدادات SMS</button>
+        <button class="btn ghost" data-act="resetSmsTmpl">قوالب افتراضية (مقطع واحد)</button>
         <button class="btn ghost" data-act="testSms">إرسال رسالة تجريبية</button>
         <button class="btn ghost" data-act="sendSmsLate">إرسال رسائل التأخير اليوم</button>
         <button class="btn ghost" data-act="sendSmsAbsent">إرسال رسائل الغياب اليوم</button>
       </div>
+      <hr style="border:0;border-top:1px solid var(--line);width:100%;margin:0">
+      ${(() => {
+        const logs = Array.isArray(db.smsLogs) ? db.smsLogs : [];
+        const lf = ui.f.smsLogKind || '';
+        const shown = lf ? logs.filter(x => x.kind === lf) : logs;
+        const kindLbl = { late: 'تأخير', absent: 'غياب', test: 'تجريبي' };
+        const kindCls = { late: 'b-late', absent: 'b-absent', test: 'b-pending' };
+        return `<div style="display:grid;gap:10px">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <b>سجل الرسائل المرسلة (${shown.length})</b>
+            <div style="display:flex;gap:8px;align-items:center">
+              <select data-f="smsLogKind" style="padding:5px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--txt);font-size:13px">
+                <option value="">كل الأنواع</option>
+                <option value="late" ${lf === 'late' ? 'selected' : ''}>تأخير</option>
+                <option value="absent" ${lf === 'absent' ? 'selected' : ''}>غياب</option>
+                <option value="test" ${lf === 'test' ? 'selected' : ''}>تجريبي</option>
+              </select>
+              ${logs.length ? `<button class="btn sm danger" data-act="clearSmsLogs">مسح السجل</button>` : ''}
+            </div>
+          </div>
+          ${shown.length
+            ? `<div class="card">${table([{ h: 'الوقت' }, { h: 'النوع' }, { h: 'الطالب' }, { h: 'الجوال' }, { h: 'نص الرسالة' }, { h: 'الحالة' }], shown.slice(0, 100).map(x => `<tr><td dir="ltr" style="text-align:right;white-space:nowrap">${L.dayKey(x.ts)} ${fmtTime(x.ts, true)}</td><td><span class="badge ${kindCls[x.kind] || 'b-pending'}">${kindLbl[x.kind] || x.kind}</span></td><td><b>${esc(x.name || '-')}</b></td><td dir="ltr" style="text-align:right">${esc(x.phone || '-')}</td><td style="white-space:normal;max-width:300px">${esc(x.message || '')}</td><td>${x.status === 'ok' ? '<span class="badge b-online">تم الإرسال</span>' : `<span class="badge b-offline" title="${esc(x.error || '')}">فشل${x.error ? ': ' + esc(x.error) : ''}</span>`}</td></tr>`))}</div>`
+            : `<div class="note">لم يتم إرسال أي رسائل SMS بعد.</div>`}
+        </div>`;
+      })()}
     </div>` : ''}
   </div></div>`;
 };
@@ -1592,16 +1655,10 @@ function render() {
     window.api.tgStatus().then(st => { if (JSON.stringify(ui.tgSt) !== JSON.stringify(st)) { ui.tgSt = st; render(); } });
   }
   if (ui.page === 'sms') {
-    const sm = getSms();
-    if (sm.enabled && sm.token && !ui._smsBalFetched && window.api.smsBalance) {
-      ui._smsBalFetched = true;
-      ui.smsBalLoading = true;
-      window.api.smsBalance(sm.apiBase, sm.token).then(r => {
-        ui.smsBalLoading = false;
-        ui.smsBal = r;
-        if (ui.page === 'sms') render();
-      }).catch(() => { ui.smsBalLoading = false; });
-    }
+    fetchSmsBalanceAuto(false);
+    const lt = $('[data-sms=lateTmpl]'), at = $('[data-sms=absentTmpl]');
+    if (lt) lt.oninput = () => { const el = $('#smsLateMeta'); if (el) el.innerHTML = smsSegMeta(lt.value).html; };
+    if (at) at.oninput = () => { const el = $('#smsAbsentMeta'); if (el) el.innerHTML = smsSegMeta(at.value).html; };
   }
   if ((ui.page === 'dashboard' || ui.page === 'devices' || ui.page === 'adms' || ui.page === 'cmdLog' || ui.page === 'students') && window.api.admsStatus) {
     // منع تكرار الطلب مع كل حرف بحث أو رسم سريع (حد أدنى 3 ثوانٍ بين الطلبات)
@@ -2706,10 +2763,11 @@ const A = {
   toggleSms: async el => {
     const sm = getSms();
     sm.enabled = !!el.checked;
-    ui._smsBalFetched = false;
+    ui._smsBalAt = 0;
     await window.api.save(db);
     toast(sm.enabled ? 'تم تفعيل رسائل SMS' : 'تم إيقاف رسائل SMS', 'ok');
     render();
+    if (sm.enabled) fetchSmsBalanceAuto(true);
   },
   saveSms: async () => {
     const sm = getSms();
@@ -2723,24 +2781,32 @@ const A = {
     if ($('[data-sms=absentTmpl]')) sm.absentTemplate = $('[data-sms=absentTmpl]').value.trim() || DEFAULT_SMS.absentTemplate;
     await window.api.save(db);
     toast('تم حفظ إعدادات SMS', 'ok');
-    if (sm.token && window.api.smsBalance) {
-      ui.smsBalLoading = true; render();
-      ui.smsBal = await window.api.smsBalance(sm.apiBase, sm.token);
-      ui.smsBalLoading = false;
-      ui._smsBalFetched = true;
-    }
+    fetchSmsBalanceAuto(true);
     render();
   },
+  resetSmsTmpl: async () => {
+    const sm = getSms();
+    sm.lateTemplate = DEFAULT_SMS.lateTemplate;
+    sm.absentTemplate = DEFAULT_SMS.absentTemplate;
+    await window.api.save(db);
+    toast('تمت استعادة القوالب الافتراضية (مقطع واحد)', 'ok');
+    render();
+  },
+  clearSmsLogs: () => modal('مسح سجل الرسائل', 'هل تريد مسح سجل رسائل SMS المرسلة؟', async () => {
+    db.smsLogs = [];
+    await window.api.save(db);
+    toast('تم مسح سجل الرسائل', 'ok');
+    render();
+  }, 'نعم، امسح'),
   refreshSmsBal: async () => {
     const sm = getSms();
     const tok = $('[data-sms=token]') ? $('[data-sms=token]').value.trim() : sm.token;
     const base = $('[data-sms=apiBase]') ? ($('[data-sms=apiBase]').value.trim() || DEFAULT_SMS.apiBase) : sm.apiBase;
     if (!tok) { toast('أدخل التوكن أولاً', 'err'); return; }
-    ui.smsBalLoading = true; render();
+    ui.smsBalLoading = true; ui._smsBalAt = Date.now(); render();
     const r = await window.api.smsBalance(base, tok);
     ui.smsBalLoading = false;
     ui.smsBal = r;
-    ui._smsBalFetched = true;
     if (!r.ok) toast(r.error || 'تعذر التحقق من الرصيد', 'err');
     render();
   },
@@ -2750,15 +2816,37 @@ const A = {
     const snd = $('[data-sms=sender]') ? $('[data-sms=sender]').value.trim() : sm.sender;
     const base = $('[data-sms=apiBase]') ? ($('[data-sms=apiBase]').value.trim() || DEFAULT_SMS.apiBase) : sm.apiBase;
     if (!tok || !snd) { toast('أدخل التوكن واسم المرسل أولاً', 'err'); return; }
-    modal('إرسال رسالة تجريبية', fld('رقم الجوال (مثال: 05xxxxxxxx)', 'phone', '', 'dir="ltr"') + fld('نص الرسالة', 'msg', 'رسالة تجريبية من نظام HawazinTime للحضور والانصراف.'), async v => {
+    modal('إرسال رسالة تجريبية', fld('رقم الجوال (مثال: 05xxxxxxxx)', 'phone', '', 'dir="ltr"') + fld('نص الرسالة', 'msg', 'رسالة تجريبية من HawazinTime.'), async v => {
       const ph = v.phone.trim(); const msg = v.msg.trim();
       if (!ph) { toast('أدخل رقم الجوال', 'err'); return false; }
-      const r = await window.api.smsSendTest(base, tok, snd, ph, msg || 'رسالة تجريبية من HawazinTime');
+      const r = await window.api.smsSendTest(base, tok, snd, ph, msg || 'رسالة تجريبية من HawazinTime.');
       if (!r.ok) { toast(r.error || 'فشل إرسال الرسالة التجريبية', 'err'); return false; }
       toast('تم إرسال الرسالة التجريبية بنجاح', 'ok');
-      ui._smsBalFetched = false;
+      fetchSmsBalanceAuto(true);
       render();
     }, 'إرسال');
+  },
+  sendSmsReport: async () => {
+    const sm = getSms();
+    if (!sm.enabled || !sm.token || !sm.sender) {
+      toast('فعّل رسائل SMS وأدخل التوكن واسم المرسل من النظام ← رسائل SMS أولاً', 'err');
+      return;
+    }
+    const kind = ui.rep && ui.rep.kind === 'late' ? 'late' : 'absent';
+    const rows = (ui.rep && ui.rep.rows) || [];
+    if (!rows.length) { toast('لا توجد صفوف في التقرير الحالي', 'ok'); return; }
+    const phones = new Map(db.students.map(s => [String(s.id), (s.phone || '').trim()]));
+    const recipients = rows.map(r => ({ id: r.id, name: r.name, phone: phones.get(String(r.id)) || '', date: r.date, lateMin: r.lateMin || 0 }));
+    const withPhone = recipients.filter(r => r.phone.length >= 9).length;
+    if (!withPhone) { toast(`لا توجد أرقام جوال مسجّلة للطلاب الظاهرين (${rows.length})`, 'err'); return; }
+    const lbl = kind === 'late' ? 'التأخير' : 'الغياب';
+    modal(`إرسال رسائل SMS (${lbl})`, `سيتم إرسال رسائل SMS إلى <b>${withPhone}</b> ولي أمر (من أصل ${rows.length} في القائمة الحالية). هل تريد المتابعة؟`, async () => {
+      toast(`جاري إرسال رسائل ${lbl}...`, 'ok');
+      const r = await window.api.smsSendCustom(kind, recipients);
+      if (!r.ok && !r.sent) { toast(r.error || 'فشل إرسال الرسائل', 'err'); return; }
+      toast(`تم إرسال ${r.sent || 0} رسالة${r.failed ? ` • فشل ${r.failed}` : ''}${r.skippedNoPhone ? ` • بدون رقم ${r.skippedNoPhone}` : ''}`, r.failed ? 'err' : 'ok');
+      fetchSmsBalanceAuto(true);
+    }, 'إرسال الآن');
   },
   sendSmsLate: async () => {
     await ACT.saveSms();
@@ -2773,7 +2861,7 @@ const A = {
       const r = await window.api.smsSendBatch('late');
       if (!r.ok && !r.sent) { toast(r.error || 'فشل إرسال الرسائل', 'err'); return; }
       toast(`تم إرسال ${r.sent || 0} رسالة${r.failed ? ` • فشل ${r.failed}` : ''}${r.skippedNoPhone ? ` • بدون رقم ${r.skippedNoPhone}` : ''}`, r.failed ? 'err' : 'ok');
-      ui._smsBalFetched = false;
+      fetchSmsBalanceAuto(true);
       render();
     }, 'إرسال الآن');
   },
@@ -2790,7 +2878,7 @@ const A = {
       const r = await window.api.smsSendBatch('absent');
       if (!r.ok && !r.sent) { toast(r.error || 'فشل إرسال الرسائل', 'err'); return; }
       toast(`تم إرسال ${r.sent || 0} رسالة${r.failed ? ` • فشل ${r.failed}` : ''}${r.skippedNoPhone ? ` • بدون رقم ${r.skippedNoPhone}` : ''}`, r.failed ? 'err' : 'ok');
-      ui._smsBalFetched = false;
+      fetchSmsBalanceAuto(true);
       render();
     }, 'إرسال الآن');
   },
@@ -3450,6 +3538,7 @@ document.addEventListener('dragend', () => {
     const lc = $('#liveClock'); if (lc) lc.textContent = txt;
   };
   tick(); setInterval(tick, 1000);
+  setInterval(() => { if (ui.page === 'sms') fetchSmsBalanceAuto(true); }, 60000);
   const splashHtml = $('#splash') ? $('#splash').outerHTML : '';
   let splashT1 = null, splashT2 = null;
   function playSplash(ms = 3650, fresh = true) {

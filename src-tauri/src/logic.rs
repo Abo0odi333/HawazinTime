@@ -275,9 +275,25 @@ pub fn build_report(db: &Value, from: &str, to: &str, now: i64, include_off_day_
                         early_min = 0;
                         manual = true;
                     } else if ov_status == Some("present") {
+                        let ov_at = ov.and_then(|v| v.get("at")).and_then(|v| v.as_i64());
                         status = "present".to_string();
-                        first_ms = first_ms.or_else(|| prep_ms(&d, shift));
+                        first_ms = ov_at.or(first_ms).or_else(|| prep_ms(&d, shift));
                         late_min = 0;
+                        early_min = 0;
+                        manual = true;
+                    } else if ov_status == Some("late") {
+                        let lm = ov.and_then(|v| v.get("lateMin")).and_then(|v| v.as_i64()).unwrap_or(1).max(1);
+                        let ov_at = ov.and_then(|v| v.get("at")).and_then(|v| v.as_i64());
+                        status = "late".to_string();
+                        first_ms = ov_at.or_else(|| {
+                            let tot = late_from + lm as i32;
+                            let hh = (tot / 60).clamp(0, 23) as u32;
+                            let mm = (tot % 60).clamp(0, 59) as u32;
+                            parse_day(&d).and_then(|nd| nd.and_hms_opt(hh, mm, 0))
+                                .and_then(|ndt| Local.from_local_datetime(&ndt).single())
+                                .map(|dt| dt.timestamp_millis())
+                        });
+                        late_min = lm;
                         early_min = 0;
                         manual = true;
                     }

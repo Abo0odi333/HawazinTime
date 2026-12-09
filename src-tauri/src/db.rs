@@ -194,6 +194,30 @@ pub fn get_snapshot(load_id: &str) -> Option<(Value, String)> {
     })
 }
 
+pub fn update_snapshot(load_id: &str, db: &Value, host_rev: &str) {
+    if load_id.is_empty() {
+        return;
+    }
+    if let Ok(mut st) = DB_STATE.lock() {
+        for (id, snap, hr) in st.snapshots.iter_mut() {
+            if id == load_id {
+                *snap = db.clone();
+                if !host_rev.is_empty() {
+                    *hr = host_rev.to_string();
+                }
+                break;
+            }
+        }
+    }
+}
+
+pub fn clear_remote_snapshots() {
+    if let Ok(mut st) = DB_STATE.lock() {
+        st.last_remote_load = None;
+        st.snapshots.retain(|(id, _, _)| !id.starts_with("remote:"));
+    }
+}
+
 pub fn append_activity_log(db: &mut Value, kind: &str, text: &str) {
     let Some(obj) = db.as_object_mut() else {
         return;

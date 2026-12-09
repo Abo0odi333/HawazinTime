@@ -424,9 +424,12 @@ async fn handle_tg_update(token: &str, upd: &Value) {
         if data == "rep:summary" {
             let _ = tg_call(token, "answerCallbackQuery", json!({"callback_query_id": cqid})).await;
             let _ = tg_call(token, "sendMessage", json!({"chat_id": cid, "text": build_today_summary_text(&db)})).await;
-            append_activity_log(&mut db, "tg", &format!("تيليجرام: طلب {who} ملخص اليوم"));
-            let _ = write_db_file(&db);
-            emit_db_reload();
+            crate::adms::flush_adms_db_now();
+            if let Some(mut fresh) = read_db_file() {
+                append_activity_log(&mut fresh, "tg", &format!("تيليجرام: طلب {who} ملخص اليوم"));
+                let _ = write_db_file(&fresh);
+                emit_db_reload();
+            }
         } else if data == "rep:monthly" {
             let _ = tg_call(token, "answerCallbackQuery", json!({"callback_query_id": cqid, "text": "جاري تجهيز التقرير الشهري..."})).await;
             if let Ok((empty, buf, cnt, month, file)) = build_tg_monthly_xlsx(&db) {
@@ -436,9 +439,12 @@ async fn handle_tg_update(token: &str, upd: &Value) {
                     let _ = tg_send_doc(token, &cid, &file, buf, &format!("📅 التقرير الشهري — {month} ({cnt} طالب)")).await;
                 }
             }
-            append_activity_log(&mut db, "tg", &format!("تيليجرام: طلب {who} التقرير الشهري"));
-            let _ = write_db_file(&db);
-            emit_db_reload();
+            crate::adms::flush_adms_db_now();
+            if let Some(mut fresh) = read_db_file() {
+                append_activity_log(&mut fresh, "tg", &format!("تيليجرام: طلب {who} التقرير الشهري"));
+                let _ = write_db_file(&fresh);
+                emit_db_reload();
+            }
         } else if let Some(kind) = data.strip_prefix("rep:") {
             let _ = tg_call(token, "answerCallbackQuery", json!({"callback_query_id": cqid, "text": "جاري تجهيز ملف Excel..."})).await;
             if let Ok(res) = build_tg_daily_xlsx(kind, &db) {
@@ -447,9 +453,12 @@ async fn handle_tg_update(token: &str, upd: &Value) {
                 } else {
                     let _ = tg_send_doc(token, &cid, &res.file, res.buffer, &format!("📄 {} — {} ({} طالب)", res.title, res.today, res.count)).await;
                 }
-                append_activity_log(&mut db, "tg", &format!("تيليجرام: طلب {who} {}", res.title));
-                let _ = write_db_file(&db);
-                emit_db_reload();
+                crate::adms::flush_adms_db_now();
+                if let Some(mut fresh) = read_db_file() {
+                    append_activity_log(&mut fresh, "tg", &format!("تيليجرام: طلب {who} {}", res.title));
+                    let _ = write_db_file(&fresh);
+                    emit_db_reload();
+                }
             }
         }
         return;

@@ -48,8 +48,11 @@ pub struct AdmsState {
     pub dirty_db: Option<Value>,
     pub dirty_first_ts: i64,
     pub pending_punch_log: usize,
+    pub server_gen: u64,
     pub app: Option<AppHandle>,
 }
+
+static ADMS_DB_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
 pub static ADMS_STATE: Lazy<Mutex<AdmsState>> = Lazy::new(|| {
     Mutex::new(AdmsState {
@@ -68,6 +71,7 @@ pub static ADMS_STATE: Lazy<Mutex<AdmsState>> = Lazy::new(|| {
         dirty_db: None,
         dirty_first_ts: 0,
         pending_punch_log: 0,
+        server_gen: 0,
         app: None,
     })
 });
@@ -502,9 +506,10 @@ fn parse_kv_line(line: &str) -> HashMap<String, String> {
 
 fn touch_adms_device(db: &mut Value, sn: &str, req_ip: &str) -> (String, String) {
     let ip = req_ip.trim_start_matches("::ffff:").to_string();
-    let devs = db
-        .as_object_mut()
-        .unwrap()
+    let Some(db_obj) = db.as_object_mut() else {
+        return (sn.to_string(), sn.to_string());
+    };
+    let devs = db_obj
         .entry("devices".to_string())
         .or_insert_with(|| Value::Array(Vec::new()));
     if let Some(arr) = devs.as_array_mut() {
@@ -543,15 +548,18 @@ fn touch_adms_device(db: &mut Value, sn: &str, req_ip: &str) -> (String, String)
 }
 
 fn handle_adms_post_data(sn: &str, table: &str, raw_body: &str, req_ip: &str) {
-    let (mut db, pull_active, app_opt) = {
+    let _db_guard = ADMS_DB_LOCK.lock();
+    let (mut db, was_dirty, pull_active, app_opt) = {
         let Ok(mut st) = ADMS_STATE.lock() else {
             return;
         };
-        let db_opt = st.dirty_db.take().or_else(read_db_file);
+        let taken = st.dirty_db.take();
+        let was_d = taken.is_some();
+        let db_opt = taken.or_else(read_db_file);
         let Some(d) = db_opt else {
             return;
         };
-        (d, now_ms() < st.pull_until, st.app.clone())
+        (d, was_d, now_ms() < st.pull_until, st.app.clone())
     };
 
     let (dev_id, _dev_name) = touch_adms_device(&mut db, sn, req_ip);
@@ -819,7 +827,7 @@ fn handle_adms_post_data(sn: &str, table: &str, raw_body: &str, req_ip: &str) {
         }
     }
 
-    if dirty {
+    if dirty || was_dirty {
         if let Ok(mut st) = ADMS_STATE.lock() {
             st.dirty_db = Some(db);
             st.pending_punch_log += new_punches;
@@ -954,13 +962,19 @@ pub fn start_adms_server() {
         .clamp(1, 65535) as u16;
 
     let (tx, rx) = oneshot::channel::<()>();
-    if let Ok(mut st) = ADMS_STATE.lock() {
+    let my_gen = if let Ok(mut st) = ADMS_STATE.lock() {
         st.port = port;
         st.error.clear();
         st.shutdown_tx = Some(tx);
-    }
+        st.server_gen += 1;
+        st.server_gen
+    } else {
+        return;
+    };
 
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
+        // Give previous listener a brief moment to release the port on restart
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
         let app = Router::new()
             .route("/iclock/cdata", get(adms_cdata_get).post(adms_cdata_post))
             .route("/iclock/getrequest", get(adms_getrequest))
@@ -971,27 +985,37 @@ pub fn start_adms_server() {
         match tokio::net::TcpListener::bind(addr).await {
             Ok(listener) => {
                 if let Ok(mut st) = ADMS_STATE.lock() {
+                    if st.server_gen != my_gen {
+                        return;
+                    }
                     st.running = true;
                     st.error.clear();
                 }
+                notify_adms_progress();
                 let _ = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
                     .with_graceful_shutdown(async {
                         let _ = rx.await;
                     })
                     .await;
                 if let Ok(mut st) = ADMS_STATE.lock() {
-                    st.running = false;
+                    if st.server_gen == my_gen {
+                        st.running = false;
+                    }
                 }
+                notify_adms_progress();
             }
             Err(e) => {
                 if let Ok(mut st) = ADMS_STATE.lock() {
-                    st.running = false;
-                    st.error = if e.kind() == std::io::ErrorKind::AddrInUse {
-                        format!("المنفذ {port} مستخدم بالفعل")
-                    } else {
-                        e.to_string()
-                    };
+                    if st.server_gen == my_gen {
+                        st.running = false;
+                        st.error = if e.kind() == std::io::ErrorKind::AddrInUse {
+                            format!("المنفذ {port} مستخدم بالفعل")
+                        } else {
+                            e.to_string()
+                        };
+                    }
                 }
+                notify_adms_progress();
             }
         }
     });
@@ -1010,6 +1034,8 @@ fn mark_sn_seen(sn: &str, req_ip: &str) {
         st.alerted_offline.remove(sn)
     };
     if was_alerted {
+        let _db_guard = ADMS_DB_LOCK.lock();
+        flush_adms_db_now();
         if let Some(mut cur_db) = read_db_file() {
             let (_id, nm) = touch_adms_device(&mut cur_db, sn, req_ip);
             append_activity_log(&mut cur_db, "sync", &format!("ADMS: عودة اتصال جهاز البصمة {nm} ({sn})"));
@@ -1037,6 +1063,8 @@ async fn adms_cdata_get(
     mark_sn_seen(&sn, &ip);
     let mut tz = 3;
     if !sn.is_empty() {
+        let _db_guard = ADMS_DB_LOCK.lock();
+        flush_adms_db_now();
         if let Some(mut cur_db) = read_db_file() {
             touch_adms_device(&mut cur_db, &sn, &ip);
             tz = get_adms_timezone(Some(&cur_db));
@@ -1141,7 +1169,7 @@ async fn adms_devicecmd(
         let low = body.to_lowercase();
         let needle = format!("{}=", key.to_lowercase());
         let pos = low.find(&needle)?;
-        let rest = &body[pos + needle.len()..];
+        let rest = &low[pos + needle.len()..];
         let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
         digits.parse::<u64>().ok()
     };
@@ -1149,6 +1177,7 @@ async fn adms_devicecmd(
     let f_cnt = find_num("FPCount");
     let t_cnt = find_num("TransactionCount").or_else(|| find_num("AttLogCount"));
     if !sn.is_empty() && (u_cnt.is_some() || f_cnt.is_some() || t_cnt.is_some()) {
+        let _db_guard = ADMS_DB_LOCK.lock();
         let db_opt = ADMS_STATE
             .lock()
             .ok()
@@ -1236,32 +1265,37 @@ pub async fn check_adms_heartbeat() {
     if overdue.is_empty() {
         return;
     }
-    let Some(mut db) = read_db_file() else {
-        return;
-    };
-    let mut alerts = Vec::new();
-    for sn in overdue {
-        if let Ok(mut st) = ADMS_STATE.lock() {
-            st.alerted_offline.insert(sn.clone());
-        }
-        let mut nm = sn.clone();
-        if let Some(devs) = db.get_mut("devices").and_then(|v| v.as_array_mut()) {
-            if let Some(dev) = devs.iter_mut().find(|d| d.get("sn").and_then(|v| v.as_str()) == Some(sn.as_str())) {
-                dev["status"] = json!("offline");
-                if let Some(n) = dev.get("name").and_then(|v| v.as_str()) {
-                    nm = n.to_string();
+    let alerts = {
+        let _db_guard = ADMS_DB_LOCK.lock();
+        flush_adms_db_now();
+        let Some(mut db) = read_db_file() else {
+            return;
+        };
+        let mut alerts = Vec::new();
+        for sn in overdue {
+            if let Ok(mut st) = ADMS_STATE.lock() {
+                st.alerted_offline.insert(sn.clone());
+            }
+            let mut nm = sn.clone();
+            if let Some(devs) = db.get_mut("devices").and_then(|v| v.as_array_mut()) {
+                if let Some(dev) = devs.iter_mut().find(|d| d.get("sn").and_then(|v| v.as_str()) == Some(sn.as_str())) {
+                    dev["status"] = json!("offline");
+                    if let Some(n) = dev.get("name").and_then(|v| v.as_str()) {
+                        nm = n.to_string();
+                    }
                 }
             }
+            append_activity_log(&mut db, "sync", &format!("تنبيه: انقطع اتصال جهاز البصمة {nm} ({sn})"));
+            alerts.push(format!("⚠️ تنبيه: انقطع اتصال جهاز البصمة «{nm}» (SN: {sn}) عن السيرفر!"));
         }
-        append_activity_log(&mut db, "sync", &format!("تنبيه: انقطع اتصال جهاز البصمة {nm} ({sn})"));
-        alerts.push(format!("⚠️ تنبيه: انقطع اتصال جهاز البصمة «{nm}» (SN: {sn}) عن السيرفر!"));
-    }
-    let _ = write_db_file(&db);
-    if let Ok(st) = ADMS_STATE.lock() {
-        if let Some(ref app) = st.app {
-            let _ = app.emit("db:reload", ());
+        let _ = write_db_file(&db);
+        if let Ok(st) = ADMS_STATE.lock() {
+            if let Some(ref app) = st.app {
+                let _ = app.emit("db:reload", ());
+            }
         }
-    }
+        alerts
+    };
     for msg in alerts {
         crate::telegram::send_alert_all(&msg).await;
     }

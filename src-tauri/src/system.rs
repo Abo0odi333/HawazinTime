@@ -168,6 +168,15 @@ pub fn set_auto_launch(_enabled: bool) -> bool {
 }
 
 #[cfg(windows)]
+fn hidden_cmd(prog: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let mut c = Command::new(prog);
+    c.creation_flags(CREATE_NO_WINDOW);
+    c
+}
+
+#[cfg(windows)]
 pub fn net_get_info() -> Value {
     let ps = r#"$cfg = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq 'Up' } | Select-Object -First 1;
 if (-not $cfg) { '{}' ; exit }
@@ -184,8 +193,8 @@ $dns = @($cfg.DNSServer.ServerAddresses | Where-Object { $_ -match '^\d+\.\d+\.\
   dns = $dns
 } | ConvertTo-Json -Compress"#;
 
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps])
+    let out = hidden_cmd("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", ps])
         .output();
     match out {
         Ok(o) => {
@@ -257,8 +266,8 @@ pub fn net_set_static_ip(opts: &Value) -> Value {
     let cmd = format!(
         "$p = Start-Process netsh -ArgumentList 'interface ip set address name=\"{safe_ad}\" static {ip} {mask} {gw}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
     );
-    match Command::new("powershell")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &cmd])
+    match hidden_cmd("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", &cmd])
         .status()
     {
         Ok(st) if st.success() => json!({"ok": true}),
@@ -294,8 +303,8 @@ pub fn net_set_dhcp(adapter: &str) -> Value {
     let cmd = format!(
         "$p = Start-Process netsh -ArgumentList 'interface ip set address name=\"{safe_ad}\" dhcp' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
     );
-    match Command::new("powershell")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &cmd])
+    match hidden_cmd("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", &cmd])
         .status()
     {
         Ok(st) if st.success() => json!({"ok": true}),

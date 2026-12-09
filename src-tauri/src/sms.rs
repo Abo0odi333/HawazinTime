@@ -369,6 +369,9 @@ pub async fn sms_send_custom(kind: &str, recipients: &[Value], db: &mut Value) -
 }
 
 pub async fn check_daily_auto_sms(app: &AppHandle) {
+    if crate::db::is_client_connected_cfg().is_some() {
+        return;
+    }
     let Some(cached) = read_db_cached() else {
         return;
     };

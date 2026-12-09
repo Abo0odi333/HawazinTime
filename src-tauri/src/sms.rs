@@ -218,6 +218,12 @@ pub async fn sms_send_one(api_base: &str, token: &str, sender: &str, phone: &str
 }
 
 pub fn append_sms_log(db: &mut Value, kind: &str, name: &str, phone: &str, message: &str, ok: bool, error: &str) {
+    let status = if ok { "ok" } else { "err" };
+    let id = format!("sms-{}-{}", now_ms(), phone);
+    insert_sms_log_entry(db, &id, kind, name, phone, message, status, error);
+}
+
+fn insert_sms_log_entry(db: &mut Value, id: &str, kind: &str, name: &str, phone: &str, message: &str, status: &str, error: &str) {
     let Some(obj) = db.as_object_mut() else {
         return;
     };
@@ -228,12 +234,13 @@ pub fn append_sms_log(db: &mut Value, kind: &str, name: &str, phone: &str, messa
         list.insert(
             0,
             json!({
+                "id": id,
                 "ts": now_ms(),
                 "kind": kind,
                 "name": name,
                 "phone": phone,
                 "message": message,
-                "status": if ok { "ok" } else { "err" },
+                "status": status,
                 "error": error
             }),
         );
@@ -243,7 +250,21 @@ pub fn append_sms_log(db: &mut Value, kind: &str, name: &str, phone: &str, messa
     }
 }
 
-pub async fn sms_send_batch(kind: &str, db: &mut Value) -> Value {
+fn update_sms_log_entry(db: &mut Value, id: &str, status: &str, error: &str) {
+    if let Some(list) = db.get_mut("smsLogs").and_then(|v| v.as_array_mut()) {
+        for it in list.iter_mut() {
+            if it.get("id").and_then(|v| v.as_str()) == Some(id) {
+                if let Some(o) = it.as_object_mut() {
+                    o.insert("status".to_string(), json!(status));
+                    o.insert("error".to_string(), json!(error));
+                }
+                break;
+            }
+        }
+    }
+}
+
+pub async fn sms_send_batch(kind: &str, db: &mut Value, app: Option<&AppHandle>) -> Value {
     let cfg = get_sms_config(db);
     if !cfg.enabled {
         return json!({"ok": false, "error": "رسائل SMS غير مفعّلة"});
@@ -265,14 +286,13 @@ pub async fn sms_send_batch(kind: &str, db: &mut Value) -> Value {
         }
     }
     let target_status = if kind == "late" { "late" } else { "absent" };
-    let tmpl = if kind == "late" { &cfg.late_template } else { &cfg.absent_template };
+    let tmpl = if kind == "late" { cfg.late_template.clone() } else { cfg.absent_template.clone() };
 
-    let mut sent = 0usize;
-    let mut failed = 0usize;
+    let mut queue: Vec<(String, String, String, String)> = Vec::new();
     let mut skipped_no_phone = 0usize;
-    let mut last_err = String::new();
+    let base_ts = now_ms();
 
-    for r in rows.iter().filter(|x| x.status == target_status) {
+    for (idx, r) in rows.iter().filter(|x| x.status == target_status).enumerate() {
         let Some(raw_ph) = phones.get(&r.id) else {
             skipped_no_phone += 1;
             continue;
@@ -288,16 +308,37 @@ pub async fn sms_send_batch(kind: &str, db: &mut Value) -> Value {
             .replace("{اليوم}", day_ar)
             .replace("{التأخير}", &late_str)
             .replace("{التاريخ}", &today);
+        let log_id = format!("sms-{base_ts}-{idx}");
+        insert_sms_log_entry(db, &log_id, target_status, &r.name, &clean, &msg, "sending", "");
+        queue.push((log_id, r.name.clone(), clean, msg));
+    }
+
+    if !queue.is_empty() {
+        let _ = write_db_file(db);
+        if let Some(a) = app {
+            let _ = a.emit("db:reload", ());
+        }
+    }
+
+    let mut sent = 0usize;
+    let mut failed = 0usize;
+    let mut last_err = String::new();
+
+    for (log_id, _name, clean, msg) in queue {
         match sms_send_one(&cfg.api_base, &cfg.token, &cfg.sender, &clean, &msg).await {
             Ok(()) => {
                 sent += 1;
-                append_sms_log(db, target_status, &r.name, &clean, &msg, true, "");
+                update_sms_log_entry(db, &log_id, "ok", "");
             }
             Err(e) => {
                 failed += 1;
-                append_sms_log(db, target_status, &r.name, &clean, &msg, false, &e);
+                update_sms_log_entry(db, &log_id, "err", &e);
                 last_err = e;
             }
+        }
+        let _ = write_db_file(db);
+        if let Some(a) = app {
+            let _ = a.emit("db:reload", ());
         }
     }
     json!({
@@ -309,7 +350,7 @@ pub async fn sms_send_batch(kind: &str, db: &mut Value) -> Value {
     })
 }
 
-pub async fn sms_send_custom(kind: &str, recipients: &[Value], db: &mut Value) -> Value {
+pub async fn sms_send_custom(kind: &str, recipients: &[Value], db: &mut Value, app: Option<&AppHandle>) -> Value {
     let cfg = get_sms_config(db);
     if !cfg.enabled {
         return json!({"ok": false, "error": "رسائل SMS غير مفعّلة — فعّلها من النظام ← رسائل SMS"});
@@ -318,15 +359,14 @@ pub async fn sms_send_custom(kind: &str, recipients: &[Value], db: &mut Value) -
         return json!({"ok": false, "error": "أدخل مفتاح الربط (Token) واسم المرسل أولاً من النظام ← رسائل SMS"});
     }
     let target_kind = if kind == "late" { "late" } else { "absent" };
-    let tmpl = if target_kind == "late" { &cfg.late_template } else { &cfg.absent_template };
+    let tmpl = if target_kind == "late" { cfg.late_template.clone() } else { cfg.absent_template.clone() };
     let fallback_day = day_key(now_ms());
 
-    let mut sent = 0usize;
-    let mut failed = 0usize;
+    let mut queue: Vec<(String, String, String, String)> = Vec::new();
     let mut skipped_no_phone = 0usize;
-    let mut last_err = String::new();
+    let base_ts = now_ms();
 
-    for rec in recipients {
+    for (idx, rec) in recipients.iter().enumerate() {
         let name = rec.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         let raw_ph = rec.get("phone").and_then(|v| v.as_str()).unwrap_or("").trim();
         let clean = norm_sa_phone(raw_ph);
@@ -347,16 +387,37 @@ pub async fn sms_send_custom(kind: &str, recipients: &[Value], db: &mut Value) -
             .replace("{اليوم}", day_ar)
             .replace("{التأخير}", &late_str)
             .replace("{التاريخ}", date_s);
+        let log_id = format!("sms-{base_ts}-{idx}");
+        insert_sms_log_entry(db, &log_id, target_kind, &name, &clean, &msg, "sending", "");
+        queue.push((log_id, name, clean, msg));
+    }
+
+    if !queue.is_empty() {
+        let _ = write_db_file(db);
+        if let Some(a) = app {
+            let _ = a.emit("db:reload", ());
+        }
+    }
+
+    let mut sent = 0usize;
+    let mut failed = 0usize;
+    let mut last_err = String::new();
+
+    for (log_id, _name, clean, msg) in queue {
         match sms_send_one(&cfg.api_base, &cfg.token, &cfg.sender, &clean, &msg).await {
             Ok(()) => {
                 sent += 1;
-                append_sms_log(db, target_kind, &name, &clean, &msg, true, "");
+                update_sms_log_entry(db, &log_id, "ok", "");
             }
             Err(e) => {
                 failed += 1;
-                append_sms_log(db, target_kind, &name, &clean, &msg, false, &e);
+                update_sms_log_entry(db, &log_id, "err", &e);
                 last_err = e;
             }
+        }
+        let _ = write_db_file(db);
+        if let Some(a) = app {
+            let _ = a.emit("db:reload", ());
         }
     }
     json!({
@@ -414,7 +475,7 @@ pub async fn check_daily_auto_sms(app: &AppHandle) {
 
     let mut changed_log = false;
     if need_late {
-        let r = sms_send_batch("late", &mut db).await;
+        let r = sms_send_batch("late", &mut db, Some(app)).await;
         let sent = r.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
         let failed = r.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
         if sent > 0 || failed > 0 {
@@ -423,7 +484,7 @@ pub async fn check_daily_auto_sms(app: &AppHandle) {
         }
     }
     if need_absent {
-        let r = sms_send_batch("absent", &mut db).await;
+        let r = sms_send_batch("absent", &mut db, Some(app)).await;
         let sent = r.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
         let failed = r.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
         if sent > 0 || failed > 0 {

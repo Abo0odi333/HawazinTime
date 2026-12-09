@@ -91,6 +91,8 @@ async fn db_load(app: AppHandle) -> Value {
                 let hv = j.get("hostVersion").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let _ = app.emit("share:versionMismatch", json!({"hostVersion": hv, "clientVersion": ver}));
                 return json!({"_versionMismatch": true, "hostVersion": hv});
+            } else if status == 401 {
+                return json!({"_unauthorized": true});
             }
         }
         return json!({"_remoteOffline": true});
@@ -538,18 +540,50 @@ fn share_forget_saved(host_ip: String) -> Value {
 
 #[tauri::command]
 async fn share_recheck_host(app: AppHandle) -> Value {
-    let Some(c) = db::is_client_connected_cfg() else {
-        return json!({"ok": false});
+    let Some(mut c) = db::is_client_connected_cfg() else {
+        return json!({"ok": false, "error": "غير متصل بجهاز رئيسي"});
     };
-    let ip = c.get("hostIp").and_then(|v| v.as_str()).unwrap_or("");
+    let ip = c.get("hostIp").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let port = c.get("hostPort").and_then(|v| v.as_u64()).unwrap_or(share::SHARE_HTTP_PORT as u64) as u16;
+    let token = c.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let cid = c.get("clientId").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let ver = app.package_info().version.to_string();
-    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(6)).build().unwrap_or_default();
-    if let Ok(r) = client.get(format!("{}/share/info", share::host_base_url(ip, port))).send().await {
+    let base = share::host_base_url(&ip, port);
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(8)).build().unwrap_or_default();
+    if let Ok(r) = client.get(format!("{base}/share/info")).send().await {
         if let Ok(j) = r.json::<Value>().await {
             let hv = j.get("hostVersion").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let matched = hv.is_empty() || hv == ver;
             if matched {
+                // Verify token is still valid on the host; if 401, transparently re-handshake over LAN
+                let rev_status = client
+                    .get(format!("{base}/share/rev"))
+                    .header("x-share-token", &token)
+                    .header("x-app-version", &ver)
+                    .send()
+                    .await
+                    .map(|resp| resp.status().as_u16())
+                    .unwrap_or(0);
+                if rev_status == 401 {
+                    if let Ok(rc) = client
+                        .post(format!("{base}/share/lan/connect"))
+                        .header("x-app-version", &ver)
+                        .json(&json!({"clientId": cid, "clientName": system::host_name()}))
+                        .send()
+                        .await
+                    {
+                        if let Ok(jd) = rc.json::<Value>().await {
+                            if jd.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                                if let Some(new_tk) = jd.get("token").and_then(|v| v.as_str()) {
+                                    if !new_tk.is_empty() {
+                                        c["token"] = json!(new_tk);
+                                        let _ = db::write_connect_cfg(&c);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 db::clear_remote_snapshots();
                 share::start_client_sync_stream();
                 let _ = app.emit("share:hostOffline", false);

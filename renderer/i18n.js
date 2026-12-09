@@ -508,7 +508,6 @@ const EXACT = {
   'مظهر': 'Appearance',
   'السيرفر': 'Server',
   'حضور': 'Attendance',
-  'تحديث': 'Update',
   'مشاركة': 'Share',
   'بحث...': 'SEARCH...',
   'وقت التحضير': 'Attendance Time',

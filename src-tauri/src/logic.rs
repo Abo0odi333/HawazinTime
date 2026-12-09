@@ -407,6 +407,12 @@ fn item_key(name: &str, it: &Value) -> String {
             let tx = obj.get("text").and_then(|v| v.as_str()).unwrap_or("");
             return format!("l:{ts}|{tp}|{tx}");
         }
+        if name == "smsLogs" {
+            let ts = obj.get("ts").map(value_to_str).unwrap_or_default();
+            let ph = obj.get("phone").and_then(|v| v.as_str()).unwrap_or("");
+            let kd = obj.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            return format!("s:{ts}|{ph}|{kd}");
+        }
     }
     format!("j:{}", serde_json::to_string(it).unwrap_or_default())
 }
@@ -592,14 +598,15 @@ pub fn apply_db_patch(target: &mut Value, patch: &Value, protect_settings: &[&st
                     next_vec.push(v);
                 }
             }
-            if name == "logs" {
+            if name == "logs" || name == "smsLogs" {
                 next_vec.sort_by(|a, b| {
                     let ta = a.get("ts").and_then(|v| v.as_i64()).unwrap_or(0);
                     let tb = b.get("ts").and_then(|v| v.as_i64()).unwrap_or(0);
                     tb.cmp(&ta)
                 });
-                if next_vec.len() > 250 {
-                    next_vec.truncate(250);
+                let cap = if name == "smsLogs" { 500 } else { 250 };
+                if next_vec.len() > cap {
+                    next_vec.truncate(cap);
                 }
             }
             *vec = next_vec;

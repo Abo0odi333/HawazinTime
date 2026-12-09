@@ -1409,7 +1409,7 @@ PAGES.sms = () => {
             </div>
           </div>
           ${shown.length
-            ? `<div class="card">${table([{ h: 'الوقت' }, { h: 'النوع' }, { h: 'الطالب' }, { h: 'الجوال' }, { h: 'نص الرسالة' }, { h: 'الحالة' }], shown.slice(0, 100).map(x => `<tr><td dir="ltr" style="text-align:right;white-space:nowrap">${L.dayKey(x.ts)} ${fmtTime(x.ts, true)}</td><td><span class="badge ${kindCls[x.kind] || 'b-pending'}">${kindLbl[x.kind] || x.kind}</span></td><td><b>${esc(x.name || '-')}</b></td><td dir="ltr" style="text-align:right">${esc(x.phone || '-')}</td><td style="white-space:normal;max-width:300px">${esc(x.message || '')}</td><td>${x.status === 'ok' ? '<span class="badge b-online">تم الإرسال</span>' : `<span class="badge b-offline" title="${esc(x.error || '')}">فشل${x.error ? ': ' + esc(x.error) : ''}</span>`}</td></tr>`))}</div>`
+            ? `<div class="card">${table([{ h: 'الوقت' }, { h: 'النوع' }, { h: 'الطالب' }, { h: 'الجوال' }, { h: 'نص الرسالة' }, { h: 'الحالة' }], shown.slice(0, 100).map(x => `<tr><td dir="ltr" style="text-align:right;white-space:nowrap">${L.dayKey(x.ts)} ${fmtTime(x.ts, true)}</td><td><span class="badge ${kindCls[x.kind] || 'b-pending'}">${kindLbl[x.kind] || x.kind}</span></td><td><b>${esc(x.name || '-')}</b></td><td dir="ltr" style="text-align:right">${esc(x.phone || '-')}</td><td style="white-space:normal;max-width:300px">${esc(x.message || '')}</td><td>${x.status === 'ok' ? '<span class="badge b-online">تم الإرسال</span>' : x.status === 'sending' ? '<span class="badge b-pending">جاري الإرسال...</span>' : `<span class="badge b-offline" title="${esc(x.error || '')}">فشل${x.error ? ': ' + esc(x.error) : ''}</span>`}</td></tr>`))}</div>`
             : `<div class="note">لم يتم إرسال أي رسائل SMS بعد.</div>`}
         </div>`;
       })()}
@@ -2862,12 +2862,13 @@ const A = {
     const withPhone = recipients.filter(r => r.phone.length >= 9).length;
     if (!withPhone) { toast(`لا توجد أرقام جوال مسجّلة للطلاب الظاهرين (${rows.length})`, 'err'); return; }
     const lbl = kind === 'late' ? 'التأخير' : 'الغياب';
-    modal(`إرسال رسائل SMS (${lbl})`, `سيتم إرسال رسائل SMS إلى <b>${withPhone}</b> ولي أمر (من أصل ${rows.length} في القائمة الحالية). هل تريد المتابعة؟`, async () => {
-      toast(`جاري إرسال رسائل ${lbl}...`, 'ok');
-      const r = await window.api.smsSendCustom(kind, recipients);
-      if (!r.ok && !r.sent) { toast(r.error || 'فشل إرسال الرسائل', 'err'); return; }
-      toast(`تم إرسال ${r.sent || 0} رسالة${r.failed ? ` • فشل ${r.failed}` : ''}${r.skippedNoPhone ? ` • بدون رقم ${r.skippedNoPhone}` : ''}`, r.failed ? 'err' : 'ok');
-      fetchSmsBalanceAuto(true);
+    modal(`إرسال رسائل SMS (${lbl})`, `سيتم إرسال رسائل SMS إلى <b>${withPhone}</b> ولي أمر (من أصل ${rows.length} في القائمة الحالية). هل تريد المتابعة؟`, () => {
+      toast(`جاري إرسال رسائل ${lbl}... يمكنك متابعة التقدم من النظام ← رسائل SMS`, 'ok');
+      window.api.smsSendCustom(kind, recipients).then(r => {
+        if (!r.ok && !r.sent) { toast(r.error || 'فشل إرسال الرسائل', 'err'); return; }
+        toast(`تم إرسال ${r.sent || 0} رسالة${r.failed ? ` • فشل ${r.failed}` : ''}${r.skippedNoPhone ? ` • بدون رقم ${r.skippedNoPhone}` : ''}`, r.failed ? 'err' : 'ok');
+        fetchSmsBalanceAuto(true);
+      });
     }, 'إرسال الآن');
   },
   sendSmsLate: async () => {
@@ -2878,13 +2879,14 @@ const A = {
     const withPhone = rows.filter(r => (phones.get(String(r.id)) || '').length >= 9).length;
     if (!rows.length) { toast('لا يوجد متأخرون اليوم', 'ok'); return; }
     if (!withPhone) { toast(`يوجد ${rows.length} متأخر اليوم لكن بدون أرقام جوال مسجّلة`, 'err'); return; }
-    modal('تأكيد إرسال رسائل التأخير', `سيتم إرسال رسائل SMS إلى <b>${withPhone}</b> ولي أمر (من أصل ${rows.length} متأخر اليوم). هل تريد المتابعة؟`, async () => {
+    modal('تأكيد إرسال رسائل التأخير', `سيتم إرسال رسائل SMS إلى <b>${withPhone}</b> ولي أمر (من أصل ${rows.length} متأخر اليوم). هل تريد المتابعة؟`, () => {
       toast('جاري إرسال رسائل التأخير...', 'ok');
-      const r = await window.api.smsSendBatch('late');
-      if (!r.ok && !r.sent) { toast(r.error || 'فشل إرسال الرسائل', 'err'); return; }
-      toast(`تم إرسال ${r.sent || 0} رسالة${r.failed ? ` • فشل ${r.failed}` : ''}${r.skippedNoPhone ? ` • بدون رقم ${r.skippedNoPhone}` : ''}`, r.failed ? 'err' : 'ok');
-      fetchSmsBalanceAuto(true);
-      render();
+      window.api.smsSendBatch('late').then(r => {
+        if (!r.ok && !r.sent) { toast(r.error || 'فشل إرسال الرسائل', 'err'); return; }
+        toast(`تم إرسال ${r.sent || 0} رسالة${r.failed ? ` • فشل ${r.failed}` : ''}${r.skippedNoPhone ? ` • بدون رقم ${r.skippedNoPhone}` : ''}`, r.failed ? 'err' : 'ok');
+        fetchSmsBalanceAuto(true);
+        render();
+      });
     }, 'إرسال الآن');
   },
   sendSmsAbsent: async () => {
@@ -2895,13 +2897,14 @@ const A = {
     const withPhone = rows.filter(r => (phones.get(String(r.id)) || '').length >= 9).length;
     if (!rows.length) { toast('لا يوجد غائبون اليوم', 'ok'); return; }
     if (!withPhone) { toast(`يوجد ${rows.length} غائب اليوم لكن بدون أرقام جوال مسجّلة`, 'err'); return; }
-    modal('تأكيد إرسال رسائل الغياب', `سيتم إرسال رسائل SMS إلى <b>${withPhone}</b> ولي أمر (من أصل ${rows.length} غائب اليوم). هل تريد المتابعة؟`, async () => {
+    modal('تأكيد إرسال رسائل الغياب', `سيتم إرسال رسائل SMS إلى <b>${withPhone}</b> ولي أمر (من أصل ${rows.length} غائب اليوم). هل تريد المتابعة؟`, () => {
       toast('جاري إرسال رسائل الغياب...', 'ok');
-      const r = await window.api.smsSendBatch('absent');
-      if (!r.ok && !r.sent) { toast(r.error || 'فشل إرسال الرسائل', 'err'); return; }
-      toast(`تم إرسال ${r.sent || 0} رسالة${r.failed ? ` • فشل ${r.failed}` : ''}${r.skippedNoPhone ? ` • بدون رقم ${r.skippedNoPhone}` : ''}`, r.failed ? 'err' : 'ok');
-      fetchSmsBalanceAuto(true);
-      render();
+      window.api.smsSendBatch('absent').then(r => {
+        if (!r.ok && !r.sent) { toast(r.error || 'فشل إرسال الرسائل', 'err'); return; }
+        toast(`تم إرسال ${r.sent || 0} رسالة${r.failed ? ` • فشل ${r.failed}` : ''}${r.skippedNoPhone ? ` • بدون رقم ${r.skippedNoPhone}` : ''}`, r.failed ? 'err' : 'ok');
+        fetchSmsBalanceAuto(true);
+        render();
+      });
     }, 'إرسال الآن');
   },
   installUpdate: async () => {

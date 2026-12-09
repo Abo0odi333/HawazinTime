@@ -677,6 +677,9 @@ pub fn stop_telegram_bot() {
 
 pub async fn start_telegram_bot() {
     stop_telegram_bot();
+    if crate::db::is_client_connected_cfg().is_some() {
+        return;
+    }
     let Some(db) = read_db_file() else {
         return;
     };
@@ -788,6 +791,9 @@ pub fn get_tg_status() -> Value {
 }
 
 pub async fn check_daily_auto_report() {
+    if crate::db::is_client_connected_cfg().is_some() {
+        return;
+    }
     let Some(cached) = read_db_cached() else {
         return;
     };

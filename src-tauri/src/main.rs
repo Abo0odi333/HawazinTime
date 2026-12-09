@@ -132,7 +132,7 @@ async fn db_save(app: AppHandle, db: Value) -> bool {
     };
     let ok = db::write_db_file(&to_write).is_ok();
     if ok {
-        db::update_snapshot(&load_id, &to_write, "");
+        db::update_snapshot(&load_id, &db, "");
     }
     ok
 }
@@ -226,8 +226,9 @@ async fn adms_status(app: AppHandle) -> Value {
 }
 
 #[tauri::command]
-fn adms_restart() -> Value {
+async fn adms_restart() -> Value {
     adms::start_adms_server();
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     adms::get_adms_status_payload()
 }
 
@@ -472,6 +473,8 @@ fn share_set_connect_mode(app: AppHandle, enabled: bool) -> Value {
         c["hostClientId"] = json!("");
         share::stop_client_sync_stream();
         let _ = db::write_connect_cfg(&c);
+        db::clear_remote_snapshots();
+        tauri::async_runtime::spawn(telegram::start_telegram_bot());
         share::notify_share_update();
         let _ = app.emit("db:reload", ());
     }
@@ -493,6 +496,7 @@ fn share_reconnect_saved(app: AppHandle, host_ip: String) -> Value {
         c["token"] = h["token"].clone();
         let _ = db::write_connect_cfg(&c);
         db::clear_remote_snapshots();
+        telegram::stop_telegram_bot();
         share::start_client_sync_stream();
         share::notify_share_update();
         let _ = app.emit("db:reload", ());
@@ -800,14 +804,14 @@ async fn sms_send_batch(app: AppHandle, kind: String) -> Value {
     };
     let res = sms::sms_send_batch(&kind, &mut db, Some(&app)).await;
     let sent = res.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
-    let failed = res.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
-    if sent > 0 || failed > 0 {
-        if sent > 0 {
+    if sent > 0 {
+        adms::flush_adms_db_now();
+        if let Some(mut fresh) = db::read_db_file() {
             let lbl = if kind == "late" { "تأخير" } else { "غياب" };
-            db::append_activity_log(&mut db, "sys", &format!("SMS يدوي ({lbl}): تم إرسال {sent} رسالة"));
+            db::append_activity_log(&mut fresh, "sys", &format!("SMS يدوي ({lbl}): تم إرسال {sent} رسالة"));
+            let _ = db::write_db_file(&fresh);
+            let _ = app.emit("db:reload", ());
         }
-        let _ = db::write_db_file(&db);
-        let _ = app.emit("db:reload", ());
     }
     res
 }
@@ -824,14 +828,14 @@ async fn sms_send_custom(app: AppHandle, kind: String, recipients: Vec<Value>) -
     };
     let res = sms::sms_send_custom(&kind, &recipients, &mut db, Some(&app)).await;
     let sent = res.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
-    let failed = res.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
-    if sent > 0 || failed > 0 {
-        if sent > 0 {
+    if sent > 0 {
+        adms::flush_adms_db_now();
+        if let Some(mut fresh) = db::read_db_file() {
             let lbl = if kind == "late" { "تأخير" } else { "غياب" };
-            db::append_activity_log(&mut db, "sys", &format!("SMS من التقرير ({lbl}): تم إرسال {sent} رسالة"));
+            db::append_activity_log(&mut fresh, "sys", &format!("SMS من التقرير ({lbl}): تم إرسال {sent} رسالة"));
+            let _ = db::write_db_file(&fresh);
+            let _ = app.emit("db:reload", ());
         }
-        let _ = db::write_db_file(&db);
-        let _ = app.emit("db:reload", ());
     }
     res
 }
@@ -901,7 +905,11 @@ async fn update_apply_downloaded(app: AppHandle, file_path: String) -> Value {
 #[tauri::command]
 async fn update_install(app: AppHandle, download_url: String) -> Value {
     IS_QUITTING.store(true, Ordering::SeqCst);
-    system::install_update(&app, &download_url).await
+    let r = system::install_update(&app, &download_url).await;
+    if r.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        IS_QUITTING.store(false, Ordering::SeqCst);
+    }
+    r
 }
 
 fn main() {

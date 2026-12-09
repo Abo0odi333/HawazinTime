@@ -94,17 +94,21 @@ pub fn read_db_file() -> Option<Value> {
 }
 
 pub fn read_db_cached() -> Option<Value> {
-    if let Ok(st) = DB_STATE.lock() {
+    let rev_before = if let Ok(st) = DB_STATE.lock() {
         if let Some((rev, ref db)) = st.read_cache {
             if rev == st.file_rev {
                 return Some(db.clone());
             }
         }
-    }
+        st.file_rev
+    } else {
+        0
+    };
     let db = read_db_file();
     if let (Some(ref d), Ok(mut st)) = (&db, DB_STATE.lock()) {
-        let rev = st.file_rev;
-        st.read_cache = Some((rev, d.clone()));
+        if st.file_rev == rev_before {
+            st.read_cache = Some((rev_before, d.clone()));
+        }
     }
     db
 }
@@ -241,22 +245,38 @@ pub fn random_hex(bytes: usize) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-pub fn read_connect_cfg() -> Value {
+static CONNECT_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+
+fn write_connect_cfg_locked(cfg: &Value) -> Result<(), String> {
+    let s = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
     let path = connect_file();
-    let mut cfg = fs::read_to_string(&path)
+    let tmp = data_dir().join(format!("connect.json.{}.{}.tmp", std::process::id(), now_ms()));
+    fs::write(&tmp, s).map_err(|e| e.to_string())?;
+    if let Err(e) = fs::rename(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+pub fn read_connect_cfg() -> Value {
+    let _guard = CONNECT_LOCK.lock();
+    let path = connect_file();
+    let existed = path.exists();
+    let parsed = fs::read_to_string(&path)
         .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .unwrap_or_else(|| {
-            json!({
-                "enabled": false,
-                "hostIp": "",
-                "hostPort": 47821,
-                "hostName": "",
-                "token": "",
-                "clientId": "",
-                "savedHosts": []
-            })
-        });
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    let mut cfg = parsed.clone().unwrap_or_else(|| {
+        json!({
+            "enabled": false,
+            "hostIp": "",
+            "hostPort": 47821,
+            "hostName": "",
+            "token": "",
+            "clientId": "",
+            "savedHosts": []
+        })
+    });
     let need_cid = cfg
         .get("clientId")
         .and_then(|v| v.as_str())
@@ -266,14 +286,16 @@ pub fn read_connect_cfg() -> Value {
         if let Some(obj) = cfg.as_object_mut() {
             obj.insert("clientId".to_string(), Value::String(random_hex(8)));
         }
-        let _ = write_connect_cfg(&cfg);
+        if !existed || parsed.is_some() {
+            let _ = write_connect_cfg_locked(&cfg);
+        }
     }
     cfg
 }
 
 pub fn write_connect_cfg(cfg: &Value) -> Result<(), String> {
-    let s = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    fs::write(connect_file(), s).map_err(|e| e.to_string())
+    let _guard = CONNECT_LOCK.lock();
+    write_connect_cfg_locked(cfg)
 }
 
 pub fn is_client_connected_cfg() -> Option<Value> {

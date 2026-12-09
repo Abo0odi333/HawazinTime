@@ -2153,14 +2153,22 @@ const A = {
       ui.versionLock = { hostVersion: r.hostVersion, clientVersion: r.clientVersion };
       return renderOverlays();
     }
-    const fresh = await window.api.load();
-    if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) {
+    let fresh = await window.api.load();
+    if (!fresh || fresh._remoteOffline || fresh._versionMismatch || fresh._unauthorized) {
+      await new Promise(res => setTimeout(res, 700));
+      fresh = await window.api.load();
+    }
+    if (fresh && !fresh._remoteOffline && !fresh._versionMismatch && !fresh._unauthorized) {
       ui.hostOffline = false;
+      ui.versionLock = null;
       db = fresh; applyLocalUiPrefsToDb(); indexKeys();
-      toast('تمت استعادة الاتصال بالجهاز الرئيسي!', 'ok');
+      try { ui.shareSt = await window.api.shareStatus(); } catch {}
+      try { if (window.api.admsStatus) ui.admsSt = await window.api.admsStatus(); } catch {}
+      toast('تمت استعادة الاتصال والمزامنة الكاملة مع الجهاز الرئيسي!', 'ok');
+      renderOverlays();
       render();
     } else {
-      toast('الجهاز الرئيسي ما زال غير متصل', 'err');
+      toast('تعذر سحب البيانات من الجهاز الرئيسي — حاول مرة أخرى بعد ثوانٍ', 'err');
     }
   },
   updateFromVersionLock: async () => {
@@ -2176,10 +2184,22 @@ const A = {
     const r = await window.api.shareRecheckHost();
     if (!r || !r.ok) return toast((r && r.error) || 'تعذر الوصول للجهاز الرئيسي', 'err');
     if (r.match) {
+      let fresh = await window.api.load();
+      if (!fresh || fresh._remoteOffline || fresh._versionMismatch || fresh._unauthorized) {
+        await new Promise(res => setTimeout(res, 700));
+        fresh = await window.api.load();
+      }
+      if (!fresh || fresh._remoteOffline || fresh._versionMismatch || fresh._unauthorized) {
+        toast('الإصدار متطابق لكن الجهاز الرئيسي ما زال يجهّز البيانات — اضغط إعادة الفحص مرة أخرى بعد ثوانٍ', 'err');
+        return;
+      }
       ui.versionLock = null;
-      const fresh = await window.api.load();
-      if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) { db = fresh; applyLocalUiPrefsToDb(); indexKeys(); }
-      toast(`تم التحقق: الإصدار متطابق الآن (v${r.hostVersion})!`, 'ok');
+      ui.hostOffline = false;
+      db = fresh; applyLocalUiPrefsToDb(); indexKeys();
+      try { ui.shareSt = await window.api.shareStatus(); } catch {}
+      try { if (window.api.admsStatus) ui.admsSt = await window.api.admsStatus(); } catch {}
+      toast(`تم التحقق والمزامنة الكاملة (v${r.hostVersion})!`, 'ok');
+      renderOverlays();
       render();
     } else {
       ui.versionLock = { hostVersion: r.hostVersion, clientVersion: r.clientVersion };

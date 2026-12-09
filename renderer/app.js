@@ -2815,16 +2815,38 @@ const A = {
     const tok = $('[data-sms=token]') ? $('[data-sms=token]').value.trim() : sm.token;
     const snd = $('[data-sms=sender]') ? $('[data-sms=sender]').value.trim() : sm.sender;
     const base = $('[data-sms=apiBase]') ? ($('[data-sms=apiBase]').value.trim() || DEFAULT_SMS.apiBase) : sm.apiBase;
+    const lateTmpl = ($('[data-sms=lateTmpl]') ? $('[data-sms=lateTmpl]').value.trim() : sm.lateTemplate) || DEFAULT_SMS.lateTemplate;
+    const absentTmpl = ($('[data-sms=absentTmpl]') ? $('[data-sms=absentTmpl]').value.trim() : sm.absentTemplate) || DEFAULT_SMS.absentTemplate;
     if (!tok || !snd) { toast('أدخل التوكن واسم المرسل أولاً', 'err'); return; }
-    modal('إرسال رسالة تجريبية', fld('رقم الجوال (مثال: 05xxxxxxxx)', 'phone', '', 'dir="ltr"') + fld('نص الرسالة', 'msg', 'رسالة تجريبية من HawazinTime.'), async v => {
-      const ph = v.phone.trim(); const msg = v.msg.trim();
+    const randSt = (db.students && db.students.length) ? db.students[Math.floor(Math.random() * db.students.length)] : { name: 'طالب تجريبي' };
+    const tStr = todayStr();
+    const dayAr = DAYS[new Date().getDay()];
+    const buildPreview = k => (k === 'absent' ? absentTmpl : lateTmpl)
+      .replace(/\{الاسم\}/g, randSt.name || 'طالب تجريبي')
+      .replace(/\{اليوم\}/g, dayAr)
+      .replace(/\{التأخير\}/g, '12 دقيقة')
+      .replace(/\{التاريخ\}/g, tStr);
+    const initMsg = buildPreview('late');
+    const body = `<div class="fld"><label>نوع القالب</label><select name="kind" id="testSmsKind"><option value="late">قالب التأخير</option><option value="absent">قالب الغياب</option></select></div>`
+      + fld('رقم الجوال للتجربة (مثال: 05xxxxxxxx)', 'phone', '', 'dir="ltr"')
+      + `<div class="fld"><label>معاينة الرسالة (طالب عشوائي: <b>${esc(randSt.name || 'طالب تجريبي')}</b>)</label><textarea name="msg" id="testSmsPreview" rows="3" readonly style="background:var(--ghost)">${esc(initMsg)}</textarea><div id="testSmsMeta" class="note" style="margin:4px 0 0">${smsSegMeta(initMsg).html}</div></div>`;
+    modal('إرسال رسالة تجريبية', body, async v => {
+      const ph = (v.phone || '').trim();
+      const msg = (v.msg || buildPreview(v.kind || 'late')).trim();
       if (!ph) { toast('أدخل رقم الجوال', 'err'); return false; }
-      const r = await window.api.smsSendTest(base, tok, snd, ph, msg || 'رسالة تجريبية من HawazinTime.');
+      const r = await window.api.smsSendTest(base, tok, snd, ph, msg);
       if (!r.ok) { toast(r.error || 'فشل إرسال الرسالة التجريبية', 'err'); return false; }
       toast('تم إرسال الرسالة التجريبية بنجاح', 'ok');
       fetchSmsBalanceAuto(true);
       render();
     }, 'إرسال');
+    const sel = $('#testSmsKind');
+    if (sel) sel.onchange = () => {
+      const txt = buildPreview(sel.value);
+      const pv = $('#testSmsPreview'), mt = $('#testSmsMeta');
+      if (pv) pv.value = txt;
+      if (mt) mt.innerHTML = smsSegMeta(txt).html;
+    };
   },
   sendSmsReport: async () => {
     const sm = getSms();

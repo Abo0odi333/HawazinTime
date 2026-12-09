@@ -27,7 +27,7 @@
   // فهرس البصمات: userId -> day -> [ms...]
   function indexPunches(punches) {
     const idx = new Map();
-    for (const p of punches) {
+    for (const p of (punches || [])) {
       const u = String(p[0]), t = p[1], k = dayKey(t);
       let byDay = idx.get(u); if (!byDay) idx.set(u, byDay = new Map());
       let arr = byDay.get(k); if (!arr) byDay.set(k, arr = []);
@@ -38,13 +38,15 @@
   }
 
   function isOffDay(dayStr, settings) {
+    const s = settings || {};
     const wd = parseDay(dayStr).getDay();
-    return (settings.weekend || []).includes(wd) || (settings.holidays || []).includes(dayStr);
+    return (s.weekend || []).includes(wd) || (s.holidays || []).includes(dayStr);
   }
 
   const modOf = ms => { const d = new Date(ms); return d.getHours() * 60 + d.getMinutes(); };
   // الوردية: prep = بدء التحضير، lateFrom = بداية احتساب التأخير، lateTo = انتهاء التأخير، end = نهاية الدوام
   function evalDay(shift, times, dayStr, nowMs, minGapMin, noAbsent) {
+    shift = shift || { prep: '06:00', lateFrom: '07:00', lateTo: '08:30', end: '13:30' };
     const prep = toMin(shift.prep || '00:00'), lateFrom = toMin(shift.lateFrom || shift.start), lateTo = toMin(shift.lateTo || '23:59'), endMin = toMin(shift.end);
     const today = dayStr === dayKey(nowMs);
     const valid = (times || []).filter(t => modOf(t) >= prep);
@@ -66,24 +68,26 @@
   function buildReport(db, from, to, opts) {
     opts = opts || {};
     const now = opts.now || Date.now();
-    const idx = indexPunches(db.punches);
-    const shifts = Object.fromEntries(db.shifts.map(s => [s.id, s]));
-    const defShift = shifts[db.settings.defaultShift] || db.shifts[0];
-    const depts = Object.fromEntries(db.departments.map(d => [d.id, d.name]));
+    const settings = (db && db.settings) || {};
+    const shiftList = (db && Array.isArray(db.shifts) && db.shifts.length) ? db.shifts : [{ id: 's1', prep: '06:00', lateFrom: '07:00', lateTo: '08:30', end: '13:30' }];
+    const idx = indexPunches(db && db.punches);
+    const shifts = Object.fromEntries(shiftList.map(s => [s.id, s]));
+    const defShift = shifts[settings.defaultShift] || shiftList[0];
+    const depts = Object.fromEntries(((db && db.departments) || []).map(d => [d.id, d.name]));
     const rows = [];
     const lastDay = dayKey(now);
     for (let d = from; d <= to; d = addDays(d, 1)) {
       if (d > lastDay) continue;
-      const offDay = isOffDay(d, db.settings);
+      const offDay = isOffDay(d, settings);
       if (offDay && !opts.includeOffDayPunches) continue;
-      for (const s of db.students) {
+      for (const s of ((db && db.students) || [])) {
         if (opts.dept && s.dept !== opts.dept) continue;
         if (opts.q && !matchQuery(s.name + ' ' + s.id, opts.q)) continue;
         const shift = shifts[s.shift] || defShift;
         const times = (idx.get(String(s.id)) || new Map()).get(d);
-        const ov = db.manualAtt && db.manualAtt[String(s.id) + '|' + d];
+        const ov = db && db.manualAtt && db.manualAtt[String(s.id) + '|' + d];
         if (offDay && !ov && (!times || !times.length)) continue;
-        let r = evalDay(shift, times, d, now, db.settings.minGap, offDay || db.settings.absenceEnabled === false);
+        let r = evalDay(shift, times, d, now, settings.minGap, offDay || settings.absenceEnabled === false);
         if (offDay && r.first) {
           r.status = 'present';
           r.lateMin = 0;

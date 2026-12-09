@@ -232,7 +232,7 @@ pub fn start_client_sync_stream() {
         (st.sync_gen, st.app.clone(), st.app_version.clone())
     };
 
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(8))
             .build()
@@ -535,7 +535,13 @@ async fn share_db_post(headers: HeaderMap, body: String) -> impl IntoResponse {
         let (patch, _) = compute_db_patch(None, &incoming, PROTECTED_SETTINGS);
         apply_db_patch(&mut cur, &patch, PROTECTED_SETTINGS);
     }
-    let _ = write_db_file(&cur);
+    if let Err(e) = write_db_file(&cur) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            json!({"ok": false, "error": e}).to_string(),
+        );
+    }
     if let Ok(st) = SHARE_STATE.lock() {
         if let Some(ref app) = st.app {
             let _ = app.emit("db:reload", ());
@@ -650,6 +656,77 @@ async fn share_adms_action(headers: HeaderMap, body: String) -> impl IntoRespons
                 json!({"ok": queued > 0, "okCount": queued, "failCount": 0, "queued": queued})
             }
         }
+        "pushUserPhoto" => {
+            let uid = pl.get("userId").map(crate::logic::value_to_str).unwrap_or_default();
+            let data_url = pl.get("dataUrl").and_then(|v| v.as_str()).unwrap_or("");
+            if uid.is_empty() {
+                json!({"ok": false})
+            } else if data_url.is_empty() {
+                let q = queue_adms_all(&format!("DATA DELETE USERPIC PIN={uid}"), None);
+                json!({"ok": q > 0, "queued": q})
+            } else if let Some((_, b64)) = data_url.split_once(',') {
+                if let Ok(raw) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64) {
+                    let q = queue_adms_all(
+                        &format!("DATA UPDATE USERPIC PIN={uid}\tFileName={uid}.jpg\tSize={}\tContent={b64}", raw.len()),
+                        None,
+                    );
+                    json!({"ok": q > 0, "queued": q})
+                } else {
+                    json!({"ok": false})
+                }
+            } else {
+                json!({"ok": false})
+            }
+        }
+        "cancelCmd" => {
+            let id = pl.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+            let ok = ADMS_STATE
+                .lock()
+                .map(|mut st| {
+                    let mut found_sn = None;
+                    if let Some(e) = st.cmd_log.iter_mut().find(|x| x.id == id && x.status == "pending") {
+                        e.status = "cancelled".into();
+                        found_sn = Some(e.sn.clone());
+                    }
+                    if let Some(sn) = found_sn {
+                        if let Some(q) = st.queues.get_mut(&sn) {
+                            q.retain(|x| x.id != id);
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if ok {
+                notify_adms_progress();
+            }
+            json!({"ok": ok})
+        }
+        "cancelAll" => {
+            let target_sn = pl.get("sn").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let cancelled = ADMS_STATE
+                .lock()
+                .map(|mut st| {
+                    let mut n = 0usize;
+                    for (sn, q) in st.queues.iter_mut() {
+                        if !target_sn.is_empty() && sn != &target_sn {
+                            continue;
+                        }
+                        n += q.len();
+                        q.clear();
+                    }
+                    for e in st.cmd_log.iter_mut() {
+                        if e.status == "pending" && (target_sn.is_empty() || e.sn == target_sn) {
+                            e.status = "cancelled".into();
+                        }
+                    }
+                    n
+                })
+                .unwrap_or(0);
+            notify_adms_progress();
+            json!({"ok": true, "cancelled": cancelled})
+        }
         "smsSendBatch" => {
             let kind = pl.get("kind").and_then(|v| v.as_str()).unwrap_or("late").to_string();
             let Some(mut d) = read_db_file() else {
@@ -658,15 +735,13 @@ async fn share_adms_action(headers: HeaderMap, body: String) -> impl IntoRespons
             let app_opt = SHARE_STATE.lock().ok().and_then(|s| s.app.clone());
             let r = crate::sms::sms_send_batch(&kind, &mut d, app_opt.as_ref()).await;
             let sent = r.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
-            let failed = r.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
-            if sent > 0 || failed > 0 {
-                if sent > 0 {
+            if sent > 0 {
+                flush_adms_db_now();
+                if let Some(mut fresh) = read_db_file() {
                     let lbl = if kind == "late" { "تأخير" } else { "غياب" };
-                    append_activity_log(&mut d, "sys", &format!("SMS يدوي ({lbl}): تم إرسال {sent} رسالة"));
-                }
-                let _ = write_db_file(&d);
-                if let Ok(st) = SHARE_STATE.lock() {
-                    if let Some(ref app) = st.app {
+                    append_activity_log(&mut fresh, "sys", &format!("SMS يدوي ({lbl}): تم إرسال {sent} رسالة"));
+                    let _ = write_db_file(&fresh);
+                    if let Some(ref app) = app_opt {
                         let _ = app.emit("db:reload", ());
                     }
                 }
@@ -682,15 +757,13 @@ async fn share_adms_action(headers: HeaderMap, body: String) -> impl IntoRespons
             let app_opt = SHARE_STATE.lock().ok().and_then(|s| s.app.clone());
             let r = crate::sms::sms_send_custom(&kind, &recipients, &mut d, app_opt.as_ref()).await;
             let sent = r.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
-            let failed = r.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
-            if sent > 0 || failed > 0 {
-                if sent > 0 {
+            if sent > 0 {
+                flush_adms_db_now();
+                if let Some(mut fresh) = read_db_file() {
                     let lbl = if kind == "late" { "تأخير" } else { "غياب" };
-                    append_activity_log(&mut d, "sys", &format!("SMS من التقرير ({lbl}): تم إرسال {sent} رسالة"));
-                }
-                let _ = write_db_file(&d);
-                if let Ok(st) = SHARE_STATE.lock() {
-                    if let Some(ref app) = st.app {
+                    append_activity_log(&mut fresh, "sys", &format!("SMS من التقرير ({lbl}): تم إرسال {sent} رسالة"));
+                    let _ = write_db_file(&fresh);
+                    if let Some(ref app) = app_opt {
                         let _ = app.emit("db:reload", ());
                     }
                 }

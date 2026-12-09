@@ -54,6 +54,7 @@ pub struct DbState {
     pub last_remote_load: Option<(String, String)>, // (key, loadId)
     pub rev_snaps: Vec<(u64, Value)>,               // (shareRev, db)
     pub share_rev: u64,
+    pub boot_id: String,
 }
 
 pub static DB_STATE: Lazy<Mutex<DbState>> = Lazy::new(|| {
@@ -67,6 +68,7 @@ pub static DB_STATE: Lazy<Mutex<DbState>> = Lazy::new(|| {
         last_remote_load: None,
         rev_snaps: Vec::new(),
         share_rev: 1,
+        boot_id: random_hex(4),
     })
 });
 
@@ -446,6 +448,13 @@ pub fn get_rev_snapshot(rev: u64) -> Option<Value> {
 
 pub fn current_share_rev() -> u64 {
     DB_STATE.lock().map(|st| st.share_rev).unwrap_or(1)
+}
+
+pub fn current_share_rev_tag() -> String {
+    DB_STATE
+        .lock()
+        .map(|st| format!("{}:{}", st.boot_id, st.share_rev))
+        .unwrap_or_else(|_| "0:1".to_string())
 }
 
 pub fn get_share_auth_cfg(db: Option<&Value>) -> (bool, String) {

@@ -420,19 +420,25 @@ async fn adms_probe_device(opts: Value) -> Value {
 }
 
 #[tauri::command]
-fn net_get_info() -> Value {
-    system::net_get_info()
+async fn net_get_info() -> Value {
+    tokio::task::spawn_blocking(system::net_get_info)
+        .await
+        .unwrap_or_else(|_| json!({"ok": false, "error": "تعذر قراءة إعدادات الشبكة"}))
 }
 
 #[tauri::command]
-fn net_set_static_ip(opts: Value) -> Value {
-    system::net_set_static_ip(&opts)
+async fn net_set_static_ip(opts: Value) -> Value {
+    tokio::task::spawn_blocking(move || system::net_set_static_ip(&opts))
+        .await
+        .unwrap_or_else(|_| json!({"ok": false, "error": "تعذر تثبيت عنوان IP"}))
 }
 
 #[tauri::command]
-fn net_set_dhcp(opts: Value) -> Value {
-    let ad = opts.get("adapter").and_then(|v| v.as_str()).unwrap_or("");
-    system::net_set_dhcp(ad)
+async fn net_set_dhcp(opts: Value) -> Value {
+    let ad = opts.get("adapter").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    tokio::task::spawn_blocking(move || system::net_set_dhcp(&ad))
+        .await
+        .unwrap_or_else(|_| json!({"ok": false, "error": "تعذر التغيير إلى DHCP"}))
 }
 
 #[tauri::command]
@@ -541,15 +547,23 @@ async fn share_recheck_host(app: AppHandle) -> Value {
     let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(6)).build().unwrap_or_default();
     if let Ok(r) = client.get(format!("{}/share/info", share::host_base_url(ip, port))).send().await {
         if let Ok(j) = r.json::<Value>().await {
-            let hv = j.get("hostVersion").and_then(|v| v.as_str()).unwrap_or("");
-            if !hv.is_empty() && hv != ver {
-                return json!({"ok": false, "versionMismatch": true, "hostVersion": hv, "clientVersion": ver});
+            let hv = j.get("hostVersion").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let matched = hv.is_empty() || hv == ver;
+            if matched {
+                db::clear_remote_snapshots();
+                share::start_client_sync_stream();
+                let _ = app.emit("share:hostOffline", false);
             }
-            let _ = app.emit("share:hostOffline", false);
-            return json!({"ok": true});
+            return json!({
+                "ok": true,
+                "match": matched,
+                "versionMismatch": !matched,
+                "hostVersion": hv,
+                "clientVersion": ver
+            });
         }
     }
-    json!({"ok": false, "offline": true})
+    json!({"ok": false, "offline": true, "error": "تعذر الوصول للجهاز الرئيسي"})
 }
 
 #[tauri::command]
@@ -776,7 +790,7 @@ async fn sms_send_batch(app: AppHandle, kind: String) -> Value {
     let Some(mut db) = db::read_db_file() else {
         return json!({"ok": false, "error": "تعذر قراءة قاعدة البيانات"});
     };
-    let res = sms::sms_send_batch(&kind, &mut db).await;
+    let res = sms::sms_send_batch(&kind, &mut db, Some(&app)).await;
     let sent = res.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
     let failed = res.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
     if sent > 0 || failed > 0 {
@@ -800,7 +814,7 @@ async fn sms_send_custom(app: AppHandle, kind: String, recipients: Vec<Value>) -
     let Some(mut db) = db::read_db_file() else {
         return json!({"ok": false, "error": "تعذر قراءة قاعدة البيانات"});
     };
-    let res = sms::sms_send_custom(&kind, &recipients, &mut db).await;
+    let res = sms::sms_send_custom(&kind, &recipients, &mut db, Some(&app)).await;
     let sent = res.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
     let failed = res.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
     if sent > 0 || failed > 0 {

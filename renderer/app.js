@@ -421,6 +421,28 @@ function seed() {
   };
 }
 function indexKeys() { keys = new Set(db.punches.map(p => p[0] + '|' + p[1])); }
+function applyLoadedDb(fresh, switchedHost) {
+  db = fresh;
+  if (!db.settings) db.settings = {};
+  if (!Array.isArray(db.students)) db.students = [];
+  if (!Array.isArray(db.departments)) db.departments = [];
+  if (!Array.isArray(db.shifts) || !db.shifts.length) db.shifts = emptyDb().shifts;
+  if (!Array.isArray(db.punches)) db.punches = [];
+  if (!Array.isArray(db.devices)) db.devices = [];
+  if (!Array.isArray(db.logs)) db.logs = [];
+  if (!Array.isArray(db.smsLogs)) db.smsLogs = [];
+  applyLocalUiPrefsToDb();
+  indexKeys();
+  if (switchedHost) {
+    ui.sel.clear();
+    ui.deptSel.clear();
+    ui.rep = null;
+    ui.smsBal = null;
+    ui._smsBalAt = 0;
+    ui.tgSt = null;
+    ui._admsFetchAt = 0;
+  }
+}
 let savePromise = null;
 function runSave() {
   saveT = null;
@@ -450,8 +472,8 @@ async function reloadDbSafely() {
     const fresh = await window.api.load();
     const m2 = $('#modal');
     if ((m2 && !m2.hidden) || saveT) { reloadQueued = true; return; }
-    if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) {
-      db = fresh; applyLocalUiPrefsToDb(); indexKeys();
+    if (fresh && !fresh._remoteOffline && !fresh._versionMismatch && !fresh._unauthorized) {
+      applyLoadedDb(fresh, false);
       if (ui.page === 'dashboard' && !ui.editDash && patchDashboardLive()) return;
       render();
     }
@@ -2141,7 +2163,8 @@ const A = {
     await window.api.shareSetConnectMode(false);
     ui.shareSt = await window.api.shareStatus();
     const localDb = await window.api.load();
-    if (localDb && !localDb._remoteOffline && !localDb._versionMismatch) { db = localDb; indexKeys(); }
+    if (localDb && !localDb._remoteOffline && !localDb._versionMismatch && !localDb._unauthorized) applyLoadedDb(localDb, true);
+    try { if (window.api.admsStatus) ui.admsSt = await window.api.admsStatus(); } catch {}
     toast('تم الانتقال إلى الوضع المستقل', 'ok');
     render();
   },
@@ -2161,7 +2184,7 @@ const A = {
     if (fresh && !fresh._remoteOffline && !fresh._versionMismatch && !fresh._unauthorized) {
       ui.hostOffline = false;
       ui.versionLock = null;
-      db = fresh; applyLocalUiPrefsToDb(); indexKeys();
+      applyLoadedDb(fresh, true);
       try { ui.shareSt = await window.api.shareStatus(); } catch {}
       try { if (window.api.admsStatus) ui.admsSt = await window.api.admsStatus(); } catch {}
       toast('تمت استعادة الاتصال والمزامنة الكاملة مع الجهاز الرئيسي!', 'ok');
@@ -2195,7 +2218,7 @@ const A = {
       }
       ui.versionLock = null;
       ui.hostOffline = false;
-      db = fresh; applyLocalUiPrefsToDb(); indexKeys();
+      applyLoadedDb(fresh, true);
       try { ui.shareSt = await window.api.shareStatus(); } catch {}
       try { if (window.api.admsStatus) ui.admsSt = await window.api.admsStatus(); } catch {}
       toast(`تم التحقق والمزامنة الكاملة (v${r.hostVersion})!`, 'ok');
@@ -2214,7 +2237,10 @@ const A = {
     if (r && r.ok) {
       ui.connectFlow = { open: false, step: 'pick', hostIp: '', hostName: '', err: '' };
       const fresh = await window.api.load();
-      if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) { db = fresh; applyLocalUiPrefsToDb(); indexKeys(); }
+      if (fresh && !fresh._remoteOffline && !fresh._versionMismatch && !fresh._unauthorized) {
+        applyLoadedDb(fresh, true);
+        try { if (window.api.admsStatus) ui.admsSt = await window.api.admsStatus(); } catch {}
+      }
       toast('تم الاتصال المباشر بالجهاز الرئيسي بنجاح!', 'ok');
       render();
     } else if (r && r.versionMismatch) {
@@ -2730,8 +2756,9 @@ const A = {
         ui.hostOffline = true;
         toast('تم الاتصال لكن تعذر تحميل بيانات الجهاز الآخر، جاري إعادة المحاولة...', 'err');
         renderOverlays();
-      } else if (fresh) {
-        db = fresh; applyLocalUiPrefsToDb(); indexKeys();
+      } else if (fresh && !fresh._unauthorized) {
+        applyLoadedDb(fresh, true);
+        try { if (window.api.admsStatus) ui.admsSt = await window.api.admsStatus(); } catch {}
         toast(`تم الاتصال بلوحة ${r.hostName || host || ip} بنجاح`, 'ok');
       }
     } catch (e) {
@@ -3436,7 +3463,7 @@ document.addEventListener('dragend', () => {
     toast((d && d.error) || 'تم إلغاء صلاحية الاتصال من الجهاز الرئيسي', 'err');
     if (!isConnectedClient()) {
       const localDb = await window.api.load();
-      if (localDb && !localDb._remoteOffline && !localDb._versionMismatch) { db = localDb; applyLocalUiPrefsToDb(); indexKeys(); }
+      if (localDb && !localDb._remoteOffline && !localDb._versionMismatch && !localDb._unauthorized) applyLoadedDb(localDb, true);
     }
     renderOverlays();
     render();
@@ -3450,7 +3477,7 @@ document.addEventListener('dragend', () => {
     ui.hostOffline = !!off;
     if (!off && isConnectedClient()) {
       const fresh = await window.api.load();
-      if (fresh && !fresh._remoteOffline && !fresh._versionMismatch) { db = fresh; applyLocalUiPrefsToDb(); indexKeys(); }
+      if (fresh && !fresh._remoteOffline && !fresh._versionMismatch && !fresh._unauthorized) applyLoadedDb(fresh, true);
       render();
     } else {
       renderOverlays();

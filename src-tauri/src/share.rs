@@ -485,39 +485,22 @@ async fn share_rev(headers: HeaderMap) -> impl IntoResponse {
     if let Err((st, body)) = auth_client_headers(&headers) {
         return (st, [(axum::http::header::CONTENT_TYPE, "application/json")], body);
     }
-    let rev = current_share_rev();
+    let rev = crate::db::current_share_rev_tag();
     (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"rev": rev}).to_string())
 }
 
-async fn share_db_get(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {
+async fn share_db_get(headers: HeaderMap, Query(_q): Query<HashMap<String, String>>) -> impl IntoResponse {
     let (db, _cid) = match auth_client_headers(&headers) {
         Ok(x) => x,
         Err((st, body)) => return (st, HeaderMap::new(), body.into_bytes()),
     };
-    let rev = current_share_rev();
+    let rev = crate::db::current_share_rev_tag();
     let mut out_hdr = HeaderMap::new();
     out_hdr.insert("content-type", HeaderValue::from_static("application/json"));
-    if let Ok(v) = HeaderValue::from_str(&rev.to_string()) {
+    if let Ok(v) = HeaderValue::from_str(&rev) {
         out_hdr.insert("x-db-rev", v);
     }
-    let payload_bytes = if let Some(since_str) = q.get("since") {
-        if let Ok(since_rev) = since_str.parse::<u64>() {
-            if since_rev == rev {
-                out_hdr.insert("x-db-delta", HeaderValue::from_static("1"));
-                json!({"_unchanged": true}).to_string().into_bytes()
-            } else if let Some(base) = get_rev_snapshot(since_rev) {
-                let (patch, _) = compute_db_patch(Some(&base), &db, &[]);
-                out_hdr.insert("x-db-delta", HeaderValue::from_static("1"));
-                json!({"_delta": patch}).to_string().into_bytes()
-            } else {
-                serde_json::to_vec(&db).unwrap_or_default()
-            }
-        } else {
-            serde_json::to_vec(&db).unwrap_or_default()
-        }
-    } else {
-        serde_json::to_vec(&db).unwrap_or_default()
-    };
+    let payload_bytes = serde_json::to_vec(&db).unwrap_or_default();
 
     let accepts_gz = headers
         .get("accept-encoding")
@@ -558,7 +541,7 @@ async fn share_db_post(headers: HeaderMap, body: String) -> impl IntoResponse {
             let _ = app.emit("db:reload", ());
         }
     }
-    (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": true, "rev": current_share_rev()}).to_string())
+    (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": true, "rev": crate::db::current_share_rev_tag()}).to_string())
 }
 
 async fn share_adms_status(headers: HeaderMap) -> impl IntoResponse {

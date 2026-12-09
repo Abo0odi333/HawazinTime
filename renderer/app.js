@@ -423,14 +423,17 @@ function seed() {
 function indexKeys() { keys = new Set(db.punches.map(p => p[0] + '|' + p[1])); }
 function applyLoadedDb(fresh, switchedHost) {
   db = fresh;
-  if (!db.settings) db.settings = {};
+  if (!db.settings || typeof db.settings !== 'object') db.settings = {};
   if (!Array.isArray(db.students)) db.students = [];
   if (!Array.isArray(db.departments)) db.departments = [];
-  if (!Array.isArray(db.shifts) || !db.shifts.length) db.shifts = emptyDb().shifts;
+  if (!Array.isArray(db.shifts) || !db.shifts.length) db.shifts = seed().shifts;
   if (!Array.isArray(db.punches)) db.punches = [];
   if (!Array.isArray(db.devices)) db.devices = [];
   if (!Array.isArray(db.logs)) db.logs = [];
   if (!Array.isArray(db.smsLogs)) db.smsLogs = [];
+  if (!Array.isArray(db.settings.weekend)) db.settings.weekend = [5, 6];
+  if (!Array.isArray(db.settings.holidays)) db.settings.holidays = [];
+  if (!db.settings.defaultShift) db.settings.defaultShift = db.shifts[0].id;
   applyLocalUiPrefsToDb();
   indexKeys();
   if (switchedHost) {
@@ -522,7 +525,8 @@ const normPhone = raw => {
   if (d.startsWith('5') && d.length === 9) return '966' + d;
   return d;
 };
-const avHtml = (st, fallback, sm) => `<div class="av${sm ? ' sm' : ''}">${(!isPerfMode() && st && st.photo) ? `<img src="${st.photo}" alt="">` : esc(String(fallback || (st && st.name) || '?').trim().charAt(0))}</div>`;
+const safePhotoUrl = u => (typeof u === 'string' && /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/i.test(u.trim())) ? u.trim() : '';
+const avHtml = (st, fallback, sm) => { const ph = !isPerfMode() && st ? safePhotoUrl(st.photo) : ''; return `<div class="av${sm ? ' sm' : ''}">${ph ? `<img src="${esc(ph)}" alt="">` : esc(String(fallback || (st && st.name) || '?').trim().charAt(0))}</div>`; };
 
 async function pushUsersBg(users, silent) {
   if (!users || !users.length || !db.devices.length || !window.api.pushUsers) return;
@@ -661,7 +665,18 @@ function modal(title, body, onSave, saveLabel) {
   w.innerHTML = `<div class="modal"><header>${title}</header><div class="body">${body}</div><footer>${onSave ? `<button class="btn" id="mSave">${saveLabel || 'حفظ'}</button>` : ''}<button class="btn ghost" id="mCancel">إغلاق</button></footer></div>`;
   if (db && db.settings && db.settings.lang === 'en' && window.I18N) window.I18N.translateDOM(w);
   $('#mCancel').onclick = closeModal;
-  if (onSave) $('#mSave').onclick = () => { const v = {}; w.querySelectorAll('[name]').forEach(e => v[e.name] = e.type === 'checkbox' ? e.checked : e.value); if (onSave(v) !== false) closeModal(); };
+  if (onSave) $('#mSave').onclick = async () => {
+    const btn = $('#mSave');
+    const v = {};
+    w.querySelectorAll('[name]').forEach(e => v[e.name] = e.type === 'checkbox' ? e.checked : e.value);
+    if (btn) btn.disabled = true;
+    try {
+      if ((await onSave(v)) !== false) closeModal();
+      else if (btn) btn.disabled = false;
+    } catch {
+      if (btn) btn.disabled = false;
+    }
+  };
   const first = w.querySelector('input,select'); if (first) first.focus();
 }
 function closeModal() { const w = $('#modal'); w.hidden = true; w.innerHTML = ''; if (reloadQueued) setTimeout(reloadDbSafely, 0); }
@@ -979,12 +994,12 @@ PAGES.punches = () => {
   const names = new Map(db.students.map(s => [String(s.id), s.name]));
   const dvObj = new Map(db.devices.map(d => [d.id, d]));
   if (parea) list = list.filter(p => { const d = dvObj.get(p[2]); return d && (d.area || '') === parea; });
-  if (q) list = list.filter(p => L.matchQuery((names.get(p[0]) || '') + ' ' + p[0], q));
+  if (q) list = list.filter(p => L.matchQuery((names.get(String(p[0])) || '') + ' ' + p[0], q));
   const total = list.length; list = list.slice().sort((a, b) => b[1] - a[1]).slice(0, ui.limit);
   const areas = getAreas();
   return head('سجلات البصمات', `إجمالي ${total} بصمة`, `<button class="btn ghost" data-act="expPunches">تصدير Excel</button>`) +
     `<div class="bar"><input type="date" data-f="pday" value="${day}"><select data-f="parea"><option value="">كل المناطق</option>${areas.map(a => `<option value="${esc(a.name)}" ${parea === a.name ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select><input data-f="pq" placeholder="بحث بالاسم أو الرقم" value="${esc(q)}"></div>
-    <div class="card">${table([{ h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'التاريخ' }, { h: 'الوقت' }, { h: 'الجهاز' }, { h: 'المنطقة' }], list.map(p => { const d = dvObj.get(p[2]); return `<tr><td>${p[0]}</td><td>${esc(names.get(p[0]) || '-')}</td><td>${L.dayKey(p[1])}</td><td dir="ltr" style="text-align:right">${fmtTime(p[1])}</td><td>${esc(d ? d.name : '-')}</td><td>${esc(d && d.area ? d.area : '-')}</td></tr>`; }), 'لا توجد بصمات')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${list.length} من ${total})</p>` : ''}`;
+    <div class="card">${table([{ h: 'رقم الطالب' }, { h: 'الاسم' }, { h: 'التاريخ' }, { h: 'الوقت' }, { h: 'الجهاز' }, { h: 'المنطقة' }], list.map(p => { const d = dvObj.get(p[2]); return `<tr><td>${esc(p[0])}</td><td>${esc(names.get(String(p[0])) || '-')}</td><td>${L.dayKey(p[1])}</td><td dir="ltr" style="text-align:right">${fmtTime(p[1])}</td><td>${esc(d ? d.name : '-')}</td><td>${esc(d && d.area ? d.area : '-')}</td></tr>`; }), 'لا توجد بصمات')}</div>${total > ui.limit ? `<p class="note"><button class="link" data-act="more">عرض المزيد</button> (معروض ${list.length} من ${total})</p>` : ''}`;
 };
 
 PAGES.students = () => {
@@ -1544,7 +1559,7 @@ PAGES.share = () => {
   });
 
   const clientRows = clients.map(cl =>
-    `<tr><td><b>${esc(cl.clientName || 'جهاز')}</b></td><td class="num" dir="ltr">${esc(cl.ip || '-')}</td><td><button class="btn sm danger" data-act="revokeClient" data-cid="${esc(cl.clientId || '')}" data-id="${esc(cl.clientId || '')}">فصل</button></td></tr>`
+    `<tr><td><b>${esc(cl.clientName || 'جهاز')}</b></td><td class="num" dir="ltr">${esc(cl.ip || '-')}</td><td><button class="btn sm danger" data-act="revokeShareClient" data-cid="${esc(cl.clientId || '')}" data-id="${esc(cl.clientId || '')}">فصل</button></td></tr>`
   );
 
   const activeConnBanner = (cm.enabled && cm.token) ? `<div class="card pad" style="border-inline-start:4px solid var(--ok);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
@@ -1947,7 +1962,7 @@ function renderOverlays() {
     const feed = db.punches.slice().sort((a, b) => b[1] - a[1]).slice(0, 12).map(p => {
       const s = studentById.get(String(p[0]));
       const dv = devById.get(p[2]);
-      return `<div class="live-item"><div class="av">${esc((s ? s.name : p[0]).trim().charAt(0))}</div><div><b>${esc(s ? s.name : p[0])}</b><div class="note" style="margin:2px 0 0">${p[0]} — ${s ? esc(deptName(s.dept)) : '-'} — جهاز ${esc(dv ? dv.name : '-')}</div></div><div class="t">${fmt12(p[1])}</div></div>`;
+      return `<div class="live-item"><div class="av">${esc(String(s ? s.name : p[0]).trim().charAt(0))}</div><div><b>${esc(s ? s.name : p[0])}</b><div class="note" style="margin:2px 0 0">${esc(p[0])} — ${s ? esc(deptName(s.dept)) : '-'} — جهاز ${esc(dv ? dv.name : '-')}</div></div><div class="t">${fmt12(p[1])}</div></div>`;
     }).join('');
     if (!lv) { lv = document.createElement('div'); lv.id = 'liveOverlay'; lv.className = 'live-wrap'; document.body.appendChild(lv); }
     lv.innerHTML = `<div class="live-top">
@@ -2080,7 +2095,7 @@ const A = {
     ui.connectFlow = { open: false, step: 'pick', hostIp: '', hostName: '', err: '' };
     if (!en) {
       const localDb = await window.api.load();
-      if (localDb) { db = localDb; indexKeys(); }
+      if (localDb && !localDb._remoteOffline && !localDb._versionMismatch && !localDb._unauthorized) applyLoadedDb(localDb, true);
     }
     toast(en ? 'تم تفعيل وضع الاتصال — اختر الجهاز الرئيسي للاتصال' : 'تم العودة للوضع الرئيسي المستقل', 'ok');
     render();
@@ -2097,6 +2112,12 @@ const A = {
   },
   reqConnectPeer: async el => {
     const ip = el.dataset.ip, port = Number(el.dataset.port) || 47821;
+    if (!window.api.shareRequestConnect && window.api.shareLanConnect) {
+      await A.lanConnect({ dataset: { ip, port: String(port), host: el.dataset.host || ip, cid: el.dataset.cid || '' } });
+      ui.connectFlow = { open: false, step: 'pick', hostIp: '', hostName: '', err: '' };
+      renderOverlays();
+      return;
+    }
     el.disabled = true;
     ui.connectFlow.err = '';
     toast('جاري إرسال طلب الاتصال...', 'ok');
@@ -2117,8 +2138,14 @@ const A = {
     const ip = inp ? inp.value.trim() : '';
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) { ui.connectFlow.err = 'أدخل عنوان IP صحيح مثل 192.168.0.100'; render(); return; }
     ui.connectFlow.err = '';
+    if (!window.api.shareRequestConnect && window.api.shareLanConnect) {
+      await A.lanConnect({ dataset: { ip, port: '47821', host: ip, cid: '' } });
+      ui.connectFlow = { open: false, step: 'pick', hostIp: '', hostName: '', err: '' };
+      renderOverlays();
+      return;
+    }
     const r = await window.api.shareRequestConnect(ip, 47821);
-    if (!r.ok) { ui.connectFlow.err = r.error || 'تعذر الاتصال'; render(); return; }
+    if (!r || !r.ok) { ui.connectFlow.err = (r && r.error) || 'تعذر الاتصال'; render(); return; }
     ui.connectFlow = { open: ui.connectFlow.open, step: r.status === 'password_required' ? 'password' : 'waiting', hostIp: ip, hostName: r.hostName || ip, err: '' };
     ui.shareSt = await window.api.shareStatus();
     render();
@@ -2145,15 +2172,16 @@ const A = {
     render();
   },
   submitSharePin: async () => {
+    if (!window.api.shareVerifyPin) return;
     const inp = $('#sharePinInp');
     const pin = inp ? inp.value.trim() : '';
     if (!pin) { ui.connectFlow.err = 'أدخل الرمز'; render(); return; }
     const r = await window.api.shareVerifyPin(pin);
-    if (!r.ok) { ui.connectFlow.err = r.error || 'الرمز غير صحيح'; render(); return; }
+    if (!r || !r.ok) { ui.connectFlow.err = (r && r.error) || 'الرمز غير صحيح'; render(); return; }
     ui.shareSt = await window.api.shareStatus();
     ui.connectFlow = { open: false, step: 'pick', hostIp: '', hostName: '', err: '' };
     const fresh = await window.api.load();
-    if (fresh) { db = fresh; indexKeys(); }
+    if (fresh && !fresh._remoteOffline && !fresh._versionMismatch && !fresh._unauthorized) applyLoadedDb(fresh, true);
     toast('تم الاتصال بالجهاز الرئيسي بنجاح!', 'ok');
     render();
   },
@@ -2547,11 +2575,11 @@ const A = {
   editStudent: el => studentForm(db.students.find(s => String(s.id) === el.dataset.id)),
   delStudent: el => modal('حذف الطالب', 'سيُحذف الطالب من البرنامج ومن أجهزة البصمة المتصلة.', () => { const id = el.dataset.id; db.students = db.students.filter(s => String(s.id) !== id); save(); render(); deleteUsersBg([id]); }, 'حذف'),
   addDept: () => nameForm('إضافة قسم', '', v => { db.departments.push({ id: uid(), name: v }); }),
-  editDept: el => { const d = db.departments.find(x => x.id === el.dataset.id); nameForm('تعديل القسم', d.name, v => { d.name = v; }); },
+  editDept: el => { const d = db.departments.find(x => x.id === el.dataset.id); if (!d) return; nameForm('تعديل القسم', d.name, v => { d.name = v; }); },
   delDept: el => { if (db.departments.length < 2) return toast('يجب أن يبقى قسم واحد على الأقل', 'err'); modal('حذف القسم', 'سيُنقل طلاب هذا القسم إلى أول قسم متبقٍّ.', () => { const id = el.dataset.id; db.departments = db.departments.filter(d => d.id !== id); db.students.forEach(s => { if (s.dept === id) s.dept = db.departments[0].id; }); save(); render(); }, 'حذف'); },
   addShift: () => shiftForm(null),
   editShift: el => shiftForm(db.shifts.find(s => s.id === el.dataset.id)),
-  delShift: el => { const id = el.dataset.id; db.shifts = db.shifts.filter(s => s.id !== id); if (db.settings.defaultShift === id) db.settings.defaultShift = db.shifts[0].id; db.students.forEach(s => { if (s.shift === id) s.shift = ''; }); save(); render(); },
+  delShift: el => { if (db.shifts.length < 2) return toast('يجب أن يبقى وقت تحضير واحد على الأقل', 'err'); const id = el.dataset.id; db.shifts = db.shifts.filter(s => s.id !== id); if (db.settings.defaultShift === id) db.settings.defaultShift = db.shifts[0].id; db.students.forEach(s => { if (s.shift === id) s.shift = ''; }); save(); render(); },
   defShift: el => { db.settings.defaultShift = el.dataset.id; save(); render(); },
   applyShiftPreset: el => {
     const presets = getShiftPresets();
@@ -2579,7 +2607,8 @@ const A = {
       const lockAutoOn = lockAutoOnEl ? !!lockAutoOnEl.checked : true;
       const lockAutoMin = Math.max(1, Math.min(1440, +(lockAutoMinEl ? lockAutoMinEl.value : 30) || 30));
       if (lockOn && !lockPass) {
-        if (!silent) toast('أدخل كلمة مرور أولاً لتفعيل قفل التطبيق', 'err');
+        lockOnEl.checked = false;
+        toast('أدخل كلمة مرور أولاً لتفعيل قفل التطبيق', 'err');
         s.appLock = { enabled: false, password: '', autoLockEnabled: lockAutoOn, autoLockMin };
         saveLocalUiPrefs();
         return;
@@ -2597,7 +2626,7 @@ const A = {
     pickExportOptionsModal('تصدير سجل البصمات إلى Excel', colsDef, false, (sk, picked) => {
       const names = new Map(db.students.map(s => [String(s.id), s.name]));
       const dv = new Map(db.devices.map(d => [d.id, d.name]));
-      const base = db.punches.slice().sort((a, b) => b[1] - a[1]).map(p => ({ id: p[0], name: names.get(p[0]) || '', dept: '', row: [p[0], names.get(p[0]) || '', L.dayKey(p[1]), L.hm(p[1]), dv.get(p[2]) || ''] }));
+      const base = db.punches.slice().sort((a, b) => b[1] - a[1]).map(p => ({ id: p[0], name: names.get(String(p[0])) || '', dept: '', row: [p[0], names.get(String(p[0])) || '', L.dayKey(p[1]), L.hm(p[1]), dv.get(p[2]) || ''] }));
       const rows = (sk === 'az' || sk === 'za' || sk === 'id' ? applySortList(base, sk) : base).map(x => x.row);
       xlsx('البصمات.xlsx', [sliceSheetByCols({ name: 'البصمات', headers: ['رقم الطالب', 'الاسم', 'التاريخ', 'الوقت', 'الجهاز'], widths: [18, 34, 14, 12, 12], rows }, picked)]);
     });
@@ -2650,7 +2679,7 @@ const A = {
     });
   },
   backup: async () => { const p = await window.api.saveFile('HawazinTime-backup-' + todayStr() + '.json', JSON.stringify(db), false); if (p) toast('تم حفظ النسخة الاحتياطية', 'ok'); },
-  restore: async () => { const t = await window.api.openFile(); if (!t) return; try { const d = JSON.parse(t); if (!d.students || !d.devices) throw 0; const lid = db && db._loadId; db = d; if (lid) db._loadId = lid; indexKeys(); save(); toast('تم استرجاع النسخة', 'ok'); render(); } catch { toast('ملف النسخة غير صالح', 'err'); } },
+  restore: async () => { const t = await window.api.openFile(); if (!t) return; try { const d = JSON.parse(t); if (!d.students || !d.devices) throw 0; const lid = db && db._loadId; applyLoadedDb(d, false); if (lid) db._loadId = lid; save(); toast('تم استرجاع النسخة', 'ok'); render(); } catch { toast('ملف النسخة غير صالح', 'err'); } },
   demo: () => { demoData(); save(); toast('تمت إضافة البيانات التجريبية', 'ok'); go('dashboard'); },
   wipe: () => modal('تأكيد الحذف', 'سيتم حذف كل الطلاب والبصمات من البرنامج. هل أنت متأكد؟', () => { db.students = []; db.punches = []; db.devices.forEach(d => { d.lastLogTs = 0; d.lastUsersTs = 0; }); keys.clear(); save(); render(); }, 'نعم، احذف'),
   checkUpdate: async () => {
@@ -2721,7 +2750,8 @@ const A = {
   toggleLanShare: async el => {
     const on = !!el.checked;
     db.settings.lanShareEnabled = on;
-    await window.api.save(db);
+    saveLocalUiPrefs();
+    if (!isConnectedClient()) await window.api.save(db);
     if (window.api.shareStatus) ui.shareSt = await window.api.shareStatus();
     toast(on ? 'تم تفعيل مشاركة الصلاحية على الشبكة المحلية' : 'تم إيقاف مشاركة الصلاحية على الشبكة المحلية', 'ok');
     render();
@@ -2736,7 +2766,7 @@ const A = {
     const ip = (inp ? inp.value : ui.lanManualIp || '').trim();
     if (!ip) return toast('أدخل عنوان IP للجهاز', 'err');
     ui.lanManualIp = ip;
-    await ACT.lanConnect({ dataset: { ip, port: '47821', host: ip, cid: '' } });
+    await A.lanConnect({ dataset: { ip, port: '47821', host: ip, cid: '' } });
   },
   lanConnect: async el => {
     const ip = el.dataset.ip || '', port = Number(el.dataset.port || 47821), host = el.dataset.host || '', cid = el.dataset.cid || '';
@@ -2851,11 +2881,17 @@ const A = {
     const base = $('[data-sms=apiBase]') ? ($('[data-sms=apiBase]').value.trim() || DEFAULT_SMS.apiBase) : sm.apiBase;
     if (!tok) { toast('أدخل التوكن أولاً', 'err'); return; }
     ui.smsBalLoading = true; ui._smsBalAt = Date.now(); render();
-    const r = await window.api.smsBalance(base, tok);
-    ui.smsBalLoading = false;
-    ui.smsBal = r;
-    if (!r.ok) toast(r.error || 'تعذر التحقق من الرصيد', 'err');
-    render();
+    try {
+      const r = await window.api.smsBalance(base, tok);
+      ui.smsBal = r || { ok: false, error: 'تعذر التحقق من الرصيد' };
+      if (!r || !r.ok) toast((r && r.error) || 'تعذر التحقق من الرصيد', 'err');
+    } catch {
+      ui.smsBal = { ok: false, error: 'تعذر التحقق من الرصيد' };
+      toast('تعذر التحقق من الرصيد', 'err');
+    } finally {
+      ui.smsBalLoading = false;
+      render();
+    }
   },
   testSms: () => {
     const sm = getSms();
@@ -2919,7 +2955,7 @@ const A = {
     }, 'إرسال الآن');
   },
   sendSmsLate: async () => {
-    await ACT.saveSms();
+    await A.saveSms();
     const t = todayStr();
     const rows = L.buildReport(db, t, t).filter(r => r.status === 'late');
     const phones = new Map(db.students.map(s => [String(s.id), (s.phone || '').trim()]));
@@ -2937,7 +2973,7 @@ const A = {
     }, 'إرسال الآن');
   },
   sendSmsAbsent: async () => {
-    await ACT.saveSms();
+    await A.saveSms();
     const t = todayStr();
     const rows = L.buildReport(db, t, t).filter(r => r.status === 'absent');
     const phones = new Map(db.students.map(s => [String(s.id), (s.phone || '').trim()]));
@@ -3440,7 +3476,7 @@ document.addEventListener('drop', e => {
   if (fromIdx >= 0 && toIdx >= 0) {
     const [item] = hs.splice(fromIdx, 1);
     hs.splice(toIdx, 0, item);
-    save(); render();
+    saveLocalUiPrefs(); if (!isConnectedClient()) save(); render();
   }
 });
 document.addEventListener('dragend', () => {
@@ -3549,8 +3585,8 @@ document.addEventListener('dragend', () => {
       if (first && !first._remoteOffline && !first._versionMismatch && Array.isArray(first.students)) db = first;
     }
   }
+  applyLoadedDb(db, false);
   db.settings = Object.assign({ weekend: [5, 6], holidays: [], defaultShift: db.shifts[0].id, minGap: 20, autoSyncSec: 60, absenceEnabled: true }, db.settings);
-  applyLocalUiPrefsToDb();
   if (window.api.onAdmsProgress) {
     window.api.onAdmsProgress(st => {
       ui.admsSt = st;

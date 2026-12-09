@@ -264,7 +264,7 @@ pub fn net_set_static_ip(opts: &Value) -> Value {
     let mask = prefix_to_mask(prefix);
     let safe_ad = adapter.replace('\'', "''");
     let cmd = format!(
-        "$p = Start-Process netsh -ArgumentList 'interface ip set address name=\"{safe_ad}\" static {ip} {mask} {gw}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+        "$p = Start-Process netsh -ArgumentList 'interface ip set address name=\"{safe_ad}\" static {ip} {mask} {gw}' -Verb RunAs -Wait -PassThru -ErrorAction Stop; if (-not $p) {{ exit 1 }}; exit $p.ExitCode"
     );
     match hidden_cmd("powershell")
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", &cmd])
@@ -301,7 +301,7 @@ pub fn net_set_dhcp(adapter: &str) -> Value {
     }
     let safe_ad = adapter.replace('\'', "''");
     let cmd = format!(
-        "$p = Start-Process netsh -ArgumentList 'interface ip set address name=\"{safe_ad}\" dhcp' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+        "$p = Start-Process netsh -ArgumentList 'interface ip set address name=\"{safe_ad}\" dhcp' -Verb RunAs -Wait -PassThru -ErrorAction Stop; if (-not $p) {{ exit 1 }}; exit $p.ExitCode"
     );
     match hidden_cmd("powershell")
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", &cmd])
@@ -397,37 +397,53 @@ async fn download_to_file(app: &AppHandle, download_url: &str, dest: &PathBuf) -
         return Err(format!("تعذر تحميل التحديث ({})", res.status().as_u16()));
     }
     let total = res.content_length().unwrap_or(0);
-    let mut out = fs::File::create(dest).map_err(|e| e.to_string())?;
-    let mut stream = res.bytes_stream();
-    let mut downloaded: u64 = 0;
-    let mut last_pct: i64 = -1;
-    while let Some(chunk) = stream.next().await {
-        let data = chunk.map_err(|e| e.to_string())?;
-        out.write_all(&data).map_err(|e| e.to_string())?;
-        downloaded += data.len() as u64;
-        let pct = if total > 0 {
-            ((downloaded * 100) / total).min(100) as i64
-        } else {
-            0
-        };
-        if pct != last_pct {
-            last_pct = pct;
-            let _ = app.emit("update:progress", json!({"pct": pct, "downloaded": downloaded, "total": total}));
+    let part = dest.with_extension("part");
+    let res_dl: Result<(), String> = async {
+        let mut out = fs::File::create(&part).map_err(|e| e.to_string())?;
+        let mut stream = res.bytes_stream();
+        let mut downloaded: u64 = 0;
+        let mut last_pct: i64 = -1;
+        while let Some(chunk) = stream.next().await {
+            let data = chunk.map_err(|e| e.to_string())?;
+            out.write_all(&data).map_err(|e| e.to_string())?;
+            downloaded += data.len() as u64;
+            let pct = if total > 0 {
+                ((downloaded * 100) / total).min(100) as i64
+            } else {
+                0
+            };
+            if pct != last_pct {
+                last_pct = pct;
+                let _ = app.emit("update:progress", json!({"pct": pct, "downloaded": downloaded, "total": total}));
+            }
         }
+        out.flush().map_err(|e| e.to_string())?;
+        drop(out);
+        if total > 0 && downloaded < total {
+            return Err("التحميل غير مكتمل، حاول مرة أخرى".to_string());
+        }
+        if dest.exists() {
+            let _ = fs::remove_file(dest);
+        }
+        fs::rename(&part, dest).map_err(|e| e.to_string())?;
+        Ok(())
     }
-    out.flush().map_err(|e| e.to_string())?;
-    Ok(())
+    .await;
+    if res_dl.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    res_dl
 }
 
 #[cfg(windows)]
 pub fn launch_installer_exe(exe_path: &str, silent_update: bool) -> Result<(), String> {
     if silent_update {
-        Command::new("cmd.exe")
+        hidden_cmd("cmd.exe")
             .args(["/c", "start", "", exe_path, "/SILENT"])
             .spawn()
             .map_err(|e| e.to_string())?;
     } else {
-        Command::new("cmd.exe")
+        hidden_cmd("cmd.exe")
             .args(["/c", "start", "", exe_path])
             .spawn()
             .map_err(|e| e.to_string())?;

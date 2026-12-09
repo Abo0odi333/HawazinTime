@@ -672,7 +672,8 @@ async fn share_adms_action(headers: HeaderMap, body: String) -> impl IntoRespons
             let Some(mut d) = read_db_file() else {
                 return (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false, "error": "تعذر قراءة قاعدة البيانات"}).to_string());
             };
-            let r = crate::sms::sms_send_batch(&kind, &mut d).await;
+            let app_opt = SHARE_STATE.lock().ok().and_then(|s| s.app.clone());
+            let r = crate::sms::sms_send_batch(&kind, &mut d, app_opt.as_ref()).await;
             let sent = r.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
             let failed = r.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
             if sent > 0 || failed > 0 {
@@ -695,7 +696,8 @@ async fn share_adms_action(headers: HeaderMap, body: String) -> impl IntoRespons
             let Some(mut d) = read_db_file() else {
                 return (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false, "error": "تعذر قراءة قاعدة البيانات"}).to_string());
             };
-            let r = crate::sms::sms_send_custom(&kind, &recipients, &mut d).await;
+            let app_opt = SHARE_STATE.lock().ok().and_then(|s| s.app.clone());
+            let r = crate::sms::sms_send_custom(&kind, &recipients, &mut d, app_opt.as_ref()).await;
             let sent = r.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
             let failed = r.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
             if sent > 0 || failed > 0 {

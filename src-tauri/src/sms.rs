@@ -264,6 +264,17 @@ fn update_sms_log_entry(db: &mut Value, id: &str, status: &str, error: &str) {
     }
 }
 
+fn mutate_db_sms(app: Option<&AppHandle>, f: impl FnOnce(&mut Value)) {
+    crate::adms::flush_adms_db_now();
+    if let Some(mut fresh) = read_db_file() {
+        f(&mut fresh);
+        let _ = write_db_file(&fresh);
+        if let Some(a) = app {
+            let _ = a.emit("db:reload", ());
+        }
+    }
+}
+
 pub async fn sms_send_batch(kind: &str, db: &mut Value, app: Option<&AppHandle>) -> Value {
     let cfg = get_sms_config(db);
     if !cfg.enabled {
@@ -309,15 +320,16 @@ pub async fn sms_send_batch(kind: &str, db: &mut Value, app: Option<&AppHandle>)
             .replace("{التأخير}", &late_str)
             .replace("{التاريخ}", &today);
         let log_id = format!("sms-{base_ts}-{idx}");
-        insert_sms_log_entry(db, &log_id, target_status, &r.name, &clean, &msg, "sending", "");
         queue.push((log_id, r.name.clone(), clean, msg));
     }
 
     if !queue.is_empty() {
-        let _ = write_db_file(db);
-        if let Some(a) = app {
-            let _ = a.emit("db:reload", ());
-        }
+        let initial_rows = queue.clone();
+        mutate_db_sms(app, |fresh| {
+            for (log_id, name, clean, msg) in &initial_rows {
+                insert_sms_log_entry(fresh, log_id, target_status, name, clean, msg, "sending", "");
+            }
+        });
     }
 
     let mut sent = 0usize;
@@ -328,17 +340,14 @@ pub async fn sms_send_batch(kind: &str, db: &mut Value, app: Option<&AppHandle>)
         match sms_send_one(&cfg.api_base, &cfg.token, &cfg.sender, &clean, &msg).await {
             Ok(()) => {
                 sent += 1;
-                update_sms_log_entry(db, &log_id, "ok", "");
+                mutate_db_sms(app, |fresh| update_sms_log_entry(fresh, &log_id, "ok", ""));
             }
             Err(e) => {
                 failed += 1;
-                update_sms_log_entry(db, &log_id, "err", &e);
+                let e_clone = e.clone();
+                mutate_db_sms(app, |fresh| update_sms_log_entry(fresh, &log_id, "err", &e_clone));
                 last_err = e;
             }
-        }
-        let _ = write_db_file(db);
-        if let Some(a) = app {
-            let _ = a.emit("db:reload", ());
         }
     }
     json!({
@@ -388,15 +397,16 @@ pub async fn sms_send_custom(kind: &str, recipients: &[Value], db: &mut Value, a
             .replace("{التأخير}", &late_str)
             .replace("{التاريخ}", date_s);
         let log_id = format!("sms-{base_ts}-{idx}");
-        insert_sms_log_entry(db, &log_id, target_kind, &name, &clean, &msg, "sending", "");
         queue.push((log_id, name, clean, msg));
     }
 
     if !queue.is_empty() {
-        let _ = write_db_file(db);
-        if let Some(a) = app {
-            let _ = a.emit("db:reload", ());
-        }
+        let initial_rows = queue.clone();
+        mutate_db_sms(app, |fresh| {
+            for (log_id, name, clean, msg) in &initial_rows {
+                insert_sms_log_entry(fresh, log_id, target_kind, name, clean, msg, "sending", "");
+            }
+        });
     }
 
     let mut sent = 0usize;
@@ -407,17 +417,14 @@ pub async fn sms_send_custom(kind: &str, recipients: &[Value], db: &mut Value, a
         match sms_send_one(&cfg.api_base, &cfg.token, &cfg.sender, &clean, &msg).await {
             Ok(()) => {
                 sent += 1;
-                update_sms_log_entry(db, &log_id, "ok", "");
+                mutate_db_sms(app, |fresh| update_sms_log_entry(fresh, &log_id, "ok", ""));
             }
             Err(e) => {
                 failed += 1;
-                update_sms_log_entry(db, &log_id, "err", &e);
+                let e_clone = e.clone();
+                mutate_db_sms(app, |fresh| update_sms_log_entry(fresh, &log_id, "err", &e_clone));
                 last_err = e;
             }
-        }
-        let _ = write_db_file(db);
-        if let Some(a) = app {
-            let _ = a.emit("db:reload", ());
         }
     }
     json!({
@@ -473,27 +480,26 @@ pub async fn check_daily_auto_sms(app: &AppHandle) {
     }
     let _ = write_db_file(&db);
 
-    let mut changed_log = false;
+    let mut log_msgs: Vec<String> = Vec::new();
     if need_late {
         let r = sms_send_batch("late", &mut db, Some(app)).await;
         let sent = r.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
-        let failed = r.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
-        if sent > 0 || failed > 0 {
-            append_activity_log(&mut db, "sys", &format!("SMS تلقائي (تأخير): تم إرسال {sent} رسالة"));
-            changed_log = true;
+        if sent > 0 {
+            log_msgs.push(format!("SMS تلقائي (تأخير): تم إرسال {sent} رسالة"));
         }
     }
     if need_absent {
         let r = sms_send_batch("absent", &mut db, Some(app)).await;
         let sent = r.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
-        let failed = r.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
-        if sent > 0 || failed > 0 {
-            append_activity_log(&mut db, "sys", &format!("SMS تلقائي (غياب): تم إرسال {sent} رسالة"));
-            changed_log = true;
+        if sent > 0 {
+            log_msgs.push(format!("SMS تلقائي (غياب): تم إرسال {sent} رسالة"));
         }
     }
-    if changed_log {
-        let _ = write_db_file(&db);
-        let _ = app.emit("db:reload", ());
+    if !log_msgs.is_empty() {
+        mutate_db_sms(Some(app), |fresh| {
+            for m in &log_msgs {
+                append_activity_log(fresh, "sys", m);
+            }
+        });
     }
 }

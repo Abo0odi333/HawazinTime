@@ -42,23 +42,11 @@ async fn db_load(app: AppHandle) -> Value {
         let token = c.get("token").and_then(|v| v.as_str()).unwrap_or("");
         let ver = app.package_info().version.to_string();
         let key = format!("remote:{}", share::host_base_url(ip, port));
-        let prev = db::DB_STATE.lock().ok().and_then(|st| {
-            let (lk, lid) = st.last_remote_load.as_ref()?;
-            if lk != &key {
-                return None;
-            }
-            st.snapshots.iter().find(|(id, _, _)| id == lid).map(|(_, d, hr)| (d.clone(), hr.clone()))
-        });
-        let since = prev
-            .as_ref()
-            .filter(|(_, hr)| !hr.is_empty())
-            .map(|(_, hr)| format!("?since={hr}"))
-            .unwrap_or_default();
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(60))
             .build()
             .unwrap_or_default();
-        let url = format!("{}/share/db{since}", share::host_base_url(ip, port));
+        let url = format!("{}/share/db", share::host_base_url(ip, port));
         if let Ok(res) = client
             .get(&url)
             .header("x-share-token", token)
@@ -70,20 +58,6 @@ async fn db_load(app: AppHandle) -> Value {
             if res.status().is_success() {
                 let host_rev = res.headers().get("x-db-rev").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
                 if let Ok(j) = res.json::<Value>().await {
-                    if j.get("_unchanged").and_then(|v| v.as_bool()) == Some(true) {
-                        if let Some((prev_db, _)) = prev {
-                            return db::remember_db_snapshot(&key, prev_db, &host_rev);
-                        }
-                    }
-                    if let Some(delta) = j.get("_delta") {
-                        if let Some((mut next_db, _)) = prev {
-                            if let Some(o) = next_db.as_object_mut() {
-                                o.remove("_loadId");
-                            }
-                            logic::apply_db_patch(&mut next_db, delta, &[]);
-                            return db::remember_db_snapshot(&key, next_db, &host_rev);
-                        }
-                    }
                     return db::remember_db_snapshot(&key, j, &host_rev);
                 }
             } else if status == 426 {

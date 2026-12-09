@@ -123,16 +123,26 @@ async fn db_save(app: AppHandle, db: Value) -> bool {
             .timeout(std::time::Duration::from_secs(20))
             .build()
             .unwrap_or_default();
-        let ok = client
+        let res = client
             .post(format!("{}/share/db", share::host_base_url(ip, port)))
             .header("x-share-token", token)
             .header("x-app-version", &ver)
             .json(&patch)
             .send()
-            .await
-            .map(|r| r.status().is_success())
-            .unwrap_or(false);
-        return ok;
+            .await;
+        if let Ok(r) = res {
+            if r.status().is_success() {
+                let new_rev = r
+                    .json::<Value>()
+                    .await
+                    .ok()
+                    .and_then(|j| j.get("rev").map(|v| v.to_string()))
+                    .unwrap_or_default();
+                db::update_snapshot(&load_id, &db, &new_rev);
+                return true;
+            }
+        }
+        return false;
     }
     let to_write = if let (Some(base_db), Some(mut cur)) = (base, db::read_db_file()) {
         let (patch, changes) = logic::compute_db_patch(Some(&base_db), &db, &[]);
@@ -144,7 +154,11 @@ async fn db_save(app: AppHandle, db: Value) -> bool {
     } else {
         db::strip_internal_keys(&db)
     };
-    db::write_db_file(&to_write).is_ok()
+    let ok = db::write_db_file(&to_write).is_ok();
+    if ok {
+        db::update_snapshot(&load_id, &to_write, "");
+    }
+    ok
 }
 
 #[tauri::command]
@@ -496,6 +510,7 @@ fn share_reconnect_saved(app: AppHandle, host_ip: String) -> Value {
         c["hostName"] = h["hostName"].clone();
         c["token"] = h["token"].clone();
         let _ = db::write_connect_cfg(&c);
+        db::clear_remote_snapshots();
         share::start_client_sync_stream();
         share::notify_share_update();
         let _ = app.emit("db:reload", ());
@@ -583,6 +598,8 @@ async fn share_lan_connect(app: AppHandle, ip: String, port: Option<u16>, hostna
     c["hostClientId"] = json!(data.get("hostClientId").and_then(|v| v.as_str()).unwrap_or(&tcid));
     c["token"] = json!(token);
     let _ = db::write_connect_cfg(&c);
+    db::clear_remote_snapshots();
+    telegram::stop_telegram_bot();
     share::start_client_sync_stream();
     share::notify_share_update();
     let _ = app.emit("db:reload", ());
@@ -729,12 +746,18 @@ fn app_set_auto_launch(enabled: bool) -> bool {
 
 #[tauri::command]
 async fn tg_restart() -> Value {
+    if db::is_client_connected_cfg().is_some() {
+        return share::proxy_adms_to_host("tgRestart", json!({})).await;
+    }
     telegram::start_telegram_bot().await;
     telegram::get_tg_status()
 }
 
 #[tauri::command]
-fn tg_status() -> Value {
+async fn tg_status() -> Value {
+    if db::is_client_connected_cfg().is_some() {
+        return share::proxy_adms_to_host("tgStatus", json!({})).await;
+    }
     telegram::get_tg_status()
 }
 
@@ -745,6 +768,11 @@ async fn sms_balance(api_base: String, token: String) -> Value {
 
 #[tauri::command]
 async fn sms_send_batch(app: AppHandle, kind: String) -> Value {
+    if db::is_client_connected_cfg().is_some() {
+        let r = share::proxy_adms_to_host("smsSendBatch", json!({"kind": kind})).await;
+        let _ = app.emit("db:reload", ());
+        return r;
+    }
     let Some(mut db) = db::read_db_file() else {
         return json!({"ok": false, "error": "تعذر قراءة قاعدة البيانات"});
     };
@@ -764,6 +792,11 @@ async fn sms_send_batch(app: AppHandle, kind: String) -> Value {
 
 #[tauri::command]
 async fn sms_send_custom(app: AppHandle, kind: String, recipients: Vec<Value>) -> Value {
+    if db::is_client_connected_cfg().is_some() {
+        let r = share::proxy_adms_to_host("smsSendCustom", json!({"kind": kind, "recipients": recipients})).await;
+        let _ = app.emit("db:reload", ());
+        return r;
+    }
     let Some(mut db) = db::read_db_file() else {
         return json!({"ok": false, "error": "تعذر قراءة قاعدة البيانات"});
     };
@@ -783,6 +816,15 @@ async fn sms_send_custom(app: AppHandle, kind: String, recipients: Vec<Value>) -
 
 #[tauri::command]
 async fn sms_send_test(app: AppHandle, api_base: String, token: String, sender: String, phone: String, message: String) -> Value {
+    if db::is_client_connected_cfg().is_some() {
+        let r = share::proxy_adms_to_host(
+            "smsSendTest",
+            json!({"apiBase": api_base, "token": token, "sender": sender, "phone": phone, "message": message}),
+        )
+        .await;
+        let _ = app.emit("db:reload", ());
+        return r;
+    }
     if token.trim().is_empty() || sender.trim().is_empty() {
         return json!({"ok": false, "error": "أدخل مفتاح الربط (Token) واسم المرسل أولاً"});
     }

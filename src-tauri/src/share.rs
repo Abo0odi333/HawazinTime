@@ -192,8 +192,9 @@ pub async fn proxy_adms_to_host(action: &str, payload: Value) -> Value {
     let port = c.get("hostPort").and_then(|v| v.as_u64()).unwrap_or(SHARE_HTTP_PORT as u64) as u16;
     let token = c.get("token").and_then(|v| v.as_str()).unwrap_or("");
     let ver = SHARE_STATE.lock().map(|s| s.app_version.clone()).unwrap_or_else(|_| "2.0.0".into());
+    let timeout_secs = if action.starts_with("sms") { 120 } else { 15 };
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(timeout_secs))
         .build()
         .unwrap_or_default();
     match client
@@ -666,6 +667,84 @@ async fn share_adms_action(headers: HeaderMap, body: String) -> impl IntoRespons
                 json!({"ok": queued > 0, "okCount": queued, "failCount": 0, "queued": queued})
             }
         }
+        "smsSendBatch" => {
+            let kind = pl.get("kind").and_then(|v| v.as_str()).unwrap_or("late").to_string();
+            let Some(mut d) = read_db_file() else {
+                return (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false, "error": "تعذر قراءة قاعدة البيانات"}).to_string());
+            };
+            let r = crate::sms::sms_send_batch(&kind, &mut d).await;
+            let sent = r.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
+            let failed = r.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
+            if sent > 0 || failed > 0 {
+                if sent > 0 {
+                    let lbl = if kind == "late" { "تأخير" } else { "غياب" };
+                    append_activity_log(&mut d, "sys", &format!("SMS يدوي ({lbl}): تم إرسال {sent} رسالة"));
+                }
+                let _ = write_db_file(&d);
+                if let Ok(st) = SHARE_STATE.lock() {
+                    if let Some(ref app) = st.app {
+                        let _ = app.emit("db:reload", ());
+                    }
+                }
+            }
+            r
+        }
+        "smsSendCustom" => {
+            let kind = pl.get("kind").and_then(|v| v.as_str()).unwrap_or("late").to_string();
+            let recipients = pl.get("recipients").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let Some(mut d) = read_db_file() else {
+                return (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], json!({"ok": false, "error": "تعذر قراءة قاعدة البيانات"}).to_string());
+            };
+            let r = crate::sms::sms_send_custom(&kind, &recipients, &mut d).await;
+            let sent = r.get("sent").and_then(|v| v.as_u64()).unwrap_or(0);
+            let failed = r.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
+            if sent > 0 || failed > 0 {
+                if sent > 0 {
+                    let lbl = if kind == "late" { "تأخير" } else { "غياب" };
+                    append_activity_log(&mut d, "sys", &format!("SMS من التقرير ({lbl}): تم إرسال {sent} رسالة"));
+                }
+                let _ = write_db_file(&d);
+                if let Ok(st) = SHARE_STATE.lock() {
+                    if let Some(ref app) = st.app {
+                        let _ = app.emit("db:reload", ());
+                    }
+                }
+            }
+            r
+        }
+        "smsSendTest" => {
+            let api_base = pl.get("apiBase").and_then(|v| v.as_str()).unwrap_or("");
+            let token = pl.get("token").and_then(|v| v.as_str()).unwrap_or("");
+            let sender = pl.get("sender").and_then(|v| v.as_str()).unwrap_or("");
+            let phone = pl.get("phone").and_then(|v| v.as_str()).unwrap_or("");
+            let message = pl.get("message").and_then(|v| v.as_str()).unwrap_or("");
+            if token.trim().is_empty() || sender.trim().is_empty() {
+                json!({"ok": false, "error": "أدخل مفتاح الربط (Token) واسم المرسل أولاً"})
+            } else {
+                let res = crate::sms::sms_send_one(api_base, token, sender, phone, message).await;
+                if let Some(mut d) = read_db_file() {
+                    match &res {
+                        Ok(()) => crate::sms::append_sms_log(&mut d, "test", "رسالة تجريبية", phone, message, true, ""),
+                        Err(e) => crate::sms::append_sms_log(&mut d, "test", "رسالة تجريبية", phone, message, false, e),
+                    }
+                    let _ = write_db_file(&d);
+                    if let Ok(st) = SHARE_STATE.lock() {
+                        if let Some(ref app) = st.app {
+                            let _ = app.emit("db:reload", ());
+                        }
+                    }
+                }
+                match res {
+                    Ok(()) => json!({"ok": true}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                }
+            }
+        }
+        "tgRestart" => {
+            crate::telegram::start_telegram_bot().await;
+            crate::telegram::get_tg_status()
+        }
+        "tgStatus" => crate::telegram::get_tg_status(),
         _ => json!({"ok": false, "error": "Unknown ADMS action"}),
     };
     (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "application/json")], res.to_string())

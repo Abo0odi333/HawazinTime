@@ -8,53 +8,105 @@
     mv.content = 'width=device-width,initial-scale=1,maximum-scale=1';
     document.head.appendChild(mv);
   }
-  // Hide desktop-only controls & add native-feel Mobile Responsive CSS
+  // Hide desktop-only controls & build native Mobile UI + Hamburger Drawer
   const style = document.createElement('style');
   style.textContent = `
     [data-go="updates"],[data-go="share"],[data-go="telegram"],
     [data-act="openBackupsDir"],[data-act="netSetStaticIp"],[data-act="netSetDhcp"]{display:none!important}
+    .mob-menu-btn{display:none}
+    .mob-drawer-bg{display:none}
+    .mob-drawer{display:none}
     @media(max-width:900px){
-      html,body{overflow-x:hidden!important;width:100%!important}
-      .top{height:auto!important;min-height:54px;padding:10px 12px!important;flex-wrap:wrap;gap:8px!important}
-      .top .brand{font-size:15.5px!important}
-      .top .clock{font-size:11.5px!important;padding:4px 9px!important}
-      .top .tabs{order:3;width:100%;overflow-x:auto;display:flex!important;gap:4px;padding:2px 0;-webkit-overflow-scrolling:touch;scrollbar-width:none}
-      .top .tabs::-webkit-scrollbar{display:none}
-      .top .tabs button{white-space:nowrap;padding:7px 12px!important;font-size:13px!important;flex:none}
-      .top-end{gap:6px!important}
-      .top-search{display:none!important}
-      .shell{display:flex!important;flex-direction:column!important;height:auto!important;min-height:calc(100vh - 96px)}
-      .side,#side{
-        width:100%!important;min-width:0!important;height:auto!important;
-        display:flex!important;flex-direction:row!important;align-items:center!important;
-        overflow-x:auto!important;padding:8px 10px!important;gap:6px!important;
-        border-inline-end:0!important;border-bottom:1px solid var(--line);
-        -webkit-overflow-scrolling:touch;scrollbar-width:none;
+      html,body{height:auto!important;min-height:100%!important;overflow-x:hidden!important;overflow-y:auto!important;width:100%!important;-webkit-overflow-scrolling:touch}
+      body{display:block!important}
+      .top{
+        position:sticky!important;top:0!important;z-index:200!important;
+        height:56px!important;min-height:56px!important;padding:0 12px!important;
+        display:flex!important;align-items:center!important;justify-content:space-between!important;
+        flex-wrap:nowrap!important;gap:8px!important;
       }
-      .side::-webkit-scrollbar,#side::-webkit-scrollbar{display:none}
-      .side-head,.side-h,.side-add,[data-act="toggleEditDash"]{display:none!important}
-      .side-list{display:flex!important;flex-direction:row!important;gap:6px!important;flex:none!important}
-      .side .nav,#side .nav{white-space:nowrap!important;padding:7px 13px!important;font-size:13px!important;flex:none!important;width:auto!important}
-      #main{padding:14px 12px 96px!important;overflow-x:hidden!important}
+      .top .tabs,.side,#side{display:none!important}
+      .top .clock,.top-search{display:none!important}
+      .top .brand{font-size:17px!important;gap:6px!important}
+      .top .brand-logo{height:26px!important}
+      .top-end{display:flex!important;align-items:center!important;gap:6px!important;flex:none!important}
+      .mob-menu-btn{
+        display:inline-flex!important;align-items:center;justify-content:center;
+        width:38px;height:38px;border-radius:10px;border:0;
+        background:rgba(255,255,255,.18);color:#fff;cursor:pointer;flex:none;padding:0;
+      }
+      .mob-menu-btn:active{transform:scale(.94)}
+      .mob-drawer-bg{
+        display:block!important;position:fixed;inset:0;z-index:9000;
+        background:rgba(10,6,20,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);
+        opacity:0;pointer-events:none;transition:opacity .22s ease;
+      }
+      .mob-drawer-bg.open{opacity:1;pointer-events:auto}
+      .mob-drawer{
+        display:flex!important;flex-direction:column;position:fixed;top:0;bottom:0;inset-inline-start:0;
+        width:min(300px,84vw);z-index:9001;background:var(--side);color:#fff;
+        padding:16px 14px 32px;overflow-y:auto;-webkit-overflow-scrolling:touch;
+        transform:translateX(105%);transition:transform .25s cubic-bezier(.22,1,.36,1);
+        box-shadow:0 0 40px rgba(0,0,0,.4);gap:14px;
+      }
+      html[dir="ltr"] .mob-drawer{transform:translateX(-105%)}
+      .mob-drawer.open{transform:translateX(0)!important}
+      .mob-dr-top{
+        display:flex;align-items:center;justify-content:space-between;
+        padding-bottom:12px;border-bottom:1px solid rgba(255,255,255,.12);
+      }
+      .mob-dr-sec{display:grid;gap:4px}
+      .mob-dr-lbl{font-size:11.5px;font-weight:700;color:#BFAAD9;padding:4px 10px 2px;letter-spacing:.2px}
+      .mob-dr-btn{
+        display:flex;align-items:center;gap:10px;width:100%;border:0;background:none;
+        color:#F1EAF9;padding:10px 12px;border-radius:11px;font-size:14.5px;font-weight:500;
+        text-align:start;cursor:pointer;
+      }
+      .mob-dr-btn:active,.mob-dr-btn.on{background:var(--g);color:#fff;font-weight:700}
+
+      .shell{display:block!important;height:auto!important;min-height:0!important}
+      .main,#main{
+        display:block!important;overflow:visible!important;height:auto!important;
+        padding:14px 12px 96px!important;width:100%!important;
+      }
+      .page-center{max-width:100%!important;margin:0!important}
       .page-h,.head{flex-direction:column!important;align-items:stretch!important;gap:10px!important;margin-bottom:14px!important}
-      .page-h h1,.head h1{font-size:21px!important}
-      .page-h .acts,.head .acts{display:flex;flex-wrap:wrap;gap:6px}
-      .page-h .acts .btn,.head .acts .btn{flex:1 1 auto;justify-content:center}
+      .page-h h2,.head h2{font-size:20px!important}
+      .page-h > div:last-child,.head .acts{display:flex!important;flex-wrap:wrap!important;gap:6px!important}
+      .page-h .btn,.head .btn{flex:1 1 auto;justify-content:center;font-size:13px!important;padding:8px 12px!important}
+      [data-act="toggleEditDash"]{display:none!important}
+
+      .grid{gap:12px!important}
       .grid.g2,.grid.g3,.grid.g4{grid-template-columns:1fr!important}
       .bar{flex-wrap:wrap!important;gap:8px!important}
-      .bar input,.bar select{flex:1 1 140px!important;min-width:0!important}
-      .card{overflow-x:auto!important}
-      /* CRITICAL: disable container-type:size so mobile dashboard cards expand to full natural height! */
+      .bar input,.bar select{flex:1 1 135px!important;min-width:0!important;font-size:13.5px!important}
+      .bar .btn{width:auto!important}
+
+      .card{overflow:visible!important}
+      .card.pad{padding:14px!important}
+      .tw{overflow-x:auto!important;-webkit-overflow-scrolling:touch;width:100%!important}
+      table th,table td{padding:8px 9px!important;font-size:12.5px!important}
+
+      /* Dashboard mobile native cards (disable container-type:size & desktop absolute positioning!) */
       .dash-canvas{position:static!important;min-height:0!important;height:auto!important;display:grid!important;grid-template-columns:1fr!important;gap:12px!important}
       .dw{position:static!important;left:auto!important;top:auto!important;width:100%!important;height:auto!important;min-height:0!important;transform:none!important}
-      .dw>.card{container-type:normal!important;height:auto!important;overflow:visible!important;padding:16px!important}
-      .dw>.card.stat{min-height:82px!important;display:flex!important;align-items:center!important;justify-content:center!important;text-align:center!important}
-      .dw>.card.stat b{font-size:28px!important;line-height:1.15!important;display:block!important}
-      .dw>.card.stat span{font-size:13.5px!important;display:block!important;margin-top:4px!important}
-      .bars-wrap{min-height:190px!important}
-      .bars{height:150px!important}
-      .modal{width:94vw!important;max-width:94vw!important;padding:18px 14px!important;max-height:88vh!important}
-      table th,table td{padding:8px 8px!important;font-size:12.5px!important}
+      .dw>.card{container-type:normal!important;height:auto!important;overflow:visible!important;padding:15px!important}
+      .dw .stat{padding:16px!important;justify-content:flex-start!important}
+      .dw .stat b{font-size:30px!important;line-height:1.15!important}
+      .dw .stat span{font-size:13.5px!important}
+      .dw .donut{flex-direction:column!important;gap:12px!important}
+      .dw .donut svg{width:155px!important;height:155px!important}
+      .dw .leg .leg-i{font-size:13.5px!important}
+      .dw .bars-wrap{min-height:185px!important;overflow-x:auto!important}
+      .dw .bars{height:140px!important;min-width:260px}
+      .dw .bars .bar-i{max-width:52px!important}
+      .dw .bars .bar-i span{font-size:11.5px!important}
+      .feed,.lst-body{max-height:260px!important;overflow-y:auto!important}
+
+      .modal{width:94vw!important;max-width:94vw!important;padding:18px 14px!important;max-height:88vh!important;overflow-y:auto!important}
+      .bulk-inline{width:100%!important;flex-wrap:wrap!important}
+      .splash .sp-name{font-size:38px!important}
+      .splash .sp-fp{width:110px!important}
     }
   `;
   document.head.appendChild(style);
@@ -130,8 +182,67 @@
     } catch {}
   }, 2000);
 
-  // Inject Logout button + hide desktop-only setting rows (auto-launch, tray, OS notifications)
+  const MOB_SECTIONS = [
+    { label: 'الرئيسية', items: [['dashboard', 'لوحة المعلومات'], ['daily', 'التقرير اليومي'], ['absent', 'تقرير الغياب'], ['late', 'تقرير التأخير'], ['monthly', 'التقرير الشهري']] },
+    { label: 'الأجهزة', items: [['devices', 'أجهزة البصمة'], ['areas', 'المناطق'], ['adms', 'إعدادات السيرفر'], ['cmdlog', 'سجل الأوامر']] },
+    { label: 'الطلاب', items: [['students', 'قائمة الطلاب'], ['departments', 'الأقسام']] },
+    { label: 'الحضور والانصراف', items: [['punches', 'سجل البصمات'], ['shifts', 'وقت التحضير والتأخير']] },
+    { label: 'النظام', items: [['settings', 'الإعدادات'], ['appearance', 'المظهر'], ['sms', 'رسائل SMS'], ['activity', 'سجل النشاط'], ['backup', 'النسخ الاحتياطي'], ['about', 'حول']] }
+  ];
+
+  function ensureMobileDrawer() {
+    const top = document.querySelector('.top');
+    if (top && !document.getElementById('mobMenuBtn')) {
+      const btn = document.createElement('button');
+      btn.id = 'mobMenuBtn';
+      btn.className = 'mob-menu-btn';
+      btn.setAttribute('aria-label', 'القائمة');
+      btn.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>';
+      btn.onclick = () => toggleMobDrawer(true);
+      top.prepend(btn);
+    }
+    if (!document.getElementById('mobDrawerBg')) {
+      const bg = document.createElement('div');
+      bg.id = 'mobDrawerBg';
+      bg.className = 'mob-drawer-bg';
+      bg.onclick = () => toggleMobDrawer(false);
+      document.body.appendChild(bg);
+
+      const dr = document.createElement('aside');
+      dr.id = 'mobDrawer';
+      dr.className = 'mob-drawer';
+      dr.innerHTML = `<div class="mob-dr-top">
+        <b style="font-size:17px">HawazinTime</b>
+        <button class="mob-menu-btn" id="mobDrawerClose" style="width:32px;height:32px;font-size:18px">×</button>
+      </div>` + MOB_SECTIONS.map(sec =>
+        `<div class="mob-dr-sec"><div class="mob-dr-lbl">${sec.label}</div>` +
+        sec.items.map(([id, title]) => `<button class="mob-dr-btn" data-mob-go="${id}">${title}</button>`).join('') +
+        `</div>`
+      ).join('');
+      document.body.appendChild(dr);
+      dr.querySelector('#mobDrawerClose').onclick = () => toggleMobDrawer(false);
+      dr.addEventListener('click', e => {
+        const b = e.target.closest('[data-mob-go]');
+        if (!b) return;
+        const page = b.dataset.mobGo;
+        emitLocal('app:navigate', page);
+        dr.querySelectorAll('.mob-dr-btn').forEach(x => x.classList.toggle('on', x === b));
+        toggleMobDrawer(false);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    }
+  }
+
+  function toggleMobDrawer(open) {
+    const bg = document.getElementById('mobDrawerBg');
+    const dr = document.getElementById('mobDrawer');
+    if (bg) bg.classList.toggle('open', !!open);
+    if (dr) dr.classList.toggle('open', !!open);
+  }
+
+  // Inject Logout button, Mobile Hamburger Drawer + hide desktop-only setting rows
   const patchWebDom = () => {
+    ensureMobileDrawer();
     const topEnd = document.querySelector('.top-end');
     if (topEnd && !document.getElementById('webLogoutBtn')) {
       const b = document.createElement('button');

@@ -1229,7 +1229,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         service: 'hawazin-relay',
-        version: '2.4.1',
+        version: '2.4.2',
         headlessServer: HEADLESS_NET_NAME,
         fullWebUi: Boolean(resolveWebUiDir()),
         networks: totalNets,

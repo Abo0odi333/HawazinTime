@@ -19,6 +19,115 @@ const HEADLESS_NET_PASS = 'HA20ZN30';
 const HEADLESS_PEER_ID = 'hawazin-server-headless';
 const HEADLESS_PEER_NAME = 'HawazinServer';
 
+const PANEL_USER = process.env.PANEL_USER || 'hawazin';
+const PANEL_PASS = process.env.PANEL_PASS || 'HA20ZN30';
+const panelSessions = new Map(); // sid -> { user, exp }
+const panelAttempts = new Map(); // ip -> { count, lockUntil }
+
+function getClientIp(req) {
+  return String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+}
+function parseCookies(req) {
+  const out = {};
+  const raw = String(req.headers.cookie || '');
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+  }
+  return out;
+}
+function timingSafeEqStr(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a)).digest();
+  const hb = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+function getPanelSession(req) {
+  const sid = parseCookies(req).hz_panel_sid || '';
+  if (!sid) return null;
+  const s = panelSessions.get(sid);
+  if (!s || s.exp < Date.now()) { panelSessions.delete(sid); return null; }
+  return { sid, ...s };
+}
+function sendHtml(res, status, html) {
+  if (res.writableEnded) return;
+  const buf = Buffer.from(html, 'utf8');
+  res.writeHead(status, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': buf.length,
+    'Cache-Control': 'no-store',
+    'X-Frame-Options': 'DENY',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer'
+  });
+  res.end(buf);
+}
+
+const PANEL_HTML = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HawazinTime — لوحة السيرفر</title>
+<style>
+:root{--bg:#f5f3ff;--card:#ffffff;--ink:#1e1b4b;--mut:#64748b;--line:#e2e8f0;--g:#7c3aed;--ok:#16a34a;--red:#dc2626;--amb:#d97706}
+@media(prefers-color-scheme:dark){:root{--bg:#0b0816;--card:#151026;--ink:#f8fafc;--mut:#94a3b8;--line:#2a2244;--g:#8b5cf6}}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;background:var(--bg);color:var(--ink)}
+.top{background:linear-gradient(135deg,#6d28d9,#9333ea);color:#fff;padding:14px 22px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.wrap{max-width:1100px;margin:22px auto;padding:0 16px;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:0 4px 20px rgba(0,0,0,.05)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}
+.kpi{padding:14px;border-radius:14px;background:var(--card);border:1px solid var(--line)}.kpi b{font-size:26px;display:block}.kpi span{color:var(--mut);font-size:13px}
+.btn{background:var(--g);color:#fff;border:0;border-radius:10px;padding:8px 14px;font-weight:700;cursor:pointer;font-size:13.5px}
+.btn.sm{padding:5px 10px;font-size:12.5px}.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}.btn.ok{background:var(--ok)}.btn.red{background:var(--red)}
+input,select{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:9px 12px;font-size:14px;width:100%}
+table{width:100%;border-collapse:collapse;font-size:13.5px}th,td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:right}th{color:var(--mut);font-weight:700}
+.badge{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:700}
+.b-ok{background:rgba(22,163,74,.14);color:var(--ok)}.b-red{background:rgba(220,38,38,.14);color:var(--red)}.b-amb{background:rgba(217,119,6,.15);color:var(--amb)}
+.login-box{max-width:380px;margin:10vh auto;display:grid;gap:12px;text-align:center}
+.err{color:var(--red);font-size:13px;font-weight:700;min-height:18px}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const $=s=>document.querySelector(s);
+let ST=null, Q='';
+const esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function today(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+async function api(p,b){const r=await fetch(p,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{});return r.json();}
+function renderLogin(err=''){
+  $('#app').innerHTML='<div class="card login-box"><h2 style="margin:0">HawazinTime Server Panel</h2><div style="color:var(--mut);font-size:13.5px">سجّل الدخول للوصول إلى لوحة السيرفر السحابية</div><input id="u" placeholder="اسم المستخدم" autocomplete="username"><input id="p" type="password" placeholder="كلمة المرور" autocomplete="current-password"><div class="err" id="er">'+esc(err)+'</div><button class="btn" id="go">تسجيل الدخول</button></div>';
+  const submit=async()=>{const r=await api('/panel/api/login',{username:$('#u').value.trim(),password:$('#p').value});if(!r.ok){$('#er').textContent=r.error||'بيانات غير صحيحة';return;}load();};
+  $('#go').onclick=submit;$('#p').onkeydown=e=>{if(e.key==='Enter')submit();};$('#u').focus();
+}
+function renderPanel(){
+  const d=ST.db, t=today(), depts=new Map((d.departments||[]).map(x=>[x.id,x.name]));
+  const man=d.manualAtt||{};
+  let pres=0, abs=0;
+  const rows=(d.students||[]).map(s=>{
+    const m=man[s.id+'|'+t];
+    const st=m?m.status:'pending';
+    if(st==='present')pres++; else if(st==='absent')abs++;
+    return {...s, deptName:depts.get(s.dept)||'-', st};
+  }).filter(s=>!Q || (s.name+' '+s.id+' '+s.deptName).toLowerCase().includes(Q.toLowerCase()));
+  $('#app').innerHTML='<div class="top"><div><b>HawazinTime — لوحة السيرفر (HawazinServer)</b></div><div style="display:flex;gap:8px;align-items:center"><button class="btn sm ghost" style="color:#fff;border-color:rgba(255,255,255,.35)" id="ref">تحديث</button><button class="btn sm red" id="out">خروج</button></div></div>'+
+  '<div class="wrap"><div class="kpis"><div class="kpi"><b>'+(d.students||[]).length+'</b><span>إجمالي الطلاب</span></div><div class="kpi"><b style="color:var(--ok)">'+pres+'</b><span>حاضر اليوم (يدوي)</span></div><div class="kpi"><b style="color:var(--red)">'+abs+'</b><span>غائب اليوم (يدوي)</span></div><div class="kpi"><b style="color:var(--g)">'+ST.onlinePeers+'</b><span>الأجهزة المتصلة بالشبكات</span></div></div>'+
+  '<div class="card" style="display:grid;gap:12px"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input id="sq" placeholder="بحث بالاسم أو الرقم..." value="'+esc(Q)+'" style="flex:1;min-width:200px"><input id="nid" placeholder="رقم الطالب" style="width:150px"><input id="nnm" placeholder="اسم الطالب" style="width:200px"><button class="btn" id="addSt">+ إضافة طالب</button></div>'+
+  '<div style="overflow:auto"><table><thead><tr><th>رقم الطالب</th><th>الاسم</th><th>القسم</th><th>حالة اليوم ('+t+')</th><th>إجراء</th></tr></thead><tbody>'+
+  (rows.length?rows.map(s=>'<tr><td>'+esc(s.id)+'</td><td><b>'+esc(s.name)+'</b></td><td>'+esc(s.deptName)+'</td><td>'+(s.st==='present'?'<span class="badge b-ok">حاضر</span>':s.st==='absent'?'<span class="badge b-red">غائب</span>':'<span class="badge b-amb">بالانتظار</span>')+'</td><td style="display:flex;gap:6px"><button class="btn sm ok" data-att="present" data-id="'+esc(s.id)+'">تحضير</button><button class="btn sm red" data-att="absent" data-id="'+esc(s.id)+'">تغييب</button><button class="btn sm ghost" data-del="'+esc(s.id)+'">حذف</button></td></tr>').join(''):'<tr><td colspan="5" style="text-align:center;color:var(--mut)">لا يوجد طلاب بعد</td></tr>')+
+  '</tbody></table></div></div></div>';
+  $('#ref').onclick=load;
+  $('#out').onclick=async()=>{await api('/panel/api/logout',{});renderLogin();};
+  $('#sq').oninput=e=>{Q=e.target.value;renderPanel();$('#sq').focus();};
+  $('#addSt').onclick=async()=>{const id=$('#nid').value.trim(),name=$('#nnm').value.trim();if(!id||!name)return alert('أدخل الرقم والاسم');const r=await api('/panel/api/student/add',{id,name});if(!r.ok)alert(r.error||'خطأ');else load();};
+  document.querySelectorAll('[data-att]').forEach(b=>b.onclick=async()=>{await api('/panel/api/manual-att',{id:b.dataset.id,day:t,status:b.dataset.att});load();});
+  document.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{if(!confirm('حذف الطالب؟'))return;await api('/panel/api/student/delete',{id:b.dataset.del});load();});
+}
+async function load(){const r=await api('/panel/api/state');if(!r.ok)return renderLogin();ST=r;renderPanel();}
+load();
+</script>
+</body>
+</html>`;
+
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 // ---------- Persistent Network Store ----------
@@ -423,11 +532,106 @@ function formatMembers(net, myPeerId) {
 
 // ---------- Request Router ----------
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  const hostHdr = String(req.headers.host || 'localhost').toLowerCase();
+  const isPanelHost = hostHdr.startsWith('panel.');
+  const url = new URL(req.url || '/', `http://${hostHdr}`);
   const p = url.pathname;
   const m = req.method || 'GET';
 
   try {
+    // ==================== SECURE WEB PANEL (panel.hawazintime.men) ====================
+    if ((isPanelHost && m === 'GET' && p === '/') || (m === 'GET' && (p === '/panel' || p === '/panel/'))) {
+      return sendHtml(res, 200, PANEL_HTML);
+    }
+
+    if (m === 'POST' && p === '/panel/api/login') {
+      const ip = getClientIp(req);
+      const rec = panelAttempts.get(ip) || { count: 0, lockUntil: 0 };
+      if (rec.lockUntil > Date.now()) {
+        const mins = Math.ceil((rec.lockUntil - Date.now()) / 60000);
+        return sendJson(res, 429, { ok: false, error: `تم قفل الدخول مؤقتاً بسبب محاولات خاطئة — حاول بعد ${mins} دقيقة` });
+      }
+      const body = await readBody(req);
+      const okUser = timingSafeEqStr(String(body.username || '').trim(), PANEL_USER);
+      const okPass = timingSafeEqStr(String(body.password || ''), PANEL_PASS);
+      if (!okUser || !okPass) {
+        rec.count += 1;
+        if (rec.count >= 5) { rec.lockUntil = Date.now() + 15 * 60 * 1000; rec.count = 0; }
+        panelAttempts.set(ip, rec);
+        return sendJson(res, 401, { ok: false, error: 'اسم المستخدم أو كلمة المرور غير صحيحة' });
+      }
+      panelAttempts.delete(ip);
+      const sid = randHex(32);
+      panelSessions.set(sid, { user: PANEL_USER, exp: Date.now() + 12 * 3600 * 1000 });
+      const isHttps = String(req.headers['x-forwarded-proto'] || '').includes('https') || Boolean(req.headers['cf-ray']);
+      const cookie = `hz_panel_sid=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${isHttps ? '; Secure' : ''}`;
+      const buf = Buffer.from(JSON.stringify({ ok: true }), 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': buf.length,
+        'Set-Cookie': cookie,
+        'Cache-Control': 'no-store'
+      });
+      return res.end(buf);
+    }
+
+    if (m === 'POST' && p === '/panel/api/logout') {
+      const sess = getPanelSession(req);
+      if (sess) panelSessions.delete(sess.sid);
+      const buf = Buffer.from(JSON.stringify({ ok: true }), 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': buf.length,
+        'Set-Cookie': 'hz_panel_sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0',
+        'Cache-Control': 'no-store'
+      });
+      return res.end(buf);
+    }
+
+    if (p.startsWith('/panel/api/')) {
+      const sess = getPanelSession(req);
+      if (!sess) return sendJson(res, 401, { ok: false, error: 'يجب تسجيل الدخول أولاً' });
+
+      if (m === 'GET' && p === '/panel/api/state') {
+        let onlinePeers = 0;
+        for (const net of Object.values(store.networks)) {
+          for (const mem of (net.members || [])) if (isPeerOnline(net.id, mem.peerId)) onlinePeers++;
+        }
+        return sendJson(res, 200, { ok: true, db: serverDb, onlinePeers, rev: serverRev });
+      }
+      if (m === 'POST' && p === '/panel/api/student/add') {
+        const body = await readBody(req);
+        const id = String(body.id || '').trim();
+        const name = String(body.name || '').trim();
+        if (!id || !name) return sendJson(res, 400, { ok: false, error: 'أدخل الرقم والاسم' });
+        if (!Array.isArray(serverDb.students)) serverDb.students = [];
+        const defDept = (serverDb.departments && serverDb.departments[0] && serverDb.departments[0].id) || 'd1';
+        const ex = serverDb.students.find(s => String(s.id) === id);
+        if (ex) ex.name = name;
+        else serverDb.students.push({ id, name, dept: defDept, shift: '', phone: '' });
+        saveServerDb();
+        return sendJson(res, 200, { ok: true });
+      }
+      if (m === 'POST' && p === '/panel/api/student/delete') {
+        const body = await readBody(req);
+        const id = String(body.id || '').trim();
+        serverDb.students = (serverDb.students || []).filter(s => String(s.id) !== id);
+        saveServerDb();
+        return sendJson(res, 200, { ok: true });
+      }
+      if (m === 'POST' && p === '/panel/api/manual-att') {
+        const body = await readBody(req);
+        const id = String(body.id || '').trim(), day = String(body.day || '').trim(), status = String(body.status || '');
+        if (!id || !day) return sendJson(res, 400, { ok: false });
+        if (!serverDb.manualAtt) serverDb.manualAtt = {};
+        if (status === 'present' || status === 'absent') serverDb.manualAtt[`${id}|${day}`] = { status, at: Date.now() };
+        else delete serverDb.manualAtt[`${id}|${day}`];
+        saveServerDb();
+        return sendJson(res, 200, { ok: true });
+      }
+      return sendJson(res, 404, { ok: false, error: 'Not found' });
+    }
+
     if (m === 'GET' && (p === '/' || p === '/health')) {
       const totalNets = Object.keys(store.networks).length;
       let onlinePeers = 0;
@@ -439,7 +643,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         service: 'hawazin-relay',
-        version: '2.1.0',
+        version: '2.2.0',
         headlessServer: HEADLESS_NET_NAME,
         networks: totalNets,
         onlinePeers,

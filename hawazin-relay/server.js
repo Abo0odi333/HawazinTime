@@ -21,6 +21,95 @@ const HEADLESS_PEER_NAME = 'HawazinServer';
 
 const PANEL_USER = process.env.PANEL_USER || 'hawazin';
 const PANEL_PASS = process.env.PANEL_PASS || 'HA20ZN30';
+const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
+fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+
+function resolveWebUiDir() {
+  const candidates = [
+    process.env.WEB_UI_DIR || '',
+    path.join(__dirname, 'web-ui'),
+    path.join(__dirname, '..', 'renderer')
+  ].filter(Boolean);
+  for (const d of candidates) {
+    try { if (fs.existsSync(path.join(d, 'index.html'))) return d; } catch {}
+  }
+  return '';
+}
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.json': 'application/json; charset=utf-8'
+};
+
+function sendStaticFile(res, filePath) {
+  try {
+    const buf = fs.readFileSync(filePath);
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Content-Length': buf.length,
+      'Cache-Control': 'no-store',
+      'X-Frame-Options': 'DENY',
+      'X-Content-Type-Options': 'nosniff'
+    });
+    res.end(buf);
+  } catch {
+    sendJson(res, 404, { ok: false, error: 'Not found' });
+  }
+}
+
+const PANEL_LOGIN_HTML = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HawazinTime — تسجيل الدخول</title>
+<style>
+:root{--bg:#f5f3ff;--card:#ffffff;--ink:#1e1b4b;--mut:#64748b;--line:#e2e8f0;--g:#7600C9;--red:#dc2626}
+@media(prefers-color-scheme:dark){:root{--bg:#0b0816;--card:#151026;--ink:#f8fafc;--mut:#94a3b8;--line:#2a2244;--g:#9333ea}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;background:var(--bg);color:var(--ink);padding:20px}
+.card{width:min(390px,100%);background:var(--card);border:1px solid var(--line);border-radius:20px;padding:30px 26px;display:grid;gap:14px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.14)}
+h2{margin:0;font-size:21px}.sub{color:var(--mut);font-size:13.5px}
+input{width:100%;padding:11px 14px;border-radius:12px;border:1.5px solid var(--line);background:var(--card);color:var(--ink);font-size:15px;outline:none;text-align:center}
+input:focus{border-color:var(--g)}
+button{width:100%;padding:12px;border:0;border-radius:12px;background:linear-gradient(135deg,#7600C9,#9333ea);color:#fff;font-size:15px;font-weight:700;cursor:pointer}
+button:hover{filter:brightness(1.08)}
+.err{color:var(--red);font-size:13px;font-weight:700;min-height:18px}
+</style>
+</head>
+<body>
+<div class="card">
+  <h2>HawazinTime Server</h2>
+  <div class="sub">سجّل الدخول للوصول إلى لوحة التحكم الكاملة</div>
+  <input id="u" placeholder="اسم المستخدم" autocomplete="username">
+  <input id="p" type="password" placeholder="كلمة المرور" autocomplete="current-password">
+  <div class="err" id="er"></div>
+  <button id="go">تسجيل الدخول</button>
+</div>
+<script>
+const $=s=>document.querySelector(s);
+async function submit(){
+  $('#er').textContent='';
+  const r=await fetch('/panel/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:$('#u').value.trim(),password:$('#p').value})});
+  const j=await r.json().catch(()=>({}));
+  if(!j.ok){$('#er').textContent=j.error||'اسم المستخدم أو كلمة المرور غير صحيحة';return;}
+  location.reload();
+}
+$('#go').onclick=submit;
+$('#p').onkeydown=e=>{if(e.key==='Enter')submit();};
+$('#u').focus();
+</script>
+</body>
+</html>`;
+
 const panelSessions = new Map(); // sid -> { user, exp }
 const panelAttempts = new Map(); // ip -> { count, lockUntil }
 
@@ -541,7 +630,35 @@ const server = http.createServer(async (req, res) => {
   try {
     // ==================== SECURE WEB PANEL (panel.hawazintime.men) ====================
     if ((isPanelHost && m === 'GET' && p === '/') || (m === 'GET' && (p === '/panel' || p === '/panel/'))) {
+      const sess = getPanelSession(req);
+      const uiDir = resolveWebUiDir();
+      if (!sess) return sendHtml(res, 200, uiDir ? PANEL_LOGIN_HTML : PANEL_HTML);
+      if (uiDir) {
+        let html = fs.readFileSync(path.join(uiDir, 'index.html'), 'utf8');
+        html = html.replace(
+          /<script\s+src="tauri-bridge\.js"><\/script>/i,
+          '<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>\n<script src="/web-bridge.js"></script>'
+        );
+        return sendHtml(res, 200, html);
+      }
       return sendHtml(res, 200, PANEL_HTML);
+    }
+
+    if (m === 'GET' && p === '/web-bridge.js') {
+      if (!getPanelSession(req)) return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      return sendStaticFile(res, path.join(__dirname, 'web-bridge.js'));
+    }
+
+    if (isPanelHost && m === 'GET' && !p.startsWith('/api/') && !p.startsWith('/panel/api/') && p !== '/health') {
+      if (!getPanelSession(req)) return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      const uiDir = resolveWebUiDir();
+      if (uiDir) {
+        const cleanRel = decodeURIComponent(p).replace(/^\/+/, '');
+        const full = path.resolve(uiDir, cleanRel);
+        if (full.startsWith(path.resolve(uiDir) + path.sep) && fs.existsSync(full) && fs.statSync(full).isFile()) {
+          return sendStaticFile(res, full);
+        }
+      }
     }
 
     if (m === 'POST' && p === '/panel/api/login') {
@@ -591,6 +708,110 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/panel/api/')) {
       const sess = getPanelSession(req);
       if (!sess) return sendJson(res, 401, { ok: false, error: 'يجب تسجيل الدخول أولاً' });
+
+      if (m === 'GET' && p === '/panel/api/rev') {
+        return sendJson(res, 200, { ok: true, rev: `${serverBootId}:${serverRev}` });
+      }
+      if (m === 'GET' && p === '/panel/api/db') {
+        return sendJson(res, 200, { ok: true, rev: `${serverBootId}:${serverRev}`, db: serverDb });
+      }
+      if (m === 'POST' && p === '/panel/api/db') {
+        const body = await readBody(req);
+        applyServerDbPatch(serverDb, body);
+        saveServerDb();
+        return sendJson(res, 200, { ok: true, rev: `${serverBootId}:${serverRev}` });
+      }
+      if (m === 'GET' && p === '/panel/api/adms-status') {
+        return sendJson(res, 200, { running: true, port: 4370, devices: [], totalPending: 0, totalDone: 0, paused: false, pullActive: false, queue: [] });
+      }
+      if (m === 'GET' && p === '/panel/api/share-status') {
+        const net = Object.values(store.networks).find(n => n.key === normNetName(HEADLESS_NET_NAME));
+        const mems = net ? formatMembers(net, HEADLESS_PEER_ID) : [];
+        return sendJson(res, 200, {
+          hostName: HEADLESS_PEER_NAME,
+          ips: ['sync.hawazintime.men'],
+          connectMode: { enabled: false },
+          relay: {
+            mode: 'host',
+            networkId: net ? net.id : '',
+            networkName: HEADLESS_NET_NAME,
+            overallState: 'connected',
+            myPingMs: 1,
+            networks: net ? [{
+              id: net.id, name: net.name, enabled: true, connected: true, connecting: false,
+              error: '', isAdmin: true, members: mems
+            }] : []
+          }
+        });
+      }
+      if (m === 'GET' && p === '/panel/api/backups/list') {
+        const files = fs.readdirSync(BACKUPS_DIR).filter(f => f.endsWith('.json')).sort().reverse();
+        const list = files.map(name => {
+          const fp = path.join(BACKUPS_DIR, name);
+          const st = fs.statSync(fp);
+          let students = 0, punches = 0;
+          try {
+            const d = JSON.parse(fs.readFileSync(fp, 'utf8'));
+            students = Array.isArray(d.students) ? d.students.length : 0;
+            punches = Array.isArray(d.punches) ? d.punches.length : 0;
+          } catch {}
+          return { name, mtime: st.mtimeMs, size: st.size, students, punches };
+        });
+        return sendJson(res, 200, { ok: true, list });
+      }
+      if (m === 'POST' && p === '/panel/api/backups/create') {
+        const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        const name = `HawazinServer-${ts}.json`;
+        fs.writeFileSync(path.join(BACKUPS_DIR, name), JSON.stringify(serverDb), 'utf8');
+        return sendJson(res, 200, { ok: true, name });
+      }
+      if (m === 'POST' && p === '/panel/api/backups/restore') {
+        const body = await readBody(req);
+        const name = path.basename(String(body.name || ''));
+        const fp = path.join(BACKUPS_DIR, name);
+        if (!name.endsWith('.json') || !fs.existsSync(fp)) return sendJson(res, 404, { ok: false, error: 'النسخة غير موجودة' });
+        const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+        if (!Array.isArray(parsed.students)) return sendJson(res, 400, { ok: false, error: 'ملف غير صالح' });
+        serverDb = parsed;
+        if (!serverDb.settings) serverDb.settings = {};
+        serverDb.settings.license = { active: true, expiresAt: Date.now() + 3650 * 86400000 };
+        saveServerDb();
+        return sendJson(res, 200, { ok: true, db: serverDb });
+      }
+      if (m === 'POST' && p === '/panel/api/sms/balance') {
+        const body = await readBody(req);
+        const base = String(body.apiBase || 'https://app.mobile.net.sa/api/v1').replace(/\/+$/, '');
+        const tok = String(body.token || '').trim();
+        if (!tok) return sendJson(res, 200, { ok: false, error: 'أدخل التوكن أولاً' });
+        try {
+          const r = await fetch(`${base}/get-balance`, { headers: { Authorization: `Bearer ${tok}`, Accept: 'application/json' } });
+          const j = await r.json();
+          const bal = j?.data?.balance ?? j?.balance ?? j?.points ?? null;
+          return sendJson(res, 200, bal !== null ? { ok: true, balance: bal } : { ok: false, error: j?.message || 'تعذر جلب الرصيد' });
+        } catch {
+          return sendJson(res, 200, { ok: false, error: 'تعذر الاتصال بخادم مدار التقنية' });
+        }
+      }
+      if (m === 'POST' && p === '/panel/api/sms/test') {
+        const body = await readBody(req);
+        const base = String(body.apiBase || 'https://app.mobile.net.sa/api/v1').replace(/\/+$/, '');
+        const tok = String(body.token || '').trim();
+        const sender = String(body.sender || '').trim();
+        const phone = String(body.phone || '').trim();
+        const message = String(body.message || '').trim();
+        if (!tok || !sender || !phone || !message) return sendJson(res, 200, { ok: false, error: 'أكمل جميع الحقول' });
+        try {
+          const r = await fetch(`${base}/send`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ number: phone, senderName: sender, messageBody: message, sendAtOption: 'Now' })
+          });
+          const j = await r.json().catch(() => ({}));
+          return sendJson(res, 200, r.ok ? { ok: true } : { ok: false, error: j?.message || 'فشل الإرسال' });
+        } catch {
+          return sendJson(res, 200, { ok: false, error: 'تعذر الاتصال بخادم مدار التقنية' });
+        }
+      }
 
       if (m === 'GET' && p === '/panel/api/state') {
         let onlinePeers = 0;
@@ -643,8 +864,9 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         service: 'hawazin-relay',
-        version: '2.2.0',
+        version: '2.3.0',
         headlessServer: HEADLESS_NET_NAME,
+        fullWebUi: Boolean(resolveWebUiDir()),
         networks: totalNets,
         onlinePeers,
         uptimeSec: Math.floor(process.uptime())

@@ -361,6 +361,7 @@ function defaultServerDb() {
       minGap: 20,
       autoSyncSec: 60,
       absenceEnabled: true,
+      admsPort: ADMS_PORT,
       customShiftPresets: [],
       license: { active: true, expiresAt: Date.now() + 3650 * 86400000 }
     }
@@ -1000,6 +1001,8 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true, rev: `${serverBootId}:${serverRev}` });
       }
       if (m === 'GET' && p === '/panel/api/db') {
+        if (!serverDb.settings) serverDb.settings = {};
+        serverDb.settings.admsPort = ADMS_PORT;
         return sendJson(res, 200, { ok: true, rev: `${serverBootId}:${serverRev}`, db: serverDb });
       }
       if (m === 'POST' && p === '/panel/api/db') {
@@ -1226,7 +1229,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         service: 'hawazin-relay',
-        version: '2.4.0',
+        version: '2.4.1',
         headlessServer: HEADLESS_NET_NAME,
         fullWebUi: Boolean(resolveWebUiDir()),
         networks: totalNets,

@@ -3,10 +3,12 @@
 const http = require('http');
 const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const PORT = Number(process.env.PORT || 47900);
 const HOST = process.env.HOST || '127.0.0.1';
+const ADMS_PORT = Number(process.env.ADMS_PORT || 8080);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'networks.json');
 const SERVER_DB_FILE = path.join(DATA_DIR, 'server-db.json');
@@ -119,12 +121,12 @@ body{
 }
 @keyframes popIn{from{opacity:0;transform:scale(.95)}to{opacity:1;transform:scale(1)}}
 .lock-logo{
-  width:72px;height:72px;border-radius:20px;
+  width:76px;height:76px;border-radius:20px;
   background:linear-gradient(135deg,var(--g),var(--g2));
-  display:grid;place-items:center;padding:12px;
-  box-shadow:0 10px 26px rgba(var(--g-rgb),.34);
+  display:flex;align-items:center;justify-content:center;padding:14px;
+  box-shadow:0 10px 26px rgba(var(--g-rgb),.34);overflow:hidden;
 }
-.lock-logo img{width:100%;height:100%;object-fit:contain;filter:brightness(0) invert(1)}
+.lock-logo img{width:46px;height:46px;object-fit:contain;display:block}
 h2{margin:4px 0 0;font-size:22px;font-weight:800;letter-spacing:-.2px}
 .note{color:var(--mut);font-size:13.5px;margin:0 0 4px}
 input{
@@ -437,6 +439,213 @@ function applyServerDbPatch(cur, patch) {
   cur.settings.license = { active: true, expiresAt: Date.now() + 3650 * 86400000 };
 }
 
+function getServerLanIps() {
+  const out = [];
+  const ifaces = os.networkInterfaces();
+  for (const [name, list] of Object.entries(ifaces)) {
+    for (const info of (list || [])) {
+      if (info.family === 'IPv4' && !info.internal) {
+        out.push({ name, ip: info.address, mask: info.netmask || '' });
+      }
+    }
+  }
+  return out;
+}
+
+// ---------- Built-in ZKTeco ADMS Server (Ubuntu Headless) ----------
+const admsDevices = new Map(); // sn -> { sn, ip, lastSeen, state, cmdQueue: [{ id, cmd, desc }] }
+let admsCmdSeq = 1;
+const admsCmdLog = [];
+
+function getAdmsStatusPayload() {
+  const now = Date.now();
+  const lan = getServerLanIps();
+  const primaryIp = (lan[0] && lan[0].ip) || '127.0.0.1';
+  const devices = [];
+  let totalPending = 0;
+  for (const [sn, d] of admsDevices.entries()) {
+    const online = now - d.lastSeen < 120000;
+    totalPending += d.cmdQueue.length;
+    devices.push({
+      sn, ip: d.ip || '', lastSeen: d.lastSeen,
+      state: online ? 'online' : 'offline',
+      pending: d.cmdQueue.length
+    });
+  }
+  return {
+    running: true,
+    ip: primaryIp,
+    ips: lan.map(x => x.ip),
+    port: ADMS_PORT,
+    devices,
+    totalPending,
+    totalDone: admsCmdLog.length,
+    paused: false,
+    pullActive: false,
+    queue: [],
+    cmdLog: admsCmdLog.slice(0, 100)
+  };
+}
+
+function queueAdmsCmd(sn, cmd, desc) {
+  let d = admsDevices.get(sn);
+  if (!d) { d = { sn, ip: '', lastSeen: 0, cmdQueue: [] }; admsDevices.set(sn, d); }
+  const id = admsCmdSeq++;
+  d.cmdQueue.push({ id, cmd, desc: desc || cmd });
+  return id;
+}
+
+function readRawText(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', ch => {
+      total += ch.length;
+      if (total > MAX_BODY_BYTES) { reject(new Error('TOO_LARGE')); req.destroy(); return; }
+      chunks.push(ch);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function sendPlain(res, status, text) {
+  if (res.writableEnded) return;
+  const buf = Buffer.from(String(text || ''), 'utf8');
+  res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': buf.length });
+  res.end(buf);
+}
+
+function ensureAdmsDeviceInDb(sn, ip) {
+  if (!sn) return null;
+  let d = admsDevices.get(sn);
+  if (!d) { d = { sn, ip: ip || '', lastSeen: Date.now(), cmdQueue: [] }; admsDevices.set(sn, d); }
+  d.lastSeen = Date.now();
+  if (ip) d.ip = ip;
+  if (!Array.isArray(serverDb.devices)) serverDb.devices = [];
+  let dev = serverDb.devices.find(x => String(x.sn || '').toUpperCase() === sn.toUpperCase());
+  if (!dev) {
+    dev = { id: 'dev-' + sn, name: sn, ip: ip || '', port: 4370, sn, area: 'عام', status: 'online', lastLogTs: 0, userCount: 0, logCount: 0 };
+    serverDb.devices.push(dev);
+    saveServerDb();
+  } else if (ip && dev.ip !== ip) {
+    dev.ip = ip;
+    dev.status = 'online';
+    saveServerDb();
+  }
+  return dev;
+}
+
+async function handleAdmsHttp(req, res) {
+  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  const p = url.pathname.toLowerCase();
+  const m = req.method || 'GET';
+  const sn = String(url.searchParams.get('SN') || url.searchParams.get('sn') || '').trim();
+  const ip = getClientIp(req).replace(/^::ffff:/, '');
+
+  if (p === '/iclock/cdata' && m === 'GET') {
+    ensureAdmsDeviceInDb(sn, ip);
+    const tz = Number((serverDb.settings && serverDb.settings.admsTz) ?? 3);
+    const cfg = [
+      `GET OPTION FROM: ${sn}`,
+      'ATTLOGStamp=0',
+      'OPERLOGStamp=0',
+      'ATTPHOTOStamp=0',
+      'ErrorDelay=30',
+      'Delay=10',
+      'TransTimes=00:00;14:05',
+      'TransInterval=1',
+      'TransFlag=TransData AttLog\tOpLog\tAttPhoto\tEnrollUser\tChgUser\tEnrollFP\tChgFP\tFACE',
+      `TimeZone=${tz}`,
+      'Realtime=1',
+      'Encrypt=None',
+      ''
+    ].join('\n');
+    return sendPlain(res, 200, cfg);
+  }
+
+  if (p === '/iclock/cdata' && m === 'POST') {
+    const dev = ensureAdmsDeviceInDb(sn, ip);
+    const table = String(url.searchParams.get('table') || '').toUpperCase();
+    const raw = await readRawText(req);
+    const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    let added = 0;
+
+    if (table === 'ATTLOG') {
+      if (!Array.isArray(serverDb.punches)) serverDb.punches = [];
+      const seen = new Set(serverDb.punches.map(x => `${x[0]}|${x[1]}`));
+      const devId = dev ? dev.id : sn;
+      for (const line of lines) {
+        const parts = line.split('\t');
+        if (parts.length < 2) continue;
+        const pin = String(parts[0] || '').trim();
+        const dtStr = String(parts[1] || '').trim();
+        const tm = new Date(dtStr.replace(' ', 'T') + '+03:00').getTime();
+        if (!pin || !Number.isFinite(tm)) continue;
+        const k = `${pin}|${tm}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          serverDb.punches.push([pin, tm, devId]);
+          added++;
+        }
+      }
+      if (added > 0) {
+        if (dev) { dev.logCount = (dev.logCount || 0) + added; dev.lastLogTs = Date.now(); }
+        saveServerDb();
+      }
+      return sendPlain(res, 200, `OK: ${lines.length}`);
+    }
+
+    if (table === 'OPERLOG') {
+      if (!Array.isArray(serverDb.students)) serverDb.students = [];
+      const byId = new Map(serverDb.students.map(s => [String(s.id), s]));
+      const defDept = (serverDb.departments && serverDb.departments[0] && serverDb.departments[0].id) || 'd1';
+      let changed = false;
+      for (const line of lines) {
+        if (line.startsWith('USER ')) {
+          const pinM = /PIN=([^\t\s]+)/.exec(line);
+          const nameM = /Name=([^\t]+)/.exec(line);
+          if (pinM) {
+            const id = pinM[1].trim();
+            const nm = nameM ? nameM[1].trim() : id;
+            const ex = byId.get(id);
+            if (!ex) {
+              const ns = { id, name: nm || id, dept: defDept, shift: '', phone: '', onDevice: true, fromDevice: true };
+              serverDb.students.push(ns); byId.set(id, ns); changed = true;
+            } else {
+              if (!ex.onDevice) { ex.onDevice = true; changed = true; }
+            }
+          }
+        }
+      }
+      if (changed) saveServerDb();
+      return sendPlain(res, 200, `OK: ${lines.length}`);
+    }
+
+    return sendPlain(res, 200, 'OK');
+  }
+
+  if (p === '/iclock/getrequest' && m === 'GET') {
+    ensureAdmsDeviceInDb(sn, ip);
+    const d = admsDevices.get(sn);
+    if (d && d.cmdQueue.length) {
+      const item = d.cmdQueue.shift();
+      admsCmdLog.unshift({ ts: Date.now(), sn, id: item.id, desc: item.desc, status: 'sent' });
+      if (admsCmdLog.length > 200) admsCmdLog.length = 200;
+      return sendPlain(res, 200, `C:${item.id}:${item.cmd}\n`);
+    }
+    return sendPlain(res, 200, 'OK');
+  }
+
+  if (p === '/iclock/devicecmd' && m === 'POST') {
+    ensureAdmsDeviceInDb(sn, ip);
+    await readRawText(req);
+    return sendPlain(res, 200, 'OK');
+  }
+
+  return sendPlain(res, 200, 'OK');
+}
+
 function handleHeadlessServerReq(endpoint, payload, clientVersion) {
   const revTag = `${serverBootId}:${serverRev}`;
   if (endpoint === 'info') {
@@ -457,12 +666,17 @@ function handleHeadlessServerReq(endpoint, payload, clientVersion) {
     return { status: 200, data: { ok: true, rev: `${serverBootId}:${serverRev}` } };
   }
   if (endpoint === 'adms_status') {
-    return {
-      status: 200,
-      data: { running: true, port: 4370, devices: [], totalPending: 0, totalDone: 0, paused: false, pullActive: false, queue: [] }
-    };
+    return { status: 200, data: getAdmsStatusPayload() };
   }
   if (endpoint === 'adms_action') {
+    const act = String((payload && payload.action) || '');
+    const pl = (payload && payload.payload) || {};
+    if (act === 'reboot' && pl.sn) { queueAdmsCmd(pl.sn, 'REBOOT', 'إعادة تشغيل الجهاز'); return { status: 200, data: { ok: true } }; }
+    if (act === 'pullFromDevices') {
+      let c = 0;
+      for (const sn of admsDevices.keys()) { queueAdmsCmd(sn, 'CHECK', 'تحديث وسحب البيانات'); c++; }
+      return { status: 200, data: { ok: true, count: c, queued: c } };
+    }
     return { status: 200, data: { ok: true } };
   }
   if (endpoint === 'remote_update') {
@@ -689,6 +903,11 @@ const server = http.createServer(async (req, res) => {
   const m = req.method || 'GET';
 
   try {
+    // ZKTeco ADMS endpoints (work on both main HTTP port & dedicated LAN ADMS port!)
+    if (p.toLowerCase().startsWith('/iclock/')) {
+      return await handleAdmsHttp(req, res);
+    }
+
     // ==================== SECURE WEB PANEL (panel.hawazintime.men) ====================
     if ((isPanelHost && m === 'GET' && p === '/') || (m === 'GET' && (p === '/panel' || p === '/panel/'))) {
       const sess = getPanelSession(req);
@@ -790,7 +1009,42 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true, rev: `${serverBootId}:${serverRev}` });
       }
       if (m === 'GET' && p === '/panel/api/adms-status') {
-        return sendJson(res, 200, { running: true, port: 4370, devices: [], totalPending: 0, totalDone: 0, paused: false, pullActive: false, queue: [] });
+        return sendJson(res, 200, getAdmsStatusPayload());
+      }
+      if (m === 'GET' && p === '/panel/api/net-info') {
+        const lan = getServerLanIps();
+        const primary = lan[0] || { name: 'eth0', ip: '127.0.0.1', mask: '' };
+        return sendJson(res, 200, {
+          ok: true,
+          adapter: primary.name,
+          ip: primary.ip,
+          mask: primary.mask,
+          gateway: '-',
+          interfaces: lan,
+          admsPort: ADMS_PORT
+        });
+      }
+      if (m === 'POST' && p === '/panel/api/adms/reboot') {
+        const body = await readBody(req);
+        if (body.sn) queueAdmsCmd(String(body.sn), 'REBOOT', 'إعادة تشغيل الجهاز');
+        return sendJson(res, 200, { ok: true });
+      }
+      if (m === 'POST' && p === '/panel/api/adms/push-users') {
+        const body = await readBody(req);
+        const users = Array.isArray(body.users) ? body.users : [];
+        let queued = 0;
+        for (const sn of admsDevices.keys()) {
+          for (const u of users) {
+            queueAdmsCmd(sn, `DATA UPDATE USERINFO PIN=${u.id}\tName=${u.name || u.id}\tPri=${u.isAdmin ? 14 : 0}`, `رفع الطالب ${u.name || u.id}`);
+            queued++;
+          }
+        }
+        return sendJson(res, 200, { ok: true, count: admsDevices.size, queued });
+      }
+      if (m === 'POST' && p === '/panel/api/adms/pull') {
+        let c = 0;
+        for (const sn of admsDevices.keys()) { queueAdmsCmd(sn, 'CHECK', 'سحب البيانات'); c++; }
+        return sendJson(res, 200, { ok: true, count: c, queued: c });
       }
       if (m === 'GET' && p === '/panel/api/share-status') {
         const net = Object.values(store.networks).find(n => n.key === normNetName(HEADLESS_NET_NAME));
@@ -972,7 +1226,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         service: 'hawazin-relay',
-        version: '2.3.1',
+        version: '2.4.0',
         headlessServer: HEADLESS_NET_NAME,
         fullWebUi: Boolean(resolveWebUiDir()),
         networks: totalNets,
@@ -1420,5 +1674,17 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`[hawazin-relay v2.1.0] listening on http://${HOST}:${PORT} (data: ${DATA_FILE}, headless: ${HEADLESS_NET_NAME})`);
+  const lan = getServerLanIps().map(x => x.ip).join(', ') || HOST;
+  console.log(`[hawazin-relay v2.4.0] listening on http://${HOST}:${PORT} (LAN: ${lan}, headless: ${HEADLESS_NET_NAME})`);
 });
+
+// Dedicated LAN ADMS listener on 0.0.0.0:ADMS_PORT (default 8080) so ZKTeco devices on the same LAN connect directly!
+if (ADMS_PORT > 0 && ADMS_PORT !== PORT) {
+  const admsServer = http.createServer((req, res) => {
+    handleAdmsHttp(req, res).catch(() => sendPlain(res, 500, 'ERROR'));
+  });
+  admsServer.on('error', err => console.warn(`[adms-lan] port ${ADMS_PORT} skipped: ${err.message}`));
+  admsServer.listen(ADMS_PORT, '0.0.0.0', () => {
+    console.log(`[hawazin-adms] ZKTeco ADMS listening on http://0.0.0.0:${ADMS_PORT}`);
+  });
+}

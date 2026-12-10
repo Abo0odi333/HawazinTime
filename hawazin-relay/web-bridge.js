@@ -1,14 +1,47 @@
 // Web Bridge for panel.hawazintime.men — exposes full window.api over authenticated /panel/api/*
 (() => {
   window.IS_WEB_PANEL = true;
-  // Hide desktop-only controls & pages in Web Panel
+  // Ensure mobile viewport meta tag exists for crisp phone layout
+  if (!document.querySelector('meta[name="viewport"]')) {
+    const mv = document.createElement('meta');
+    mv.name = 'viewport';
+    mv.content = 'width=device-width,initial-scale=1,maximum-scale=1';
+    document.head.appendChild(mv);
+  }
+  // Hide desktop-only controls & add full Mobile Responsive CSS
   const style = document.createElement('style');
-  style.textContent = [
-    '[data-go="updates"],[data-go="adms"],[data-go="cmdlog"],[data-go="share"],[data-go="telegram"]',
-    '[data-tab="devices"]',
-    '[data-act="openBackupsDir"],[data-act="admsSyncAll"],[data-act="admsPullFromDevices"],[data-act="admsPushToDevices"],[data-act="bulkPush"],[data-act="admsSyncCutoff"],[data-act="pushAllStudents"]',
-    '{display:none!important}'
-  ].join(',');
+  style.textContent = `
+    [data-go="updates"],[data-go="share"],[data-go="telegram"],
+    [data-act="openBackupsDir"],[data-act="netSetStaticIp"],[data-act="netSetDhcp"]{display:none!important}
+    @media(max-width:820px){
+      body{overflow-x:hidden}
+      .top{height:auto!important;min-height:54px;padding:8px 10px!important;flex-wrap:wrap;gap:8px!important}
+      .top .brand{font-size:15px!important}
+      .top .tabs{order:3;width:100%;overflow-x:auto;display:flex!important;gap:4px;padding-bottom:2px;-webkit-overflow-scrolling:touch}
+      .top .tabs button{white-space:nowrap;padding:6px 10px!important;font-size:12.5px!important;flex:none}
+      .top-end{gap:6px!important}
+      .top-search{display:none!important}
+      .shell{display:flex!important;flex-direction:column!important;height:auto!important;min-height:calc(100vh - 96px)}
+      #side{
+        width:100%!important;min-width:0!important;height:auto!important;
+        display:flex!important;flex-direction:row!important;overflow-x:auto!important;
+        padding:8px 10px!important;gap:6px!important;border-inline-end:0!important;
+        border-bottom:1px solid var(--line);-webkit-overflow-scrolling:touch;
+      }
+      #side .side-h{display:none!important}
+      #side .nav{white-space:nowrap!important;padding:7px 12px!important;font-size:13px!important;flex:none!important;width:auto!important}
+      #main{padding:12px!important;overflow-x:hidden!important}
+      .head{flex-direction:column!important;align-items:stretch!important;gap:10px!important}
+      .head .acts{display:flex;flex-wrap:wrap;gap:6px}
+      .grid.g2,.grid.g3,.grid.g4{grid-template-columns:1fr!important}
+      .bar{flex-wrap:wrap!important;gap:8px!important}
+      .bar input,.bar select{flex:1 1 140px!important;min-width:0!important}
+      .card{overflow-x:auto!important}
+      .dash-canvas{position:static!important;height:auto!important;display:grid!important;gap:12px!important}
+      .dash-w{position:static!important;width:100%!important;height:auto!important;transform:none!important}
+      .modal{width:95vw!important;max-width:95vw!important;padding:18px 14px!important}
+    }
+  `;
   document.head.appendChild(style);
 
   const listeners = new Map();
@@ -118,24 +151,24 @@
       if (r && r.rev) { lastSavedRev = String(r.rev); lastRev = String(r.rev); }
       return !!(r && r.ok);
     },
-    pushUsers: async () => ({ ok: true, count: 0, queued: 0 }),
+    pushUsers: async opts => apiPost('/panel/api/adms/push-users', opts || {}),
     deleteUsers: async () => ({ ok: true }),
     pushUserPhoto: async () => ({ ok: true }),
     admsStatus: async () => apiGet('/panel/api/adms-status'),
     admsRestart: async () => ({ ok: true }),
-    admsSyncAll: async () => ({ ok: true, count: 0, queued: 0 }),
-    admsPushToDevices: async () => ({ ok: true, count: 0, queued: 0 }),
-    admsPullFromDevices: async () => ({ ok: true, count: 0, queued: 0 }),
+    admsSyncAll: async () => apiPost('/panel/api/adms/pull', {}),
+    admsPushToDevices: async () => apiPost('/panel/api/adms/pull', {}),
+    admsPullFromDevices: async () => apiPost('/panel/api/adms/pull', {}),
     admsSyncTime: async () => ({ ok: true, count: 0 }),
     admsSyncCutoff: async () => ({ ok: true, count: 0 }),
     admsCancelCmd: async () => ({ ok: true }),
     admsCancelAll: async () => ({ ok: true }),
     admsSetPaused: async paused => ({ ok: true, paused: !!paused }),
-    admsReboot: async () => ({ ok: false, error: 'غير متاح في لوحة الويب' }),
-    admsProbeDevice: async () => ({ ok: false, message: 'لوحة الويب متصلة مباشرة بقاعدة بيانات السيرفر' }),
+    admsReboot: async sn => apiPost('/panel/api/adms/reboot', { sn }),
+    admsProbeDevice: async () => ({ ok: true, message: 'الأجهزة تظهر تلقائياً بمجرد اتصالها بـ ADMS على السيرفر' }),
     onAdmsProgress: cb => onEvt('adms:progress', cb),
     onRtPunch: cb => onEvt('rt:punch', cb),
-    netGetInfo: async () => ({ ok: true, interfaces: [], ip: 'sync.hawazintime.men' }),
+    netGetInfo: async () => apiGet('/panel/api/net-info'),
     netSetStaticIp: async () => ({ ok: false, error: 'متاح في تطبيق سطح المكتب فقط' }),
     netSetDhcp: async () => ({ ok: false, error: 'متاح في تطبيق سطح المكتب فقط' }),
     shareStatus: async () => apiGet('/panel/api/share-status'),

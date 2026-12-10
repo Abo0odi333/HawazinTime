@@ -72,27 +72,61 @@ const PANEL_LOGIN_HTML = `<!doctype html>
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HawazinTime — تسجيل الدخول</title>
+<link rel="icon" href="/logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
 <style>
-:root{--bg:#f5f3ff;--card:#ffffff;--ink:#1e1b4b;--mut:#64748b;--line:#e2e8f0;--g:#7600C9;--red:#dc2626}
-@media(prefers-color-scheme:dark){:root{--bg:#0b0816;--card:#151026;--ink:#f8fafc;--mut:#94a3b8;--line:#2a2244;--g:#9333ea}}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;background:var(--bg);color:var(--ink);padding:20px}
-.card{width:min(390px,100%);background:var(--card);border:1px solid var(--line);border-radius:20px;padding:30px 26px;display:grid;gap:14px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.14)}
-h2{margin:0;font-size:21px}.sub{color:var(--mut);font-size:13.5px}
-input{width:100%;padding:11px 14px;border-radius:12px;border:1.5px solid var(--line);background:var(--card);color:var(--ink);font-size:15px;outline:none;text-align:center}
-input:focus{border-color:var(--g)}
-button{width:100%;padding:12px;border:0;border-radius:12px;background:linear-gradient(135deg,#7600C9,#9333ea);color:#fff;font-size:15px;font-weight:700;cursor:pointer}
-button:hover{filter:brightness(1.08)}
-.err{color:var(--red);font-size:13px;font-weight:700;min-height:18px}
+:root{--g:#7600C9;--g2:#580098;--g-rgb:118,0,201;--bg:#F7F5FC;--card:#FFFFFF;--ink:#1A1525;--mut:#645C78;--line:#E5E0F0;--red:#DC2626}
+@media(prefers-color-scheme:dark){:root{--bg:#0E0C15;--card:#171423;--ink:#F3F1F8;--mut:#9A91B0;--line:#2A243B}}
+*{box-sizing:border-box}
+body{
+  margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;
+  font-family:'Cairo',system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;
+  background:radial-gradient(circle at 50% 0%,rgba(var(--g-rgb),.16),transparent 58%),var(--bg);
+  color:var(--ink);
+}
+.lock-card{
+  width:min(410px,94vw);background:var(--card);border:1px solid var(--line);
+  border-radius:22px;padding:34px 28px 28px;text-align:center;
+  display:grid;gap:13px;justify-items:center;
+  box-shadow:0 24px 60px rgba(0,0,0,.18);
+  animation:popIn .24s ease-out;
+}
+@keyframes popIn{from{opacity:0;transform:scale(.95)}to{opacity:1;transform:scale(1)}}
+.lock-logo{
+  width:72px;height:72px;border-radius:20px;
+  background:linear-gradient(135deg,var(--g),var(--g2));
+  display:grid;place-items:center;padding:12px;
+  box-shadow:0 10px 26px rgba(var(--g-rgb),.34);
+}
+.lock-logo img{width:100%;height:100%;object-fit:contain;filter:brightness(0) invert(1)}
+h2{margin:4px 0 0;font-size:22px;font-weight:800;letter-spacing:-.2px}
+.note{color:var(--mut);font-size:13.5px;margin:0 0 4px}
+input{
+  width:100%;padding:11px 14px;border-radius:12px;border:1.5px solid var(--line);
+  background:var(--bg);color:var(--ink);font-family:inherit;font-size:15px;font-weight:600;
+  text-align:center;outline:none;transition:border-color .16s,box-shadow .16s;
+}
+input:focus{border-color:var(--g);box-shadow:0 0 0 3px rgba(var(--g-rgb),.18)}
+.btn{
+  width:100%;padding:11px 16px;border:0;border-radius:12px;
+  background:linear-gradient(135deg,var(--g),var(--g2));color:#fff;
+  font-family:inherit;font-size:15px;font-weight:700;cursor:pointer;
+  box-shadow:0 8px 20px rgba(var(--g-rgb),.28);
+  transition:transform .14s,filter .15s;
+}
+.btn:hover{filter:brightness(1.08)}.btn:active{transform:scale(.97)}
+.lock-err{color:var(--red);font-size:13px;font-weight:700;min-height:18px}
 </style>
 </head>
 <body>
-<div class="card">
-  <h2>HawazinTime Server</h2>
-  <div class="sub">سجّل الدخول للوصول إلى لوحة التحكم الكاملة</div>
+<div class="lock-card">
+  <div class="lock-logo"><img src="/logo.png" alt="HawazinTime"></div>
+  <h2>HawazinTime</h2>
+  <div class="note">سجّل الدخول للوصول إلى لوحة السيرفر</div>
   <input id="u" placeholder="اسم المستخدم" autocomplete="username">
   <input id="p" type="password" placeholder="كلمة المرور" autocomplete="current-password">
-  <div class="err" id="er"></div>
-  <button id="go">تسجيل الدخول</button>
+  <div class="lock-err" id="er"></div>
+  <button class="btn" id="go">تسجيل الدخول</button>
 </div>
 <script>
 const $=s=>document.querySelector(s);
@@ -647,6 +681,13 @@ const server = http.createServer(async (req, res) => {
     if (m === 'GET' && p === '/web-bridge.js') {
       if (!getPanelSession(req)) return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
       return sendStaticFile(res, path.join(__dirname, 'web-bridge.js'));
+    }
+
+    if (isPanelHost && m === 'GET' && p === '/logo.png') {
+      const uiDir = resolveWebUiDir();
+      if (uiDir && fs.existsSync(path.join(uiDir, 'logo.png'))) {
+        return sendStaticFile(res, path.join(uiDir, 'logo.png'));
+      }
     }
 
     if (isPanelHost && m === 'GET' && !p.startsWith('/api/') && !p.startsWith('/panel/api/') && p !== '/health') {

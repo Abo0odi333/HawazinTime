@@ -32,6 +32,12 @@ function saveStore() {
   fs.renameSync(tmp, DATA_FILE);
 }
 
+// Migrate legacy v1 networks to include v2 members/ownerPeerId seamlessly
+for (const net of Object.values(store.networks)) {
+  if (!Array.isArray(net.members)) net.members = [];
+  if (!net.ownerPeerId && net.hostId) net.ownerPeerId = net.hostId;
+}
+
 function normNetName(name) {
   return String(name || '').trim().toLowerCase();
 }
@@ -54,8 +60,10 @@ function randHex(bytes = 24) {
 }
 
 // ---------- Live In-Memory Relay Queues ----------
-// networkId -> { pollRes, pollTimer, queue: [pendingReq], hostSeenAt }
+// v1: networkId -> { pollRes, pollTimer, queue: [pendingReq], hostSeenAt }
 const liveHosts = new Map();
+// v2: `${networkId}:${peerId}` -> { pollRes, pollTimer, queue: [pendingReq], seenAt, pingMs }
+const livePeers = new Map();
 // reqId -> { res, timer, networkId }
 const pendingClientReqs = new Map();
 
@@ -82,6 +90,48 @@ function flushHostPoll(networkId) {
   l.pollRes = null;
   if (l.pollTimer) { clearTimeout(l.pollTimer); l.pollTimer = null; }
   sendJson(res, 200, { ok: true, hasRequest: true, request: item });
+}
+
+function peerKey(netId, peerId) {
+  return `${netId}:${peerId}`;
+}
+
+function getLivePeer(netId, peerId) {
+  const k = peerKey(netId, peerId);
+  let l = livePeers.get(k);
+  if (!l) {
+    l = { pollRes: null, pollTimer: null, queue: [], seenAt: 0, pingMs: 0 };
+    livePeers.set(k, l);
+  }
+  return l;
+}
+
+function isPeerOnline(netId, peerId) {
+  const l = livePeers.get(peerKey(netId, peerId));
+  if (!l) return false;
+  return Boolean(l.pollRes) || (l.seenAt > 0 && Date.now() - l.seenAt < 32000);
+}
+
+function flushPeerPoll(netId, peerId) {
+  const l = livePeers.get(peerKey(netId, peerId));
+  if (!l || !l.pollRes || !l.queue.length) return;
+  const item = l.queue.shift();
+  const res = l.pollRes;
+  l.pollRes = null;
+  if (l.pollTimer) { clearTimeout(l.pollTimer); l.pollTimer = null; }
+  sendJson(res, 200, { ok: true, hasRequest: true, request: item });
+}
+
+function markPeerOffline(netId, peerId) {
+  const k = peerKey(netId, peerId);
+  const l = livePeers.get(k);
+  if (!l) return;
+  if (l.pollTimer) { clearTimeout(l.pollTimer); l.pollTimer = null; }
+  if (l.pollRes && !l.pollRes.writableEnded) {
+    sendJson(l.pollRes, 200, { ok: true, hasRequest: false });
+  }
+  l.pollRes = null;
+  l.seenAt = 0;
 }
 
 // ---------- HTTP Helpers ----------
@@ -138,6 +188,36 @@ function findClientByToken(token) {
   return null;
 }
 
+function findMemberByToken(token) {
+  if (!token) return null;
+  for (const net of Object.values(store.networks)) {
+    const m = (net.members || []).find(x => x.token === token);
+    if (m) return { net, member: m };
+  }
+  return null;
+}
+
+function formatMembers(net, myPeerId) {
+  const members = Array.isArray(net.members) ? net.members : [];
+  return members.map(m => {
+    const lp = livePeers.get(peerKey(net.id, m.peerId));
+    const online = isPeerOnline(net.id, m.peerId);
+    return {
+      peerId: m.peerId,
+      name: m.name || 'جهاز',
+      version: m.version || '',
+      online,
+      isAdmin: net.ownerPeerId === m.peerId,
+      isSelf: m.peerId === myPeerId,
+      pingMs: online ? (lp && lp.pingMs ? lp.pingMs : (m.pingMs || 1)) : 0,
+      lastSeenAt: (lp && lp.seenAt) || m.lastSeenAt || m.joinedAt || 0
+    };
+  }).sort((a, b) => {
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    return String(a.name || '').localeCompare(String(b.name || ''), 'ar');
+  });
+}
+
 // ---------- Request Router ----------
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
@@ -145,24 +225,354 @@ const server = http.createServer(async (req, res) => {
   const m = req.method || 'GET';
 
   try {
-    // 1. Health check (open in browser to verify Cloudflare Tunnel works)
+    // 1. Health & Ping
     if (m === 'GET' && (p === '/' || p === '/health')) {
       const totalNets = Object.keys(store.networks).length;
-      let onlineHosts = 0;
-      for (const id of Object.keys(store.networks)) {
-        if (isHostOnline(id)) onlineHosts++;
+      let onlinePeers = 0;
+      for (const net of Object.values(store.networks)) {
+        for (const mem of (net.members || [])) {
+          if (isPeerOnline(net.id, mem.peerId)) onlinePeers++;
+        }
       }
       return sendJson(res, 200, {
         ok: true,
         service: 'hawazin-relay',
-        version: '1.0.0',
+        version: '2.0.0',
         networks: totalNets,
-        onlineHosts,
+        onlinePeers,
         uptimeSec: Math.floor(process.uptime())
       });
     }
 
-    // 2. Host creates (or reclaims) a named network
+    if (m === 'GET' && p === '/api/v2/ping') {
+      return sendJson(res, 200, { ok: true, t: Date.now() });
+    }
+
+    // ==================== V2 MESH NETWORKS (Radmin-Style) ====================
+
+    // V2.1 Create a persistent network (creator becomes owner/admin + first member)
+    if (m === 'POST' && p === '/api/v2/network/create') {
+      const body = await readBody(req);
+      const name = String(body.name || '').trim();
+      const key = normNetName(name);
+      const password = String(body.password || '');
+      const peerId = String(body.peerId || '').trim();
+      const peerName = String(body.peerName || 'جهاز').trim();
+      const version = String(body.version || '').trim();
+
+      if (key.length < 3 || password.length < 3 || !peerId) {
+        return sendJson(res, 400, { ok: false, error: 'اسم الشبكة (3 أحرف على الأقل) وكلمة المرور (3 أحرف على الأقل) مطلوبان' });
+      }
+
+      const existing = Object.values(store.networks).find(n => n.key === key);
+      if (existing) {
+        return sendJson(res, 409, { ok: false, error: 'اسم الشبكة مستخدم بالفعل — اختر اسماً آخر أو انضم لها' });
+      }
+
+      const id = randHex(12);
+      const token = randHex(24);
+      const { salt, hash } = hashPassword(password);
+      store.networks[id] = {
+        id,
+        key,
+        name,
+        salt,
+        passHash: hash,
+        ownerPeerId: peerId,
+        hostId: peerId,
+        hostName: peerName,
+        hostVersion: version,
+        hostSecret: randHex(24),
+        clients: [],
+        members: [{
+          peerId,
+          name: peerName,
+          token,
+          version,
+          joinedAt: Date.now(),
+          lastSeenAt: Date.now(),
+          pingMs: 0
+        }],
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      };
+      saveStore();
+      return sendJson(res, 200, {
+        ok: true,
+        networkId: id,
+        networkName: name,
+        peerToken: token,
+        isAdmin: true,
+        members: formatMembers(store.networks[id], peerId)
+      });
+    }
+
+    // V2.2 Join an existing persistent network (works even if owner is offline!)
+    if (m === 'POST' && p === '/api/v2/network/join') {
+      const body = await readBody(req);
+      const key = normNetName(body.name);
+      const password = String(body.password || '');
+      const peerId = String(body.peerId || '').trim();
+      const peerName = String(body.peerName || 'جهاز').trim();
+      const version = String(body.version || '').trim();
+
+      const net = Object.values(store.networks).find(n => n.key === key);
+      if (!net) return sendJson(res, 404, { ok: false, error: 'لم يتم العثور على شبكة بهذا الاسم' });
+      if (!verifyPassword(password, net.salt, net.passHash)) {
+        return sendJson(res, 401, { ok: false, error: 'كلمة مرور الشبكة غير صحيحة' });
+      }
+      if (!peerId) return sendJson(res, 400, { ok: false, error: 'معرّف الجهاز مفقود' });
+
+      if (!Array.isArray(net.members)) net.members = [];
+      let mem = net.members.find(x => x.peerId === peerId);
+      if (mem) {
+        mem.name = peerName;
+        mem.version = version;
+        mem.lastSeenAt = Date.now();
+      } else {
+        mem = {
+          peerId,
+          name: peerName,
+          token: randHex(24),
+          version,
+          joinedAt: Date.now(),
+          lastSeenAt: Date.now(),
+          pingMs: 0
+        };
+        net.members.push(mem);
+      }
+      if (!net.ownerPeerId) net.ownerPeerId = peerId;
+      net.updatedAt = Date.now();
+      saveStore();
+
+      return sendJson(res, 200, {
+        ok: true,
+        networkId: net.id,
+        networkName: net.name,
+        peerToken: mem.token,
+        isAdmin: net.ownerPeerId === peerId,
+        members: formatMembers(net, peerId)
+      });
+    }
+
+    // V2.3 Get network state & all members (online + offline)
+    if (m === 'GET' && p === '/api/v2/network/state') {
+      const token = String(req.headers['x-peer-token'] || '');
+      const found = findMemberByToken(token);
+      if (!found) return sendJson(res, 401, { ok: false, error: 'لم تعد عضواً في هذه الشبكة' });
+      const { net, member } = found;
+      return sendJson(res, 200, {
+        ok: true,
+        networkId: net.id,
+        networkName: net.name,
+        ownerPeerId: net.ownerPeerId,
+        myPeerId: member.peerId,
+        isAdmin: net.ownerPeerId === member.peerId,
+        members: formatMembers(net, member.peerId)
+      });
+    }
+
+    // V2.4 Permanently leave network (removes member from the network list!)
+    if (m === 'POST' && p === '/api/v2/network/leave') {
+      const token = String(req.headers['x-peer-token'] || '');
+      const found = findMemberByToken(token);
+      if (!found) return sendJson(res, 200, { ok: true });
+      const { net, member } = found;
+      markPeerOffline(net.id, member.peerId);
+      net.members = (net.members || []).filter(x => x.peerId !== member.peerId);
+      if (net.ownerPeerId === member.peerId) {
+        net.ownerPeerId = net.members.length ? net.members[0].peerId : '';
+      }
+      net.updatedAt = Date.now();
+      saveStore();
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // V2.5 Delete network completely (Admin only)
+    if (m === 'POST' && p === '/api/v2/network/delete') {
+      const token = String(req.headers['x-peer-token'] || '');
+      const found = findMemberByToken(token);
+      if (!found) return sendJson(res, 401, { ok: false, error: 'غير مصرح' });
+      const { net, member } = found;
+      if (net.ownerPeerId !== member.peerId) {
+        return sendJson(res, 403, { ok: false, error: 'فقط مدير الشبكة يمكنه حذفها نهائياً' });
+      }
+      for (const mem of (net.members || [])) {
+        markPeerOffline(net.id, mem.peerId);
+        livePeers.delete(peerKey(net.id, mem.peerId));
+      }
+      delete store.networks[net.id];
+      liveHosts.delete(net.id);
+      saveStore();
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // V2.6 Transfer network admin ownership to another member (Admin only)
+    if (m === 'POST' && p === '/api/v2/network/transfer-admin') {
+      const token = String(req.headers['x-peer-token'] || '');
+      const found = findMemberByToken(token);
+      if (!found) return sendJson(res, 401, { ok: false, error: 'غير مصرح' });
+      const { net, member } = found;
+      if (net.ownerPeerId !== member.peerId) {
+        return sendJson(res, 403, { ok: false, error: 'فقط مدير الشبكة يمكنه نقل الإدارة' });
+      }
+      const body = await readBody(req);
+      const targetId = String(body.targetPeerId || '').trim();
+      const target = (net.members || []).find(x => x.peerId === targetId);
+      if (!target) return sendJson(res, 404, { ok: false, error: 'الجهاز غير موجود في الشبكة' });
+      net.ownerPeerId = target.peerId;
+      net.updatedAt = Date.now();
+      saveStore();
+      return sendJson(res, 200, {
+        ok: true,
+        ownerPeerId: net.ownerPeerId,
+        members: formatMembers(net, member.peerId)
+      });
+    }
+
+    // V2.7 Kick a member from network (Admin only)
+    if (m === 'POST' && p === '/api/v2/network/kick') {
+      const token = String(req.headers['x-peer-token'] || '');
+      const found = findMemberByToken(token);
+      if (!found) return sendJson(res, 401, { ok: false, error: 'غير مصرح' });
+      const { net, member } = found;
+      if (net.ownerPeerId !== member.peerId) {
+        return sendJson(res, 403, { ok: false, error: 'فقط مدير الشبكة يمكنه إزالة الأجهزة' });
+      }
+      const body = await readBody(req);
+      const targetId = String(body.targetPeerId || '').trim();
+      if (!targetId || targetId === member.peerId) {
+        return sendJson(res, 400, { ok: false, error: 'لا يمكن طرد نفسك' });
+      }
+      markPeerOffline(net.id, targetId);
+      livePeers.delete(peerKey(net.id, targetId));
+      net.members = (net.members || []).filter(x => x.peerId !== targetId);
+      net.updatedAt = Date.now();
+      saveStore();
+      return sendJson(res, 200, { ok: true, members: formatMembers(net, member.peerId) });
+    }
+
+    // V2.8 Peer goes offline temporarily (stays in members list as Offline!)
+    if (m === 'POST' && p === '/api/v2/peer/offline') {
+      const token = String(req.headers['x-peer-token'] || '');
+      const found = findMemberByToken(token);
+      if (found) markPeerOffline(found.net.id, found.member.peerId);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // V2.9 Peer long-polls for incoming requests from ANY peer in the same network
+    if (m === 'GET' && p === '/api/v2/peer/poll') {
+      const token = String(req.headers['x-peer-token'] || '');
+      const found = findMemberByToken(token);
+      if (!found) return sendJson(res, 401, { ok: false, error: 'غير مصرح أو تم طردك من الشبكة' });
+      const { net, member } = found;
+
+      const ver = String(req.headers['x-app-version'] || '').trim();
+      const pname = String(req.headers['x-peer-name'] || '').trim();
+      const pingMs = Number(req.headers['x-ping-ms'] || 0) || 0;
+      let dirty = false;
+      if (ver && member.version !== ver) { member.version = ver; dirty = true; }
+      if (pname && member.name !== pname) { member.name = pname; dirty = true; }
+      if (pingMs > 0) member.pingMs = pingMs;
+      member.lastSeenAt = Date.now();
+      if (dirty) saveStore();
+
+      const live = getLivePeer(net.id, member.peerId);
+      live.seenAt = Date.now();
+      if (pingMs > 0) live.pingMs = pingMs;
+
+      if (live.pollRes && !live.pollRes.writableEnded) {
+        if (live.pollTimer) clearTimeout(live.pollTimer);
+        sendJson(live.pollRes, 200, { ok: true, hasRequest: false });
+      }
+      live.pollRes = res;
+
+      if (live.queue.length) {
+        flushPeerPoll(net.id, member.peerId);
+        return;
+      }
+
+      live.pollTimer = setTimeout(() => {
+        if (live.pollRes === res) {
+          live.pollRes = null;
+          live.pollTimer = null;
+          sendJson(res, 200, { ok: true, hasRequest: false });
+        }
+      }, POLL_TIMEOUT_MS);
+
+      req.on('close', () => {
+        if (live.pollRes === res) {
+          live.pollRes = null;
+          if (live.pollTimer) { clearTimeout(live.pollTimer); live.pollTimer = null; }
+        }
+      });
+      return;
+    }
+
+    // V2.10 Peer sends reply to a relayed request
+    if (m === 'POST' && p === '/api/v2/peer/reply') {
+      const token = String(req.headers['x-peer-token'] || '');
+      const found = findMemberByToken(token);
+      if (!found) return sendJson(res, 401, { ok: false, error: 'غير مصرح' });
+      const body = await readBody(req);
+      const reqId = String(body.reqId || '');
+      const pending = pendingClientReqs.get(reqId);
+      if (pending) {
+        clearTimeout(pending.timer);
+        pendingClientReqs.delete(reqId);
+        sendJson(pending.res, Number(body.status || 200), body.data !== undefined ? body.data : { ok: true });
+      }
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // V2.11 Peer sends a relayed request to ANY targetPeerId in the same network
+    if (m === 'POST' && p === '/api/v2/peer/req') {
+      const token = String(req.headers['x-peer-token'] || '');
+      const found = findMemberByToken(token);
+      if (!found) return sendJson(res, 401, { ok: false, error: 'انتهت صلاحية الاتصال بالشبكة' });
+      const { net, member } = found;
+      const body = await readBody(req);
+      const targetPeerId = String(body.targetPeerId || '').trim();
+      const target = (net.members || []).find(x => x.peerId === targetPeerId);
+      if (!target) return sendJson(res, 404, { ok: false, error: 'الجهاز المستهدف غير موجود في الشبكة' });
+
+      if (!isPeerOnline(net.id, targetPeerId)) {
+        return sendJson(res, 503, { ok: false, error: 'الجهاز المستهدف غير متصل حالياً', hostOffline: true });
+      }
+
+      const reqId = randHex(12);
+      const live = getLivePeer(net.id, targetPeerId);
+      const timer = setTimeout(() => {
+        if (pendingClientReqs.has(reqId)) {
+          pendingClientReqs.delete(reqId);
+          sendJson(res, 504, { ok: false, error: 'انتهت مهلة استجابة الجهاز', hostOffline: true });
+        }
+      }, REQ_TIMEOUT_MS);
+
+      pendingClientReqs.set(reqId, { res, timer, networkId: net.id });
+      live.queue.push({
+        reqId,
+        endpoint: String(body.endpoint || ''),
+        method: String(body.method || 'GET'),
+        payload: body.payload !== undefined ? body.payload : null,
+        clientId: member.peerId,
+        clientName: member.name,
+        clientVersion: String(req.headers['x-app-version'] || '')
+      });
+
+      flushPeerPoll(net.id, targetPeerId);
+
+      req.on('close', () => {
+        if (!res.writableEnded && pendingClientReqs.has(reqId)) {
+          clearTimeout(timer);
+          pendingClientReqs.delete(reqId);
+        }
+      });
+      return;
+    }
+
+    // ==================== V1 LEGACY ENDPOINTS (Backward Compatibility) ====================
+
     if (m === 'POST' && p === '/api/network/create') {
       const body = await readBody(req);
       const name = String(body.name || '').trim();
@@ -172,8 +582,8 @@ const server = http.createServer(async (req, res) => {
       const hostName = String(body.hostName || 'المضيف').trim();
       const hostVersion = String(body.hostVersion || '').trim();
 
-      if (key.length < 3 || password.length < 4 || !hostId) {
-        return sendJson(res, 400, { ok: false, error: 'اسم الشبكة (3 أحرف على الأقل) وكلمة المرور (4 أحرف على الأقل) مطلوبان' });
+      if (key.length < 3 || password.length < 3 || !hostId) {
+        return sendJson(res, 400, { ok: false, error: 'اسم الشبكة (3 أحرف على الأقل) وكلمة المرور (3 أحرف على الأقل) مطلوبان' });
       }
 
       const existing = Object.values(store.networks).find(n => n.key === key);
@@ -190,36 +600,20 @@ const server = http.createServer(async (req, res) => {
         existing.hostVersion = hostVersion;
         existing.updatedAt = Date.now();
         saveStore();
-        return sendJson(res, 200, {
-          ok: true,
-          networkId: existing.id,
-          name: existing.name,
-          hostSecret: existing.hostSecret
-        });
+        return sendJson(res, 200, { ok: true, networkId: existing.id, name: existing.name, hostSecret: existing.hostSecret });
       }
 
       const id = randHex(12);
       const hostSecret = randHex(24);
       const { salt, hash } = hashPassword(password);
       store.networks[id] = {
-        id,
-        key,
-        name,
-        salt,
-        passHash: hash,
-        hostId,
-        hostName,
-        hostVersion,
-        hostSecret,
-        clients: [],
-        createdAt: Date.now(),
-        updatedAt: Date.now()
+        id, key, name, salt, passHash: hash, ownerPeerId: hostId, hostId, hostName, hostVersion, hostSecret,
+        clients: [], members: [], createdAt: Date.now(), updatedAt: Date.now()
       };
       saveStore();
       return sendJson(res, 200, { ok: true, networkId: id, name, hostSecret });
     }
 
-    // 3. Host deletes its network
     if (m === 'POST' && p === '/api/network/delete') {
       const secret = String(req.headers['x-host-secret'] || '');
       const net = findNetworkByHostSecret(secret);
@@ -230,7 +624,6 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
 
-    // 4. Client joins a network by name + password
     if (m === 'POST' && p === '/api/network/join') {
       const body = await readBody(req);
       const key = normNetName(body.name);
@@ -261,46 +654,45 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // 5. Host long-polls for incoming client requests
     if (m === 'GET' && p === '/api/host/poll') {
       const secret = String(req.headers['x-host-secret'] || '');
       const net = findNetworkByHostSecret(secret);
       if (!net) return sendJson(res, 401, { ok: false, error: 'غير مصرح' });
 
-      const hv = String(req.headers['x-app-version'] || '').trim();
-      if (hv && hv !== net.hostVersion) { net.hostVersion = hv; saveStore(); }
+      const ver = String(req.headers['x-app-version'] || '').trim();
+      if (ver && net.hostVersion !== ver) { net.hostVersion = ver; saveStore(); }
 
-      const l = getLive(net.id);
-      l.hostSeenAt = Date.now();
+      const live = getLive(net.id);
+      live.hostSeenAt = Date.now();
 
-      if (l.queue.length > 0) {
-        const item = l.queue.shift();
-        return sendJson(res, 200, { ok: true, hasRequest: true, request: item });
+      if (live.pollRes && !live.pollRes.writableEnded) {
+        if (live.pollTimer) clearTimeout(live.pollTimer);
+        sendJson(live.pollRes, 200, { ok: true, hasRequest: false });
+      }
+      live.pollRes = res;
+
+      if (live.queue.length) {
+        flushHostPoll(net.id);
+        return;
       }
 
-      if (l.pollRes) {
-        try { sendJson(l.pollRes, 200, { ok: true, hasRequest: false }); } catch {}
-        if (l.pollTimer) clearTimeout(l.pollTimer);
-      }
-      l.pollRes = res;
-      l.pollTimer = setTimeout(() => {
-        if (l.pollRes === res) {
-          l.pollRes = null;
-          l.pollTimer = null;
+      live.pollTimer = setTimeout(() => {
+        if (live.pollRes === res) {
+          live.pollRes = null;
+          live.pollTimer = null;
           sendJson(res, 200, { ok: true, hasRequest: false });
         }
       }, POLL_TIMEOUT_MS);
 
       req.on('close', () => {
-        if (l.pollRes === res) {
-          l.pollRes = null;
-          if (l.pollTimer) { clearTimeout(l.pollTimer); l.pollTimer = null; }
+        if (live.pollRes === res) {
+          live.pollRes = null;
+          if (live.pollTimer) { clearTimeout(live.pollTimer); live.pollTimer = null; }
         }
       });
       return;
     }
 
-    // 6. Host replies to a relayed client request
     if (m === 'POST' && p === '/api/host/reply') {
       const secret = String(req.headers['x-host-secret'] || '');
       const net = findNetworkByHostSecret(secret);
@@ -308,68 +700,64 @@ const server = http.createServer(async (req, res) => {
 
       const body = await readBody(req);
       const reqId = String(body.reqId || '');
-      const pend = pendingClientReqs.get(reqId);
-      if (!pend || pend.networkId !== net.id) {
-        return sendJson(res, 200, { ok: true, expired: true });
+      const pending = pendingClientReqs.get(reqId);
+      if (pending) {
+        clearTimeout(pending.timer);
+        pendingClientReqs.delete(reqId);
+        sendJson(pending.res, Number(body.status || 200), body.data !== undefined ? body.data : { ok: true });
       }
-      pendingClientReqs.delete(reqId);
-      clearTimeout(pend.timer);
-      sendJson(pend.res, Number(body.status || 200), body.data !== undefined ? body.data : { ok: true });
       return sendJson(res, 200, { ok: true });
     }
 
-    // 7. Client sends a proxied request to the network Host
     if (m === 'POST' && p === '/api/client/req') {
       const token = String(req.headers['x-client-token'] || '');
       const found = findClientByToken(token);
       if (!found) return sendJson(res, 401, { ok: false, error: 'انتهت صلاحية الاتصال بالشبكة' });
-
       const { net, client } = found;
+
       if (!isHostOnline(net.id)) {
-        return sendJson(res, 503, { ok: false, offline: true, error: 'الجهاز الرئيسي غير متصل بالشبكة حالياً' });
+        return sendJson(res, 503, { ok: false, error: 'الجهاز الرئيسي غير متصل بالإنترنت حالياً', hostOffline: true });
       }
 
       const body = await readBody(req);
       const reqId = randHex(12);
-      const item = {
-        reqId,
-        clientId: client.clientId,
-        clientName: client.clientName,
-        clientVersion: String(req.headers['x-app-version'] || ''),
-        endpoint: String(body.endpoint || ''),
-        method: String(body.method || 'GET'),
-        payload: body.payload !== undefined ? body.payload : null
-      };
+      const live = getLive(net.id);
 
       const timer = setTimeout(() => {
         if (pendingClientReqs.has(reqId)) {
           pendingClientReqs.delete(reqId);
-          sendJson(res, 504, { ok: false, error: 'انتهت مهلة انتظار رد الجهاز الرئيسي' });
+          sendJson(res, 504, { ok: false, error: 'انتهت مهلة استجابة الجهاز الرئيسي', hostOffline: true });
         }
       }, REQ_TIMEOUT_MS);
 
       pendingClientReqs.set(reqId, { res, timer, networkId: net.id });
-      const l = getLive(net.id);
-      l.queue.push(item);
+      live.queue.push({
+        reqId,
+        endpoint: String(body.endpoint || ''),
+        method: String(body.method || 'GET'),
+        payload: body.payload !== undefined ? body.payload : null,
+        clientId: client.clientId,
+        clientName: client.clientName,
+        clientVersion: String(req.headers['x-app-version'] || '')
+      });
+
       flushHostPoll(net.id);
+
+      req.on('close', () => {
+        if (!res.writableEnded && pendingClientReqs.has(reqId)) {
+          clearTimeout(timer);
+          pendingClientReqs.delete(reqId);
+        }
+      });
       return;
     }
 
-    return sendJson(res, 404, { ok: false, error: 'Not Found' });
+    sendJson(res, 404, { ok: false, error: 'Not found' });
   } catch (err) {
-    const code = err && err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
-    return sendJson(res, code, { ok: false, error: (err && err.message) || 'Bad Request' });
+    sendJson(res, 400, { ok: false, error: err && err.message ? err.message : 'Bad request' });
   }
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`[hawazin-relay] Listening on http://${HOST}:${PORT}`);
+  console.log(`[hawazin-relay v2.0.0] listening on http://${HOST}:${PORT} (data: ${DATA_FILE})`);
 });
-
-for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => {
-    console.log(`[hawazin-relay] Shutting down (${sig})...`);
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 2000).unref();
-  });
-}

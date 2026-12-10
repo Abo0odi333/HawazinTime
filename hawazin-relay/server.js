@@ -67,7 +67,34 @@ function sendStaticFile(res, filePath) {
   }
 }
 
-const PANEL_LOGIN_HTML = `<!doctype html>
+const THEME_ACCENTS = {
+  purple: { g: '#7600C9', g2: '#580098', rgb: '118,0,201' },
+  green:  { g: '#16A34A', g2: '#15803D', rgb: '22,163,74' },
+  blue:   { g: '#2563EB', g2: '#1D4ED8', rgb: '37,99,235' },
+  red:    { g: '#DC2626', g2: '#B91C1C', rgb: '220,38,38' },
+  teal:   { g: '#0D9488', g2: '#0F766E', rgb: '13,148,136' }
+};
+
+function hexToRgbStr(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if (!m) return '118,0,201';
+  const n = parseInt(m[1], 16);
+  return `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}`;
+}
+
+function renderPanelLoginHtml() {
+  const th = (serverDb && serverDb.settings && serverDb.settings.theme) || {};
+  const isDark = th.mode === 'dark';
+  let acc = THEME_ACCENTS[th.accent] || THEME_ACCENTS.purple;
+  if (th.accent === 'custom' && /^#[0-9a-f]{6}$/i.test(String(th.customColor || ''))) {
+    acc = { g: th.customColor, g2: th.customColor, rgb: hexToRgbStr(th.customColor) };
+  }
+  const bg = isDark ? '#0E0C15' : '#F7F5FC';
+  const card = isDark ? '#171423' : '#FFFFFF';
+  const ink = isDark ? '#F3F1F8' : '#1A1525';
+  const mut = isDark ? '#9A91B0' : '#645C78';
+  const line = isDark ? '#2A243B' : '#E5E0F0';
+  return `<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -75,8 +102,7 @@ const PANEL_LOGIN_HTML = `<!doctype html>
 <link rel="icon" href="/logo.png">
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
 <style>
-:root{--g:#7600C9;--g2:#580098;--g-rgb:118,0,201;--bg:#F7F5FC;--card:#FFFFFF;--ink:#1A1525;--mut:#645C78;--line:#E5E0F0;--red:#DC2626}
-@media(prefers-color-scheme:dark){:root{--bg:#0E0C15;--card:#171423;--ink:#F3F1F8;--mut:#9A91B0;--line:#2A243B}}
+:root{--g:${acc.g};--g2:${acc.g2};--g-rgb:${acc.rgb};--bg:${bg};--card:${card};--ink:${ink};--mut:${mut};--line:${line};--red:#DC2626}
 *{box-sizing:border-box}
 body{
   margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;
@@ -88,7 +114,7 @@ body{
   width:min(410px,94vw);background:var(--card);border:1px solid var(--line);
   border-radius:22px;padding:34px 28px 28px;text-align:center;
   display:grid;gap:13px;justify-items:center;
-  box-shadow:0 24px 60px rgba(0,0,0,.18);
+  box-shadow:0 24px 60px rgba(0,0,0,${isDark ? '.45' : '.12'});
   animation:popIn .24s ease-out;
 }
 @keyframes popIn{from{opacity:0;transform:scale(.95)}to{opacity:1;transform:scale(1)}}
@@ -143,6 +169,7 @@ $('#u').focus();
 </script>
 </body>
 </html>`;
+}
 
 const panelSessions = new Map(); // sid -> { user, exp }
 const panelAttempts = new Map(); // ip -> { count, lockUntil }
@@ -666,7 +693,7 @@ const server = http.createServer(async (req, res) => {
     if ((isPanelHost && m === 'GET' && p === '/') || (m === 'GET' && (p === '/panel' || p === '/panel/'))) {
       const sess = getPanelSession(req);
       const uiDir = resolveWebUiDir();
-      if (!sess) return sendHtml(res, 200, uiDir ? PANEL_LOGIN_HTML : PANEL_HTML);
+      if (!sess) return sendHtml(res, 200, uiDir ? renderPanelLoginHtml() : PANEL_HTML);
       if (uiDir) {
         let html = fs.readFileSync(path.join(uiDir, 'index.html'), 'utf8');
         html = html.replace(
@@ -833,6 +860,46 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 200, { ok: false, error: 'تعذر الاتصال بخادم مدار التقنية' });
         }
       }
+      if (m === 'POST' && (p === '/panel/api/sms/send-custom' || p === '/panel/api/sms/send-batch')) {
+        const body = await readBody(req);
+        const sm = (serverDb && serverDb.settings && serverDb.settings.sms) || {};
+        if (!sm.enabled || !sm.token || !sm.sender) {
+          return sendJson(res, 200, { ok: false, error: 'فعّل رسائل SMS وأدخل التوكن واسم المرسل في الإعدادات أولاً' });
+        }
+        const base = String(sm.apiBase || 'https://app.mobile.net.sa/api/v1').replace(/\/+$/, '');
+        const kind = String(body.kind || 'late');
+        const list = Array.isArray(body.recipients) ? body.recipients : [];
+        let sent = 0, failed = 0, skippedNoPhone = 0;
+        if (!Array.isArray(serverDb.smsLogs)) serverDb.smsLogs = [];
+        for (const rec of list) {
+          const ph = String(rec.phone || '').trim();
+          const msg = String(rec.message || '').trim();
+          const nm = String(rec.name || '-');
+          if (!ph) { skippedNoPhone++; continue; }
+          try {
+            const r = await fetch(`${base}/send`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${sm.token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({ number: ph, senderName: sm.sender, messageBody: msg, sendAtOption: 'Now' })
+            });
+            if (r.ok) {
+              sent++;
+              serverDb.smsLogs.unshift({ ts: Date.now(), kind, name: nm, phone: ph, message: msg, status: 'ok', error: '' });
+            } else {
+              failed++;
+              const j = await r.json().catch(() => ({}));
+              serverDb.smsLogs.unshift({ ts: Date.now(), kind, name: nm, phone: ph, message: msg, status: 'err', error: j?.message || `HTTP ${r.status}` });
+            }
+          } catch (e) {
+            failed++;
+            serverDb.smsLogs.unshift({ ts: Date.now(), kind, name: nm, phone: ph, message: msg, status: 'err', error: 'تعذر الاتصال' });
+          }
+        }
+        if (serverDb.smsLogs.length > 300) serverDb.smsLogs.length = 300;
+        saveServerDb();
+        return sendJson(res, 200, { ok: sent > 0 || failed === 0, sent, failed, skippedNoPhone });
+      }
+
       if (m === 'POST' && p === '/panel/api/sms/test') {
         const body = await readBody(req);
         const base = String(body.apiBase || 'https://app.mobile.net.sa/api/v1').replace(/\/+$/, '');
@@ -905,7 +972,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         service: 'hawazin-relay',
-        version: '2.3.0',
+        version: '2.3.1',
         headlessServer: HEADLESS_NET_NAME,
         fullWebUi: Boolean(resolveWebUiDir()),
         networks: totalNets,

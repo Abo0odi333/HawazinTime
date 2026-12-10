@@ -1,5 +1,16 @@
 // Web Bridge for panel.hawazintime.men — exposes full window.api over authenticated /panel/api/*
 (() => {
+  window.IS_WEB_PANEL = true;
+  // Hide desktop-only controls & pages in Web Panel
+  const style = document.createElement('style');
+  style.textContent = [
+    '[data-go="updates"],[data-go="adms"],[data-go="cmdlog"],[data-go="share"],[data-go="telegram"]',
+    '[data-tab="devices"]',
+    '[data-act="openBackupsDir"],[data-act="admsSyncAll"],[data-act="admsPullFromDevices"],[data-act="admsPushToDevices"],[data-act="bulkPush"],[data-act="admsSyncCutoff"],[data-act="pushAllStudents"]',
+    '{display:none!important}'
+  ].join(',');
+  document.head.appendChild(style);
+
   const listeners = new Map();
   function onEvt(name, cb) {
     if (!listeners.has(name)) listeners.set(name, []);
@@ -71,8 +82,8 @@
     } catch {}
   }, 2000);
 
-  // Inject a clean Logout button into the top bar once DOM renders
-  const injectLogout = () => {
+  // Inject Logout button + hide desktop-only setting rows (auto-launch, tray, OS notifications)
+  const patchWebDom = () => {
     const topEnd = document.querySelector('.top-end');
     if (topEnd && !document.getElementById('webLogoutBtn')) {
       const b = document.createElement('button');
@@ -86,8 +97,15 @@
       };
       topEnd.appendChild(b);
     }
+    for (const act of ['toggleAutoLaunch', 'toggleTray', 'toggleNotif']) {
+      const inp = document.querySelector(`[data-act-chg="${act}"]`);
+      if (inp) {
+        const row = inp.closest('div[style*="justify-content:space-between"]');
+        if (row) row.style.display = 'none';
+      }
+    }
   };
-  setInterval(injectLogout, 1200);
+  setInterval(patchWebDom, 350);
 
   window.api = {
     load: async () => {
